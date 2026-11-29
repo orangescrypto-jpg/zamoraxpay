@@ -138,11 +138,7 @@ export default async function HomePage() {
         <div className="zpx-dot-grid absolute inset-0 opacity-50" aria-hidden="true" />
         <div className="container relative py-16 sm:py-24 lg:py-28">
           <div className="mx-auto max-w-3xl text-center">
-            <span className="zpx-eyebrow inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/5 px-3 py-1 text-white/80 backdrop-blur">
-              <span className="h-1.5 w-1.5 rounded-full bg-primary" aria-hidden="true" />
-              Digital services and useful information
-            </span>
-            <h1 className="mt-5 text-4xl font-heading font-bold leading-[1.08] tracking-tight text-white sm:text-5xl lg:text-6xl">
+            <h1 className="text-4xl font-heading font-bold leading-[1.08] tracking-tight text-white sm:text-5xl lg:text-6xl">
               One wallet for your bills, and the news and opportunities that matter to you
             </h1>
             <p className="mx-auto mt-5 max-w-2xl text-base leading-7 text-white/70 sm:text-lg">

@@ -47,6 +47,7 @@ import { SpinPopup } from "@/components/dashboard/SpinPopup"
 import { useSpinStatus } from "@/components/dashboard/useSpinStatus"
 import { ReceiptButton } from "@/components/dashboard/ReceiptButton"
 import { ReferralPromoCard } from "@/components/dashboard/ReferralPromoCard"
+import { AmbassadorPromoCard } from "@/components/dashboard/AmbassadorPromoCard"
 import { Skeleton } from "@/components/ui/skeleton"
 import { PullToRefresh } from "@/components/shared/PullToRefresh"
 import { GuidedTour, type TourDef } from "@/components/shared/GuidedTour"
@@ -161,6 +162,9 @@ const WALLET_LABELS: Record<string, string> = {
   spin_reward: "Spin & Win prize",
   reseller_upgrade: "Reseller upgrade",
   admin_adjustment: "Wallet adjustment",
+  ambassador_commission: "Ambassador commission",
+  ambassador_tier_bonus: "Ambassador tier bonus",
+  ambassador_payout: "Ambassador payout",
 }
 
 export default function DashboardPage() {
@@ -511,6 +515,7 @@ export default function DashboardPage() {
           never block the rest of the dashboard. */}
       <div className="mt-5">
         <ReferralPromoCard />
+        <AmbassadorPromoCard />
       </div>
 
       <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">

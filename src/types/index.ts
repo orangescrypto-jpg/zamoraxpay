@@ -45,6 +45,11 @@ export type WalletTransactionType =
   | "deposit_bonus"
   | "spin_reward"
   | "korapay_charge"
+  // Ambassador Program: commission/tier bonuses are EARNINGS credits;
+  // 'ambassador_payout' is the debit raised when one is requested.
+  | "ambassador_commission"
+  | "ambassador_tier_bonus"
+  | "ambassador_payout"
 
 export interface WalletTransaction {
   id: string

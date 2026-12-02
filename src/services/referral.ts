@@ -11,6 +11,7 @@ import { d1Query } from "@/lib/d1"
 import { getSettingNumber } from "@/src/services/siteSettings"
 import { isFeatureEnabled } from "@/src/services/config"
 import { onReferralQualified } from "@/src/services/spinTickets"
+import { getApprovedAmbassador } from "@/src/services/ambassador"
 
 /**
  * Call this after a successful order. Checks whether the purchasing
@@ -49,7 +50,17 @@ export async function maybeAwardReferralBonus(purchasingUserId: string, nativeDB
   // Idempotent per referral, independent of the cash bonus amount below, never throws.
   await onReferralQualified(referral.referrer_user_id, referral.id, nativeDB)
 
-  const bonusKobo = await getSettingNumber("referral_bonus_amount_kobo", 20000, nativeDB)
+  // Ambassador Program (see src/services/ambassador.ts): when the
+  // referrer is an APPROVED ambassador, the flat first-purchase bonus
+  // uses their personal override, falling back to the
+  // ambassador_flat_bonus_kobo platform default. Everyone else keeps
+  // the regular referral_bonus_amount_kobo. Approval is what unlocks
+  // the elevated rate — a pending/rejected/suspended referrer earns
+  // the standard bonus.
+  const ambassador = await getApprovedAmbassador(referral.referrer_user_id, nativeDB)
+  const bonusKobo = ambassador
+    ? ambassador.flat_bonus_kobo_override ?? (await getSettingNumber("ambassador_flat_bonus_kobo", 20000, nativeDB))
+    : await getSettingNumber("referral_bonus_amount_kobo", 20000, nativeDB)
   if (bonusKobo <= 0) return
 
   await d1Query(

@@ -22,6 +22,7 @@ import { getPendingOrders, resolvePendingOrder } from "@/src/services/vtuOrders"
 import { refundWallet } from "@/src/services/wallet"
 import { awardCashbackForOrder } from "@/src/services/cashback"
 import { maybeAwardReferralBonus } from "@/src/services/referral"
+import { maybeAwardAmbassadorCommission } from "@/src/services/ambassador"
 import { sendPurchaseReceiptEmail } from "@/src/services/email"
 import { d1Query } from "@/lib/d1"
 import { verifyCronAuth } from "@/src/services/cronAuth"
@@ -111,6 +112,9 @@ export async function GET(req: NextRequest) {
         })
         await maybeAwardReferralBonus(order.user_id).catch((err) =>
           console.error("[reconcile-pending-orders] Referral bonus award failed:", err),
+        )
+        await maybeAwardAmbassadorCommission(order.user_id, order.id, order.amount_kobo).catch((err) =>
+          console.error("[reconcile-pending-orders] Ambassador commission award failed:", err),
         )
       }
 

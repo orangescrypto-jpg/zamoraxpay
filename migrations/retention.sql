@@ -178,3 +178,21 @@ INSERT OR IGNORE INTO site_settings (key, label, description, value, value_type)
 
   ('retention_batch_size', 'Retention: rows per batch', 'How many rows each delete statement touches. Lower it if you see D1 timeouts. Range 100 to 5000.', '1000', 'number'),
   ('retention_time_budget_seconds', 'Retention: time budget per run (seconds)', 'A run stops cleanly after this long and continues on the next run. Keep under your host function timeout.', '40', 'number');
+
+
+-- =====================================================================
+-- 7. AMBASSADOR PROGRAM retention (added 2026-12)
+--
+-- Requires migrations/2026-12-ambassadors.sql to have been run first:
+-- it creates the ambassadors tables AND the two ambassador rollup
+-- tables+triggers (kept there because the withdrawable-balance and
+-- lifetime-earnings math reads them at runtime, not just at cleanup
+-- time). This section only seeds the retention windows below, matching
+-- where every other retention_ setting lives. Safe to re-run.
+--
+--   wrangler d1 execute zamoraxpay --file=migrations/retention.sql --remote
+-- =====================================================================
+INSERT OR IGNORE INTO site_settings (key, label, description, value, value_type) VALUES
+  ('retention_ambassador_rejected_days', 'Ambassador: rejected applications, delete after (days)', 'Deletes rejected ambassadors rows older than this (auto-expired pending ones included; expiry stamps reviewed_at, so their 90-day clock starts when they expired). Approved or suspended ambassadors are never touched. Minimum 30. 0 disables.', '90', 'number'),
+  ('retention_ambassador_commissions_days', 'Ambassador: credited commissions, delete after (days)', 'Folds totals into ambassador_commission_rollup FIRST (atomic trigger, replay-safe), then deletes old CREDITED commission rows so dashboard lifetime earnings never shrink. Uncredited rows are never deleted. Minimum 90. 0 disables.', '365', 'number'),
+  ('retention_ambassador_tier_payouts_days', 'Ambassador: tier payout rows, delete after (days)', 'Deletes ambassador_tier_payouts rows older than this. NEVER deletes the current month''s rows: their UNIQUE(ambassador, tier, period) guard is what stops a re-run of the payout job from double-paying. Minimum 365. 0 disables.', '730', 'number');

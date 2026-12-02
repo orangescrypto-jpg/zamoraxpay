@@ -17,6 +17,7 @@ import { sendPurchaseReceiptEmail } from "@/src/services/email"
 import { isFeatureEnabled } from "@/src/services/config"
 import { awardCashbackForOrder } from "@/src/services/cashback"
 import { maybeAwardReferralBonus } from "@/src/services/referral"
+import { maybeAwardAmbassadorCommission } from "@/src/services/ambassador"
 import { claimBestCoupon, linkCouponToOrder, releaseCoupon } from "@/src/services/spinVouchers"
 import { detectNetwork, matchesSelectedNetwork } from "@/lib/networkDetect"
 import type { VtuServiceType } from "@/src/types"
@@ -360,6 +361,13 @@ export async function runPurchaseFlow(params: PurchaseFlowParams): Promise<Purch
     // first successful order and pays the referrer if so.
     await maybeAwardReferralBonus(params.userId).catch((err) =>
       console.error("[purchaseFlow] Referral bonus award failed:", err),
+    )
+    // Ambassador Program: ongoing % commission on every successful
+    // purchase by a referred user whose referrer is an approved
+    // ambassador. Same non-blocking contract as the flat bonus above —
+    // never throws, idempotent per order.
+    await maybeAwardAmbassadorCommission(params.userId, orderId, pricing.chargeAmountKobo).catch((err) =>
+      console.error("[purchaseFlow] Ambassador commission award failed:", err),
     )
   }
 

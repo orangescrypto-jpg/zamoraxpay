@@ -72,7 +72,7 @@ CREATE TABLE IF NOT EXISTS wallets (
 CREATE TABLE IF NOT EXISTS wallet_transactions (
   id                TEXT PRIMARY KEY,
   user_id           TEXT NOT NULL REFERENCES users(id),
-  type              TEXT NOT NULL,   -- 'funding' | 'purchase' | 'refund' | 'cashback' | 'referral_bonus' | 'reseller_upgrade' | 'admin_adjustment' | 'signup_bonus' | 'weekend_bonus' | 'daily_streak' | 'deposit_bonus' | 'spin_reward'
+  type              TEXT NOT NULL,   -- 'funding' | 'purchase' | 'refund' | 'cashback' | 'referral_bonus' | 'reseller_upgrade' | 'admin_adjustment' | 'signup_bonus' | 'weekend_bonus' | 'daily_streak' | 'deposit_bonus' | 'spin_reward' | 'korapay_charge' | 'ambassador_commission' | 'ambassador_tier_bonus' | 'ambassador_payout' (see migrations/2026-12-ambassadors.sql)
   direction         TEXT NOT NULL,   -- 'credit' | 'debit'
   amount_kobo       INTEGER NOT NULL,
   balance_after_kobo INTEGER NOT NULL,
@@ -375,7 +375,7 @@ CREATE INDEX IF NOT EXISTS idx_funding_sources_user ON funding_sources(user_id);
 CREATE TABLE IF NOT EXISTS withdrawals (
   id                TEXT PRIMARY KEY,
   user_id           TEXT NOT NULL REFERENCES users(id),
-  source_type       TEXT NOT NULL,       -- 'funded' | 'referral_bonus' — which wallet bucket this draws from
+  source_type       TEXT NOT NULL,       -- 'funded' | 'referral_bonus' | 'ambassador_earnings' — which wallet bucket this draws from (this duplicate block is DEAD on fresh DBs: the FIRST withdrawals block above wins; see migrations/2026-12-ambassadors.sql §8 for the live-DB story)
   amount_kobo       INTEGER NOT NULL,
   fee_kobo          INTEGER NOT NULL DEFAULT 0,
   net_amount_kobo   INTEGER NOT NULL,    -- amount_kobo - fee_kobo, what actually gets paid out

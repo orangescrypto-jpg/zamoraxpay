@@ -7,7 +7,7 @@ import { createClient } from "@/src/services/providers/supabase/client"
 interface JobStatus {
   key: string
   label: string
-  action: "delete" | "blank" | "archive_delete" | "archive_move"
+  action: "delete" | "blank" | "archive_delete" | "archive_move" | "expire"
   keeps: string
   days: number
   minDays: number
@@ -26,6 +26,7 @@ const ACTION_LABEL: Record<JobStatus["action"], string> = {
   blank: "Empties the data column of",
   archive_delete: "Copies to R2, then permanently deletes",
   archive_move: "Moves to the archive table (not deleted)",
+  expire: "Auto-rejects (expires) stale",
 }
 
 export default function AdminRetentionPage() {
@@ -216,7 +217,9 @@ export default function AdminRetentionPage() {
                   <div className="min-w-0">
                     <p className="font-medium text-secondary">{job.label}</p>
                     <p className="text-xs text-muted-foreground">
-                      {ACTION_LABEL[job.action]} rows older than the number of days below.
+                      {job.action === "expire"
+                        ? `${ACTION_LABEL[job.action]} rows once they are older than the number of days below.`
+                        : `${ACTION_LABEL[job.action]} rows older than the number of days below.`}
                       {job.keeps ? ` ${job.keeps}` : ""}
                     </p>
                   </div>
@@ -245,9 +248,11 @@ export default function AdminRetentionPage() {
 
                   {confirming === job.key ? (
                     <div className="ml-auto flex items-center gap-2">
-                      <span className="text-xs text-red-800">Permanently delete {job.eligibleRows ?? "?"} row(s)?</span>
+                      <span className="text-xs text-red-800">
+                        {job.action === "expire" ? `Expire ${job.eligibleRows ?? "?"} row(s) now?` : `Permanently delete ${job.eligibleRows ?? "?"} row(s)?`}
+                      </span>
                       <button onClick={() => runNow(job.key)} disabled={busy !== null} className="rounded-md bg-red-600 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50">
-                        {busy === job.key ? "Running…" : "Yes, delete"}
+                        {busy === job.key ? "Running…" : job.action === "expire" ? "Yes, expire" : "Yes, delete"}
                       </button>
                       <button onClick={() => setConfirming(null)} disabled={busy !== null} className="rounded-md border border-border px-3 py-1.5 text-xs font-medium">
                         Cancel
@@ -260,7 +265,7 @@ export default function AdminRetentionPage() {
                       title={changed ? "Save the new days first" : job.days === 0 ? "This job is off" : undefined}
                       className="ml-auto rounded-md bg-red-600 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-40"
                     >
-                      {job.action === "archive_move" ? "Archive now" : "Delete now"}
+                      {job.action === "archive_move" ? "Archive now" : job.action === "expire" ? "Expire now" : "Delete now"}
                     </button>
                   )}
                 </div>
@@ -277,7 +282,7 @@ export default function AdminRetentionPage() {
           <div className="space-y-1">
             {lastResults.map((r) => (
               <div key={r.key} className={`rounded-md p-2 text-xs ${r.status === "error" ? "bg-red-50 text-red-800" : r.status === "partial" ? "bg-amber-50 text-amber-900" : "bg-gray-50 text-secondary"}`}>
-                <span className="font-medium">{r.key}</span> — {r.status}: {r.message}
+                <span className="font-medium">{r.key}</span>: {r.status} · {r.message}
               </div>
             ))}
           </div>

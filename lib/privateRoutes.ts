@@ -21,6 +21,7 @@ export const PROTECTED_PREFIXES = [
   "/rewards",
   "/referrals",
   "/refund",
+  "/ambassador",
   "/daily-streak",
   "/cashback",
 ]

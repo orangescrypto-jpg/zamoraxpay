@@ -144,6 +144,16 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
     { table: "streak_protections", sql: "DELETE FROM streak_protections WHERE user_id = ?", params: [id] },
     { table: "pending_wallet_fundings", sql: "DELETE FROM pending_wallet_fundings WHERE user_id = ?", params: [id] },
 
+    // Ambassador Program (migrations/2026-12-ambassadors.sql) — keyed off
+    // the user either as the AMBASSADOR or as the referred purchaser.
+    { table: "ambassadors", sql: "DELETE FROM ambassadors WHERE user_id = ?", params: [id] },
+    { table: "ambassador_commissions", sql: "DELETE FROM ambassador_commissions WHERE ambassador_user_id = ? OR referred_user_id = ?", params: [id, id] },
+    { table: "ambassador_tier_payouts", sql: "DELETE FROM ambassador_tier_payouts WHERE ambassador_user_id = ?", params: [id] },
+    { table: "ambassador_commission_rollup", sql: "DELETE FROM ambassador_commission_rollup WHERE user_id = ?", params: [id] },
+    { table: "ambassador_commission_rollup_apply", sql: "DELETE FROM ambassador_commission_rollup_apply WHERE user_id = ?", params: [id] },
+    { table: "ambassador_wallet_credits_rollup", sql: "DELETE FROM ambassador_wallet_credits_rollup WHERE user_id = ?", params: [id] },
+    { table: "ambassador_wallet_credits_rollup_apply", sql: "DELETE FROM ambassador_wallet_credits_rollup_apply WHERE user_id = ?", params: [id] },
+
     // self-referential: other users whose referred_by_user_id points at this one
     { table: "users", sql: "UPDATE users SET referred_by_user_id = NULL WHERE referred_by_user_id = ?", params: [id] },
   ]

@@ -20,6 +20,9 @@ interface WithdrawalRow {
   bank_code: string | null
   status: string
   created_at: string
+  // 1 when this request draws from the ambassador earnings pool
+  // (source_type column when present, ZPAMBWD- ledger tag otherwise)
+  is_ambassador_payout?: number
 }
 
 export default function AdminWithdrawalsPage() {
@@ -163,7 +166,14 @@ export default function AdminWithdrawalsPage() {
             <div key={w.id} className="rounded-lg border border-border bg-white p-4">
               <div className="mb-2 flex items-center justify-between">
                 <div>
-                  <p className="text-sm font-medium text-secondary">{w.full_name} · {w.phone}</p>
+                  <p className="text-sm font-medium text-secondary">
+                    {w.full_name} · {w.phone}
+                    {w.is_ambassador_payout === 1 && (
+                      <span className="ml-2 rounded bg-emerald-100 px-1.5 py-0.5 text-xs font-semibold text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+                        Ambassador payout
+                      </span>
+                    )}
+                  </p>
                   <p className="text-xs text-muted-foreground">{w.email} · {formatDate(w.created_at)}</p>
                 </div>
                 <p className="text-lg font-heading font-bold text-secondary">{formatNaira(w.net_amount_kobo)}</p>

@@ -47,6 +47,10 @@ export type RetentionJobKey =
   | "pin_attempts"
   | "blog_jobs_scholarships"
   | "unbacked_pricing_rules"
+  | "ambassador_rejected"
+  | "ambassador_pending_expire"
+  | "ambassador_commissions"
+  | "ambassador_tier_payouts"
 
 export interface RetentionJobDef {
   key: RetentionJobKey
@@ -57,7 +61,7 @@ export interface RetentionJobDef {
   /** Floor enforced no matter what the admin types. 1 = no special floor. */
   minDays: number
   /** What the job does, shown in the admin panel. */
-  action: "delete" | "blank" | "archive_delete" | "archive_move"
+  action: "delete" | "blank" | "archive_delete" | "archive_move" | "expire"
   /** Plain-English note shown under the job so the admin knows what is kept. */
   keeps: string
 }
@@ -91,6 +95,12 @@ export const RETENTION_JOBS: RetentionJobDef[] = [
   // age), but we keep it as a conventional on/off: 0 = disabled, any value ≥ 1
   // = enabled. The minDays floor of 1 ensures 0 is the only off value.
   { key: "unbacked_pricing_rules", label: "Pricing rules: no active provider backup", settingKey: "retention_unbacked_pricing_rules_enabled", defaultDays: 1, minDays: 1, action: "delete", keeps: "Only is_active = 1 plans with a plan_code and zero active+enabled provider_plan_mappings rows are deleted. Plans that have an active mapping (even if the plan itself is toggled off) are never touched. Flat-rate services that never use plan_code are never touched." },
+
+  // ── Ambassador Program (tables live in migrations/2026-12-ambassadors.sql) ──
+  { key: "ambassador_rejected", label: "Ambassador: rejected applications", settingKey: "retention_ambassador_rejected_days", defaultDays: 90, minDays: 30, action: "delete", keeps: "Approved and suspended ambassadors are never touched. Auto-expired pending applications ride the same clock from their expiry (expiry stamps reviewed_at). A rejected applicant can always re-apply, so deleting the old row loses nothing." },
+  { key: "ambassador_pending_expire", label: "Ambassador: stale pending applications", settingKey: "retention_ambassador_pending_days", defaultDays: 30, minDays: 7, action: "expire", keeps: "Nothing is deleted. Applications left unreviewed this long are auto-rejected as expired so they flow into the rejected-applications cleanup instead of piling up. The applicant can re-apply immediately." },
+  { key: "ambassador_commissions", label: "Ambassador: credited commission rows", settingKey: "retention_ambassador_commissions_days", defaultDays: 365, minDays: 90, action: "delete", keeps: "Totals are folded into the ambassador commission rollup before deletion, so dashboard lifetime earnings never shrink. Uncredited rows are never touched — they are money the award path has not finished paying yet." },
+  { key: "ambassador_tier_payouts", label: "Ambassador: tier payout rows", settingKey: "retention_ambassador_tier_payouts_days", defaultDays: 730, minDays: 365, action: "delete", keeps: "The current month's rows are never deleted: their UNIQUE(ambassador, tier, period) guard is what stops a re-run of the payout job from double-paying. The wallet credit reference stays replay-safe forever regardless." },
 ]
 
 export function getJobDef(key: string): RetentionJobDef | undefined {
@@ -558,6 +568,37 @@ async function applyRowToRollup(row: any, ctx: RunContext): Promise<"applied" | 
   }
 }
 
+/**
+ * Ambassador Program: commission/tier-bonus CREDIT rows feed the
+ * withdrawable-pool math (see ambassador.ts' POOL MATH note). Fold each
+ * one into ambassador_wallet_credits_rollup BEFORE its wallet row is
+ * archived, using the same idempotent apply-table + trigger pattern as
+ * the funding fold — otherwise the pool would shrink as old credits
+ * vanish from wallet_transactions. Non-ambassador rows are a cheap
+ * no-op (no query at all).
+ */
+async function applyRowToAmbassadorCreditsRollup(row: any, ctx: RunContext): Promise<"applied" | "already" | "skipped"> {
+  const amount = Number(row.amount_kobo) || 0
+  const isAmbassadorCredit =
+    row.status === "completed" &&
+    row.direction === "credit" &&
+    (row.type === "ambassador_commission" || row.type === "ambassador_tier_bonus")
+  if (!isAmbassadorCredit || amount <= 0) return "skipped"
+
+  try {
+    await d1Query(
+      `INSERT INTO ambassador_wallet_credits_rollup_apply (reference, user_id, amount_kobo) VALUES (?, ?, ?)`,
+      [row.reference, row.user_id, amount],
+      ctx.nativeDB,
+    )
+    return "applied"
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    if (/UNIQUE|constraint|PRIMARY/i.test(msg)) return "already"
+    throw err
+  }
+}
+
 async function jobWalletTx(ctx: RunContext, days: number): Promise<JobResult> {
   const cutoff = cutoffSql(days, ctx.now)
   const runId = randomUUID().slice(0, 8)
@@ -588,7 +629,16 @@ async function jobWalletTx(ctx: RunContext, days: number): Promise<JobResult> {
     // to bounded concurrent chunks (20/chunk) via runInChunks; the
     // surrounding while(timeLeft) batching and the existing
     // chunk()-based delete loop below are left as-is.
-    await runInChunks(rows, 20, (r) => applyRowToRollup(r, ctx))
+    const fundingFolds = await runInChunks(rows, 20, (r) => applyRowToRollup(r, ctx))
+    const ambassadorFolds = await runInChunks(rows, 20, (r) => applyRowToAmbassadorCreditsRollup(r, ctx))
+    // Fold failure => NOTHING is deleted (the docstring contract above).
+    // A silently lost fold would corrupt both pool maths after the
+    // archive (funding pool and ambassador pool read these rollups), so
+    // a failure surfaces as a job error and the batch retries next run;
+    // already-applied rows are skipped by their PRIMARY KEY.
+    for (const fr of [...fundingFolds, ...ambassadorFolds]) {
+      if (fr.error) throw fr.error instanceof Error ? fr.error : new Error(String(fr.error))
+    }
 
     for (let i = 0; i < rows.length; i += 90) {
       const chunk = rows.slice(i, i + 90)
@@ -638,6 +688,127 @@ async function jobUnbackedPricingRules(ctx: RunContext): Promise<JobResult> {
   return result("unbacked_pricing_rules", r.deleted, r.finished, "Unbacked pricing rules deleted")
 }
 
+// ── Ambassador Program jobs ──────────────────────────────────────────
+// Tables + rollups live in migrations/2026-12-ambassadors.sql; the
+// retention windows are seeded in migrations/retention.sql section 7.
+
+/**
+ * REJECTED AMBASSADOR APPLICATIONS — deletes ambassadors rows whose
+ * status is 'rejected' and whose review (or auto-expiry, which stamps
+ * reviewed_at too) is older than N days. No rollup: the only thing
+ * lost is the stored application form, and a rejected applicant can
+ * ALWAYS re-apply (applyForAmbassador overwrites the row or re-inserts
+ * it — same outcome either way). Approved and suspended ambassadors
+ * are never touched.
+ */
+async function jobAmbassadorRejected(ctx: RunContext, days: number): Promise<JobResult> {
+  const r = await deleteInBatches(
+    ctx,
+    "ambassadors",
+    "id",
+    "status = 'rejected' AND reviewed_at IS NOT NULL AND reviewed_at < ?",
+    [cutoffSql(days, ctx.now)],
+  )
+  return result("ambassador_rejected", r.deleted, r.finished, "Rejected ambassador applications deleted")
+}
+
+/**
+ * STALE PENDING APPLICATIONS — auto-expires pending applications left
+ * unreviewed past N days: status flips to 'rejected' with an expiry
+ * reason (plain colon, kept em-dash-free for the UI that shows it to
+ * the applicant) and reviewed_at is stamped, so the rejected-cleanup
+ * job above picks them up N more days later. An UPDATE job — nothing
+ * is deleted and the applicant can re-apply at once.
+ */
+async function jobAmbassadorPendingExpire(ctx: RunContext, days: number): Promise<JobResult> {
+  // days is a validated integer (getEffectiveDays floors it at the job's
+  // minimum), so inlining it into the reason string is injection-safe.
+  const reason = `Expired: no review within ${days} days`
+  const r = await updateInBatches(
+    ctx,
+    "ambassadors",
+    "id",
+    `status = 'rejected', rejection_reason = '${reason}', reviewed_at = datetime('now'), updated_at = datetime('now')`,
+    "status = 'pending' AND created_at < ?",
+    [cutoffSql(days, ctx.now)],
+  )
+  return result("ambassador_pending_expire", r.updated, r.finished, "Stale pending applications expired")
+}
+
+/**
+ * OLD CREDITED AMBASSADOR COMMISSIONS — folds each due row's amount
+ * into ambassador_commission_rollup (atomic apply-table + trigger,
+ * replay-safe by commission id, same pattern as wallet_rollup_apply)
+ * BEFORE deleting, so dashboard lifetime earnings never shrink. Only
+ * CREDITED rows are archival material: an uncredited row is money the
+ * award path hasn't finished paying yet (its crash recovery runs on
+ * the next purchase by the same referred user).
+ */
+async function jobAmbassadorCommissions(ctx: RunContext, days: number): Promise<JobResult> {
+  const cutoff = cutoffSql(days, ctx.now)
+  let total = 0
+
+  while (timeLeft(ctx)) {
+    const sel = await d1Query(
+      `SELECT id, ambassador_user_id, amount_kobo FROM ambassador_commissions
+       WHERE credited = 1 AND created_at < ? ORDER BY created_at ASC LIMIT ?`,
+      [cutoff, ctx.batchSize],
+      ctx.nativeDB,
+    )
+    const rows: any[] = sel.results ?? []
+    if (rows.length === 0) return result("ambassador_commissions", total, true, "Credited ambassador commissions rolled up & deleted")
+
+    const folds = await runInChunks(rows, 20, (r) =>
+      d1Query(
+        `INSERT INTO ambassador_commission_rollup_apply (reference, user_id, total_commission_kobo) VALUES (?, ?, ?)`,
+        [r.id, r.ambassador_user_id, r.amount_kobo],
+        ctx.nativeDB,
+      ).then(
+        () => "applied" as const,
+        (err: unknown) => {
+          // Primary-key violation = this commission was folded on an
+          // earlier run: safe to proceed to delete. Anything else is real.
+          const msg = err instanceof Error ? err.message : String(err)
+          if (/UNIQUE|constraint|PRIMARY/i.test(msg)) return "already" as const
+          throw err
+        },
+      ),
+    )
+    // Fold failure => nothing deleted (same invariant as jobWalletTx).
+    for (const fr of folds) {
+      if (fr.error) throw fr.error instanceof Error ? fr.error : new Error(String(fr.error))
+    }
+
+    for (let i = 0; i < rows.length; i += 90) {
+      const chunk = rows.slice(i, i + 90)
+      const marks = chunk.map(() => "?").join(",")
+      await d1Query(`DELETE FROM ambassador_commissions WHERE id IN (${marks})`, chunk.map((r) => r.id), ctx.nativeDB)
+    }
+    total += rows.length
+    if (rows.length < ctx.batchSize) return result("ambassador_commissions", total, true, "Credited ambassador commissions rolled up & deleted")
+  }
+  return result("ambassador_commissions", total, false, "Credited ambassador commissions rolled up & deleted")
+}
+
+/**
+ * OLD AMBASSADOR TIER PAYOUTS — deletes payout rows older than N days
+ * (a year+ by default). NEVER touches the current month (period <
+ * strftime('%Y-%m','now')): the UNIQUE(ambassador, tier, period) row IS
+ * the double-pay guard for the payout job while that period could
+ * still be re-run. The money side stays replay-safe forever regardless,
+ * via the credit's UNIQUE wallet reference (ZPAMBTIER-...).
+ */
+async function jobAmbassadorTierPayouts(ctx: RunContext, days: number): Promise<JobResult> {
+  const r = await deleteInBatches(
+    ctx,
+    "ambassador_tier_payouts",
+    "id",
+    "created_at < ? AND period < strftime('%Y-%m', 'now')",
+    [cutoffSql(days, ctx.now)],
+  )
+  return result("ambassador_tier_payouts", r.deleted, r.finished, "Old ambassador tier payout rows deleted")
+}
+
 // ── Dispatcher ───────────────────────────────────────────────────────
 
 async function dispatch(job: RetentionJobDef, ctx: RunContext, days: number): Promise<JobResult> {
@@ -663,6 +834,10 @@ async function dispatch(job: RetentionJobDef, ctx: RunContext, days: number): Pr
     case "pin_attempts": return jobPinAttempts(ctx, days)
     case "blog_jobs_scholarships": return jobBlogJobsScholarships(ctx, days)
     case "unbacked_pricing_rules": return jobUnbackedPricingRules(ctx)
+    case "ambassador_rejected": return jobAmbassadorRejected(ctx, days)
+    case "ambassador_pending_expire": return jobAmbassadorPendingExpire(ctx, days)
+    case "ambassador_commissions": return jobAmbassadorCommissions(ctx, days)
+    case "ambassador_tier_payouts": return jobAmbassadorTierPayouts(ctx, days)
   }
 }
 
@@ -690,6 +865,18 @@ export async function runRetentionJob(
   // Runs are no longer stored in D1 (that log grew forever), so a failure must
   // be visible somewhere: your host's function logs. Successes are not logged.
   if (res.status === "error") console.error(`[retention] job "${key}" (${source}) failed: ${res.message}`)
+  // Ambassador jobs DO write one row per run into retention_runs (the
+  // table exists for exactly this and these jobs run at most a few
+  // times a day, so the log stays tiny). A logging failure is swallowed:
+  // it must never break or retry the cleanup itself.
+  if (key.startsWith("ambassador_")) {
+    await d1Query(
+      `INSERT INTO retention_runs (id, job_key, trigger_source, rows_affected, status, message, finished_at)
+       VALUES (?, ?, ?, ?, ?, ?, datetime('now'))`,
+      [randomUUID(), key, source, res.rowsAffected, res.status, res.message],
+      opts.nativeDB,
+    ).catch(() => {})
+  }
   return res
 }
 
@@ -741,6 +928,10 @@ const PREVIEW_SQL: Record<RetentionJobKey, { sql: string; table: string }> = {
   blog_jobs_scholarships: { table: "blog_posts", sql: "SELECT COUNT(*) AS n FROM blog_posts WHERE category IN ('jobs', 'scholarships', 'grants', 'internships', 'upskilling') AND created_at < ?" },
   // No cutoff parameter — condition is structural (no active provider), not age-based.
   unbacked_pricing_rules: { table: "pricing_rules", sql: "SELECT COUNT(*) AS n FROM pricing_rules WHERE is_active = 1 AND plan_code IS NOT NULL AND NOT EXISTS (SELECT 1 FROM provider_plan_mappings pm JOIN vtu_provider_configs vpc ON vpc.provider_key = pm.provider_key WHERE pm.plan_code = pricing_rules.plan_code AND pm.is_active = 1 AND vpc.is_enabled = 1)" },
+  ambassador_rejected: { table: "ambassadors", sql: "SELECT COUNT(*) AS n FROM ambassadors WHERE status = 'rejected' AND reviewed_at IS NOT NULL AND reviewed_at < ?" },
+  ambassador_pending_expire: { table: "ambassadors", sql: "SELECT COUNT(*) AS n FROM ambassadors WHERE status = 'pending' AND created_at < ?" },
+  ambassador_commissions: { table: "ambassador_commissions", sql: "SELECT COUNT(*) AS n FROM ambassador_commissions WHERE credited = 1 AND created_at < ?" },
+  ambassador_tier_payouts: { table: "ambassador_tier_payouts", sql: "SELECT COUNT(*) AS n FROM ambassador_tier_payouts WHERE created_at < ? AND period < strftime('%Y-%m', 'now')" },
 }
 
 export interface JobStatus {

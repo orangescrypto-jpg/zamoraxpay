@@ -14,6 +14,7 @@ import { resolvePendingOrder } from "@/src/services/vtuOrders"
 import { refundWallet } from "@/src/services/wallet"
 import { awardCashbackForOrder } from "@/src/services/cashback"
 import { maybeAwardReferralBonus } from "@/src/services/referral"
+import { maybeAwardAmbassadorCommission } from "@/src/services/ambassador"
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const auth = await requireAdmin(req)
@@ -53,6 +54,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       }).catch((err) => console.error("[orders-needing-review] cashback failed:", id, err))
       await maybeAwardReferralBonus(order.user_id).catch((err) =>
         console.error("[orders-needing-review] referral failed:", id, err),
+      )
+      await maybeAwardAmbassadorCommission(order.user_id, id, order.amount_kobo).catch((err) =>
+        console.error("[orders-needing-review] ambassador commission failed:", id, err),
       )
       return NextResponse.json({ success: true, message: "Order marked delivered. No refund issued." })
     }

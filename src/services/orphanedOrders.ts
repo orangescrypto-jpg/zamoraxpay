@@ -49,6 +49,7 @@ import { resolvePendingOrder } from "@/src/services/vtuOrders"
 import { refundWallet } from "@/src/services/wallet"
 import { awardCashbackForOrder } from "@/src/services/cashback"
 import { maybeAwardReferralBonus } from "@/src/services/referral"
+import { maybeAwardAmbassadorCommission } from "@/src/services/ambassador"
 
 // An order younger than this may simply still be mid-flight in a live
 // request. Never touch it — that would race the purchase that owns it.
@@ -197,6 +198,9 @@ export async function recoverOrphanedOrder(order: any, nativeDB?: any): Promise<
         }).catch((err) => console.error("[orphanedOrders] cashback failed:", order.id, err))
         await maybeAwardReferralBonus(order.user_id).catch((err) =>
           console.error("[orphanedOrders] referral failed:", order.id, err),
+        )
+        await maybeAwardAmbassadorCommission(order.user_id, order.id, order.amount_kobo).catch((err) =>
+          console.error("[orphanedOrders] ambassador commission failed:", order.id, err),
         )
         return {
           orderId: order.id,

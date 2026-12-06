@@ -66,6 +66,7 @@ export default function AmbassadorDashboardPage() {
   const [submitting, setSubmitting] = useState(false)
   const [reviewOpen, setReviewOpen] = useState(false)
   const [result, setResult] = useState<{ success: boolean; message: string } | null>(null)
+  const [cancellingId, setCancellingId] = useState<string | null>(null)
 
   useEffect(() => {
     if (!authLoading && !isAuthenticated) {
@@ -128,6 +129,24 @@ export default function AmbassadorDashboardPage() {
       return
     }
     setReviewOpen(true)
+  }
+
+  async function cancelPayout(withdrawalId: string) {
+    setCancellingId(withdrawalId)
+    setResult(null)
+    try {
+      const res = await fetch(`/api/ambassador/payout/${withdrawalId}/cancel`, {
+        method: "POST",
+        headers: await getAuthHeader(),
+      })
+      const data = await res.json().catch(() => ({}))
+      setResult({ success: res.ok && data.success, message: data.message ?? "Could not cancel this payout request" })
+      if (res.ok && data.success) await load()
+    } catch {
+      setResult({ success: false, message: "Could not cancel this payout request. Check your connection and try again." })
+    } finally {
+      setCancellingId(null)
+    }
   }
 
   async function confirmPayout() {
@@ -281,7 +300,8 @@ export default function AmbassadorDashboardPage() {
           </div>
           <p className="mt-2 text-3xl font-bold tracking-tight text-secondary">{formatNaira(dashboard.withdrawableKobo)}</p>
           <p className="mt-1 text-xs text-muted-foreground">
-            Ambassador commission and tier bonuses you can request as cash. Spendable balance may differ.
+            Already sitting in your wallet and spendable on bills right now. Request a payout only if you want it
+            sent to your bank instead — you can cancel a pending request to bring it back to the wallet.
           </p>
         </div>
       </div>
@@ -377,6 +397,16 @@ export default function AmbassadorDashboardPage() {
                 {w.bank_name} · {w.account_number} · {formatDate(w.created_at)}
               </p>
               {w.rejection_reason && <p className="mt-1 text-xs text-destructive">{w.rejection_reason}</p>}
+              {w.status === "pending" && (
+                <button
+                  type="button"
+                  onClick={() => cancelPayout(w.id)}
+                  disabled={cancellingId === w.id}
+                  className="mt-2 text-xs font-semibold text-primary underline disabled:opacity-50"
+                >
+                  {cancellingId === w.id ? "Cancelling…" : "Cancel and return to wallet"}
+                </button>
+              )}
             </div>
           ))}
         </div>

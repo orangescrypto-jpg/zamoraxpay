@@ -404,6 +404,64 @@ export async function rejectWithdrawal(
   )
 }
 
+export interface CancelAmbassadorPayoutResult {
+  success: boolean
+  message: string
+}
+
+/**
+ * USER-initiated cancel of their OWN pending ambassador payout — lets
+ * an ambassador who asked for a cash-out change their mind and get the
+ * held amount back into spendable wallet balance right away, instead
+ * of waiting on an admin to reject it. Same credit-back mechanics as
+ * the ambassador branch of rejectWithdrawal (restore the AMBASSADOR
+ * pool specifically, via an 'ambassador_commission' credit, not a
+ * plain refund), with its own ZPAMBWDCNL- reference prefix so it can
+ * never collide with — and stays independently replay-safe from — an
+ * admin rejection's ZPAMBWDREF- credit on the same withdrawal id.
+ *
+ * Scoped to:
+ *   - this withdrawal id belongs to this user (no cross-user cancel),
+ *   - status is still 'pending' (an approved/paid/rejected row is
+ *     already past the point where cancelling makes sense),
+ *   - it is actually an ambassador payout (isAmbassadorPayoutWithdrawal)
+ *     — a regular funded-wallet withdrawal is never cancellable here.
+ */
+export async function cancelAmbassadorPayout(
+  withdrawalId: string,
+  userId: string,
+  nativeDB?: any,
+): Promise<CancelAmbassadorPayoutResult> {
+  const result = await d1Query("SELECT * FROM withdrawals WHERE id = ? AND user_id = ?", [withdrawalId, userId], nativeDB)
+  const withdrawal = result.results?.[0]
+  if (!withdrawal) return { success: false, message: "Payout request not found" }
+  if (withdrawal.status !== "pending") {
+    return { success: false, message: "Only a payout that is still pending can be cancelled" }
+  }
+  if (!(await isAmbassadorPayoutWithdrawal(withdrawal, nativeDB))) {
+    return { success: false, message: "This request is not an ambassador payout" }
+  }
+
+  await creditWallet(
+    {
+      userId,
+      amountKobo: withdrawal.amount_kobo,
+      type: "ambassador_commission",
+      reference: `ZPAMBWDCNL-${withdrawalId}`,
+      metadata: { kind: "ambassador_payout_cancel", withdrawalId },
+    },
+    nativeDB,
+  )
+
+  await d1Query(
+    `UPDATE withdrawals SET status = 'cancelled', rejection_reason = 'Cancelled by ambassador', processed_at = datetime('now') WHERE id = ?`,
+    [withdrawalId],
+    nativeDB,
+  )
+
+  return { success: true, message: "Payout request cancelled. The amount is back in your spendable wallet balance." }
+}
+
 /** Admin marks a withdrawal as paid manually (bank transfer sent by hand). */
 export async function markWithdrawalPaidManually(
   withdrawalId: string,

@@ -22,6 +22,7 @@ import { d1Query } from "@/lib/d1"
 import { r2Put, r2Delete } from "@/lib/r2/client"
 import { getSettingBoolean, getSettingNumber } from "@/src/services/siteSettings"
 import { runInChunks } from "@/lib/concurrency"
+import { AMBASSADOR_PAYOUT_REFERENCE_PREFIX } from "@/src/services/ambassador"
 
 // ── Job catalogue ────────────────────────────────────────────────────
 
@@ -51,6 +52,7 @@ export type RetentionJobKey =
   | "ambassador_pending_expire"
   | "ambassador_commissions"
   | "ambassador_tier_payouts"
+  | "ambassador_payouts_closed"
 
 export interface RetentionJobDef {
   key: RetentionJobKey
@@ -101,6 +103,7 @@ export const RETENTION_JOBS: RetentionJobDef[] = [
   { key: "ambassador_pending_expire", label: "Ambassador: stale pending applications", settingKey: "retention_ambassador_pending_days", defaultDays: 30, minDays: 7, action: "expire", keeps: "Nothing is deleted. Applications left unreviewed this long are auto-rejected as expired so they flow into the rejected-applications cleanup instead of piling up. The applicant can re-apply immediately." },
   { key: "ambassador_commissions", label: "Ambassador: credited commission rows", settingKey: "retention_ambassador_commissions_days", defaultDays: 365, minDays: 90, action: "delete", keeps: "Totals are folded into the ambassador commission rollup before deletion, so dashboard lifetime earnings never shrink. Uncredited rows are never touched — they are money the award path has not finished paying yet." },
   { key: "ambassador_tier_payouts", label: "Ambassador: tier payout rows", settingKey: "retention_ambassador_tier_payouts_days", defaultDays: 730, minDays: 365, action: "delete", keeps: "The current month's rows are never deleted: their UNIQUE(ambassador, tier, period) guard is what stops a re-run of the payout job from double-paying. The wallet credit reference stays replay-safe forever regardless." },
+  { key: "ambassador_payouts_closed", label: "Ambassador: cancelled/rejected cash-out requests", settingKey: "retention_ambassador_payouts_closed_days", defaultDays: 180, minDays: 30, action: "delete", keeps: "Only withdrawals rows that are an ambassador payout (ZPAMBWD- ledger tag) AND already closed out (status 'cancelled' or 'rejected') are deleted. Pending, approved and paid rows are never touched. The money was already credited back to the wallet when it cancelled or was rejected — this only clears the old request row itself; nothing here touches the wallet ledger or the commission/tier totals the dashboard reads." },
 ]
 
 export function getJobDef(key: string): RetentionJobDef | undefined {
@@ -809,6 +812,53 @@ async function jobAmbassadorTierPayouts(ctx: RunContext, days: number): Promise<
   return result("ambassador_tier_payouts", r.deleted, r.finished, "Old ambassador tier payout rows deleted")
 }
 
+/**
+ * CLOSED-OUT AMBASSADOR PAYOUT REQUESTS — deletes withdrawals rows
+ * that are (a) tagged as an ambassador payout via the schema-
+ * independent ZPAMBWD- wallet-ledger reference (the same join
+ * isAmbassadorPayoutWithdrawal uses) and (b) already closed out,
+ * status 'cancelled' (see cancelAmbassadorPayout in withdrawals.ts) or
+ * 'rejected'. No fold needed: by the time a row reaches either status
+ * the held amount has already been credited back to the wallet (as an
+ * 'ambassador_commission' credit, ZPAMBWDCNL-/ZPAMBWDREF- reference),
+ * and lifetime earnings on the dashboard read ambassador_commissions /
+ * its rollup — never this table — so deleting the old request row
+ * loses nothing but history of the cash-out attempt itself. Pending,
+ * approved and paid rows are never touched; non-ambassador withdrawals
+ * are untouched too (this job is not a general withdrawals cleanup).
+ */
+async function jobAmbassadorPayoutsClosed(ctx: RunContext, days: number): Promise<JobResult> {
+  const cutoff = cutoffSql(days, ctx.now)
+  let total = 0
+
+  while (timeLeft(ctx)) {
+    const sel = await d1Query(
+      `SELECT w.id AS k FROM withdrawals w
+        WHERE w.status IN ('cancelled', 'rejected')
+          AND w.processed_at IS NOT NULL AND w.processed_at < ?
+          AND EXISTS (
+            SELECT 1 FROM wallet_transactions wt
+             WHERE wt.reference = ? || w.id
+          )
+        ORDER BY w.processed_at ASC
+        LIMIT ?`,
+      [cutoff, AMBASSADOR_PAYOUT_REFERENCE_PREFIX, ctx.batchSize],
+      ctx.nativeDB,
+    )
+    const rows: any[] = sel.results ?? []
+    if (rows.length === 0) return result("ambassador_payouts_closed", total, true, "Closed-out ambassador payout requests deleted")
+
+    for (let i = 0; i < rows.length; i += 90) {
+      const chunk = rows.slice(i, i + 90)
+      const marks = chunk.map(() => "?").join(",")
+      await d1Query(`DELETE FROM withdrawals WHERE id IN (${marks})`, chunk.map((r) => r.k), ctx.nativeDB)
+    }
+    total += rows.length
+    if (rows.length < ctx.batchSize) return result("ambassador_payouts_closed", total, true, "Closed-out ambassador payout requests deleted")
+  }
+  return result("ambassador_payouts_closed", total, false, "Closed-out ambassador payout requests deleted")
+}
+
 // ── Dispatcher ───────────────────────────────────────────────────────
 
 async function dispatch(job: RetentionJobDef, ctx: RunContext, days: number): Promise<JobResult> {
@@ -838,6 +888,7 @@ async function dispatch(job: RetentionJobDef, ctx: RunContext, days: number): Pr
     case "ambassador_pending_expire": return jobAmbassadorPendingExpire(ctx, days)
     case "ambassador_commissions": return jobAmbassadorCommissions(ctx, days)
     case "ambassador_tier_payouts": return jobAmbassadorTierPayouts(ctx, days)
+    case "ambassador_payouts_closed": return jobAmbassadorPayoutsClosed(ctx, days)
   }
 }
 
@@ -932,6 +983,16 @@ const PREVIEW_SQL: Record<RetentionJobKey, { sql: string; table: string }> = {
   ambassador_pending_expire: { table: "ambassadors", sql: "SELECT COUNT(*) AS n FROM ambassadors WHERE status = 'pending' AND created_at < ?" },
   ambassador_commissions: { table: "ambassador_commissions", sql: "SELECT COUNT(*) AS n FROM ambassador_commissions WHERE credited = 1 AND created_at < ?" },
   ambassador_tier_payouts: { table: "ambassador_tier_payouts", sql: "SELECT COUNT(*) AS n FROM ambassador_tier_payouts WHERE created_at < ? AND period < strftime('%Y-%m', 'now')" },
+  // AMBASSADOR_PAYOUT_REFERENCE_PREFIX ("ZPAMBWD-") inlined as a literal:
+  // this map only binds the cutoff param, and the prefix is a compile-
+  // time constant, never user input.
+  ambassador_payouts_closed: {
+    table: "withdrawals",
+    sql: `SELECT COUNT(*) AS n FROM withdrawals w
+           WHERE w.status IN ('cancelled', 'rejected')
+             AND w.processed_at IS NOT NULL AND w.processed_at < ?
+             AND EXISTS (SELECT 1 FROM wallet_transactions wt WHERE wt.reference = '${AMBASSADOR_PAYOUT_REFERENCE_PREFIX}' || w.id)`,
+  },
 }
 
 export interface JobStatus {

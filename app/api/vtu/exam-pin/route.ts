@@ -15,8 +15,20 @@ export async function POST(req: NextRequest) {
         { status: 400 },
       )
     }
-    if (pinType !== "registration" && pinType !== "result_checker") {
-      return NextResponse.json({ error: "pinType must be 'registration' or 'result_checker'" }, { status: 400 })
+    // JAMB sells two extra real products beyond the usual
+    // registration/result_checker pair — see classifyExamPinType in
+    // providerPlanSync.ts and PIN_TYPE_LABELS in the exam-pin page for
+    // why these exist. Accepted for every exam body here (not just
+    // JAMB) since this is just validating the shape of the request;
+    // runPurchaseFlow will simply find no provider mapping/pricing row
+    // for e.g. WAEC + "mock_only" and fail with a clear "not available"
+    // message rather than a purchase actually going through.
+    const VALID_PIN_TYPES = new Set(["registration", "registration_with_mock", "mock_only", "result_checker"])
+    if (!VALID_PIN_TYPES.has(pinType)) {
+      return NextResponse.json(
+        { error: "pinType must be one of: registration, registration_with_mock, mock_only, result_checker" },
+        { status: 400 },
+      )
     }
 
     const result = await runPurchaseFlow({

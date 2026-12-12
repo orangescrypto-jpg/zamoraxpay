@@ -1137,6 +1137,21 @@ export async function syncPairgateDataPlans(
 
   const headers = { Authorization: `Bearer ${apiKey}`, "Cache-Control": "no-cache" }
 
+  // Pace this sync's very first request too. Pairgate's limit is
+  // per-second across ALL calls on the account, not per-sync-run — if
+  // this Data sync fires right after a prior Pairgate call (e.g. the
+  // Cable sync run moments earlier from the same admin screen), the
+  // /data-plans/categories call below can land inside that same
+  // 1-second window and get rejected with a 429 (seen live as a raw
+  // "Too Many Requests" HTML page, not JSON, since Pairgate's rate
+  // limiter responds before reaching its own API/JSON layer).
+  // fetchWithRetry's own backoff doesn't fully cover this: Retry-After
+  // is per-attempt, and without an upfront gap several retries can
+  // still each land in an already-occupied window. Previously the
+  // throttle only ran *after* categories succeeded (before the loop),
+  // leaving this first call unpaced.
+  await pairgateThrottleDelay()
+
   // Discover every (provider_id, plan_type) pair that actually exists,
   // rather than hardcoding the plan_type list — categories vary per
   // network and PairGate may add new ones without notice.

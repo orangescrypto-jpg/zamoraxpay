@@ -378,6 +378,37 @@ export async function listPrizes(sourceKey: string, opts: { activeOnly?: boolean
   return (result.results ?? []).map(mapPrize)
 }
 
+/**
+ * Batched version of listPrizes: fetches prizes for several sources in one
+ * IN (...) query instead of one query per source (fixes the N+1 on the
+ * dashboard load, where every distinct ticket source previously triggered
+ * its own listPrizes() call).
+ */
+export async function listPrizesForSources(
+  sourceKeys: string[],
+  opts: { activeOnly?: boolean } = {},
+  nativeDB?: any,
+): Promise<Record<string, SpinPrize[]>> {
+  const keys = [...new Set(sourceKeys)].filter(Boolean)
+  if (keys.length === 0) return {}
+
+  const placeholders = keys.map(() => "?").join(", ")
+  const result = await d1Query(
+    `SELECT * FROM spin_prizes WHERE source_key IN (${placeholders}) ${opts.activeOnly ? "AND is_active = 1" : ""}
+     ORDER BY source_key ASC, sort_order ASC, created_at ASC, id ASC`,
+    keys,
+    nativeDB,
+  )
+
+  const byKey: Record<string, SpinPrize[]> = {}
+  for (const key of keys) byKey[key] = []
+  for (const row of result.results ?? []) {
+    const prize = mapPrize(row)
+    ;(byKey[prize.sourceKey] ??= []).push(prize)
+  }
+  return byKey
+}
+
 export async function getSpinSettings(nativeDB?: any): Promise<SpinSettings> {
   const result = await d1Query("SELECT key, value FROM site_settings WHERE key LIKE 'spin_%'", [], nativeDB)
   const raw: Record<string, string> = {}

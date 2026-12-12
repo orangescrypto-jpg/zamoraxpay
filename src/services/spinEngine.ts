@@ -1,5 +1,5 @@
 // src/services/spinEngine.ts
-// Service abstraction layer — the spin itself.
+// Service abstraction layer - the spin itself.
 //
 // HOW A SPIN WORKS (all server-side; the browser only animates a result
 // that was already decided and saved):
@@ -15,7 +15,7 @@
 //      INSERT statement, so simultaneous winners cannot overshoot a jackpot
 //      cap or the daily budget. If the guard rejects, the draw is retried
 //      without that prize.
-//   5. The prize is fulfilled: wallet credit (type 'spin_reward' — spend-only,
+//   5. The prize is fulfilled: wallet credit (type 'spin_reward' - spend-only,
 //      never withdrawable), a voucher/coupon row, or a streak shield.
 //      Fulfilment is idempotent and retried automatically if it fails.
 //   Prize settings are SNAPSHOTTED onto the spin row, so editing or deleting
@@ -35,6 +35,7 @@ import {
   getTierBonus,
   isSpinEnabled,
   listPrizes,
+  listPrizesForSources,
   mapPrize,
   safeJson,
   sqlTime,
@@ -92,7 +93,7 @@ export function toSegment(p: SpinPrize): WheelSegment {
   return { id: p.id, label: p.label, type: p.prizeType, amountKobo: p.amountKobo, color: p.color, isJackpot: p.isJackpot }
 }
 
-/** One-way hash for the anti-farming checks — raw IPs / user agents are never stored. */
+/** One-way hash for the anti-farming checks - raw IPs / user agents are never stored. */
 export function hashForAbuse(value: string): string {
   const salt = process.env.SPIN_HASH_SALT || process.env.CRON_SECRET || "zamoraxpay-spin"
   return createHash("sha256").update(`${salt}:${value}`).digest("hex").slice(0, 32)
@@ -124,9 +125,13 @@ export async function getSpinStatus(userId: string, nativeDB?: any): Promise<Spi
 
   const [settings, tickets] = await Promise.all([getSpinSettings(nativeDB), listAvailableTickets(userId, nativeDB)])
 
+  // FIXED (CPU): this used to run one listPrizes() query PER distinct
+  // ticket source on every dashboard load (N+1). One batched IN (...)
+  // query returns every wheel's prizes at once.
+  const prizeRows = await listPrizesForSources([...new Set(tickets.map((t) => t.sourceKey))], { activeOnly: true }, nativeDB)
   const wheels: Record<string, WheelSegment[]> = {}
-  for (const key of new Set(tickets.map((t) => t.sourceKey))) {
-    wheels[key] = (await listPrizes(key, { activeOnly: true }, nativeDB)).map(toSegment)
+  for (const [key, prizes] of Object.entries(prizeRows)) {
+    wheels[key] = prizes.map(toSegment)
   }
 
   const now = sqlTime()
@@ -259,7 +264,7 @@ export async function performSpin(
   // 2. Consume one ticket atomically (soonest-expiring first unless a specific one was asked for).
   // Same window gap as listAvailableTickets in spinTickets.ts: this
   // UPDATE...WHERE(SELECT...) is the actual point a ticket gets spent,
-  // so it's the one place this check matters most — a ticket minted
+  // so it's the one place this check matters most - a ticket minted
   // before a source's schedule was tightened must not stay spendable
   // through a window the admin has since closed. Mirrors
   // isWithinWindow's own comparison (see spinConfig.ts): NULL means no
@@ -305,7 +310,7 @@ export async function performSpin(
     const weekStart = sqlTime(addDays(now, -7))
 
     // Pre-read caps and budget so the draw can skip prizes that are exhausted.
-    // (The INSERT below re-checks them atomically — this only shapes the draw.)
+    // (The INSERT below re-checks them atomically - this only shapes the draw.)
     const winsByPrize = new Map<string, { day: number; week: number }>()
     const capped = prizes.filter((p) => p.maxWinsPerDay > 0 || p.maxWinsPerWeek > 0)
     if (capped.length > 0) {
@@ -405,7 +410,7 @@ export async function performSpin(
         chosen = pick
         wasGuarantee = forced
       } else {
-        // A racing spin used up this prize's cap or the budget first — draw again without it.
+        // A racing spin used up this prize's cap or the budget first - draw again without it.
         excluded.add(pick.id)
       }
     }
@@ -475,7 +480,7 @@ export async function performSpin(
       [ticket.id, ticket.id],
       nativeDB,
     ).catch(() => undefined)
-    return { ok: false, message: "Something went wrong. Your spin has been kept — please try again.", status: 500 }
+    return { ok: false, message: "Something went wrong. Your spin has been kept - please try again.", status: 500 }
   }
 }
 

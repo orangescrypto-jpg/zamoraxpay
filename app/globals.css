@@ -10,11 +10,23 @@
     --card-foreground: 222 47% 11%;
     --popover: 0 0% 100%;
     --popover-foreground: 222 47% 11%;
-    --primary: 22 100% 50%;               /* #FF6B00 ZamoraxPay Orange */
+    /* CONTRAST FIX: was 22 100% 50% (#FF6B00), which gave white button
+       text only 2.85:1 and orange link text on white 2.85:1 - both below
+       WCAG AA (4.5:1). 40% lightness (#CC4B00) reaches 4.59:1 while
+       staying unmistakably the ZamoraxPay orange. */
+    --primary: 22 100% 40%;               /* #CC4B00 ZamoraxPay Orange */
     --primary-foreground: 0 0% 100%;
-    --secondary: 222 47% 11%;             /* #0F172A Dark navy */
+    --secondary: 222 47% 11%;             /* #0F172A Dark navy (BACKGROUND surfaces: hero bands, footer, balance card) */
+    /* TEXT counterpart of --secondary. Kept as a separate token because
+       --secondary itself must stay a dark navy: 43 components use
+       bg-secondary as navy hero/band surfaces with white text. In dark
+       mode --secondary stays navy (so those bands keep working) while
+       --secondary-text flips to a light slate so text-secondary-text is no
+       longer navy-on-navy. Literal bg-white cards reset BOTH back to
+       their light values below. */
+    --secondary-text: 222 47% 11%;
     --secondary-foreground: 0 0% 100%;
-    --accent: 22 100% 50%;                /* Orange (alias of primary for accents) */
+    --accent: 22 100% 40%;                /* Orange (alias of primary for accents) */
     --accent-foreground: 0 0% 100%;
     --muted: 210 20% 96%;
     --muted-foreground: 215 16% 47%;
@@ -22,7 +34,7 @@
     --destructive-foreground: 0 0% 100%;
     --border: 214 20% 90%;
     --input: 214 20% 90%;
-    --ring: 22 100% 50%;
+    --ring: 22 100% 40%;
     --radius: 0.625rem;
   }
 
@@ -33,11 +45,17 @@
     --card-foreground: 210 20% 98%;
     --popover: 222 40% 11%;
     --popover-foreground: 210 20% 98%;
-    --primary: 22 100% 55%;               /* slightly brighter orange for dark */
+    --primary: 22 100% 40%;               /* same AA-safe orange as light mode (white text on it must pass 4.5:1) */
     --primary-foreground: 0 0% 100%;
     --secondary: 222 32% 18%;
+    /* DARK-MODE READABILITY FIX: was identical to --muted (222 32% 18%),
+       so text-secondary-text rendered the exact same color as the muted
+       backgrounds it sat on and headings/labels were effectively
+       invisible. --secondary stays navy for bg-secondary surfaces; the
+       TEXT token flips to a light slate (8.9:1 on the dark background). */
+    --secondary-text: 217 30% 74%;
     --secondary-foreground: 210 20% 98%;
-    --accent: 22 100% 55%;
+    --accent: 22 100% 40%;
     --accent-foreground: 0 0% 100%;
     --muted: 222 32% 18%;
     --muted-foreground: 215 20% 65%;
@@ -45,7 +63,7 @@
     --destructive-foreground: 210 20% 98%;
     --border: 222 32% 22%;
     --input: 222 32% 22%;
-    --ring: 22 100% 55%;
+    --ring: 22 100% 40%;
   }
 }
 
@@ -86,22 +104,30 @@
   }
 }
 
-/* `text-secondary` is used across ~100 components as "the heading/dark
-   body-text color", and resolves to the same navy variable as
-   `bg-secondary` (footer, badges, buttons). In dark mode that navy is
-   deliberately close to the page background, so `bg-secondary` surfaces
-   blend in correctly — but `text-secondary` used as TEXT on the
-   theme's own dark background becomes near-invisible navy-on-navy.
-   A blanket override here is NOT safe though: ~55 files use a literal
-   `bg-white` card (by design — "white card on a dark page") that also
-   contains `text-secondary` headings, e.g. the /blog listing cards in
-   BlogPostSearch.tsx and app/(public)/blog/page.tsx. Those need navy
-   text on their white card and must NOT be repainted white-on-white.
-   So this is scoped to `.zpx-dark-surface-text`, opted into only by
-   elements confirmed to sit on the theme's own dark background/card
-   (not a literal bg-white), rather than rewritten globally. */
-.dark .zpx-dark-surface-text {
-  color: hsl(var(--foreground));
+/* `text-secondary-text` (backed by --secondary-text) is used across the
+   app as "the heading/dark body-text color". In dark mode the
+   --secondary-text token flips to a light slate so headings/labels stop
+   being navy-on-navy - EXCEPT on literal white surfaces. ~55 files use
+   a literal `bg-white` (or near-opaque bg-white/90) card by design -
+   "white card on a dark page", e.g. the /blog listing cards in
+   BlogPostSearch.tsx and app/(public)/blog/page.tsx. Those must keep
+   their light-surface palette: dark navy text, muted gray, light
+   borders. The variable reset below scopes the light values to
+   everything inside those white surfaces, so BOTH text-secondary-text
+   (navy again) and text-muted-foreground (readable gray again, it used
+   to flip to a 2.8:1 light gray on the still-white card) resolve
+   correctly with zero per-file edits. */
+.dark .bg-white,
+.dark .bg-white\/90 {
+  --background: 0 0% 100%;
+  --foreground: 222 47% 11%;
+  --card: 0 0% 100%;
+  --card-foreground: 222 47% 11%;
+  --secondary-text: 222 47% 11%;
+  --muted: 210 20% 96%;
+  --muted-foreground: 215 16% 47%;
+  --border: 214 20% 90%;
+  --input: 214 20% 90%;
 }
 
 /* ------------------------------------------------------------------
@@ -167,7 +193,7 @@ html.zpx-high-contrast a:focus-visible,
 html.zpx-high-contrast button:focus-visible,
 html.zpx-high-contrast input:focus-visible,
 html.zpx-high-contrast select:focus-visible,
-html.zpx-high-contrast textarea:focus-visible { outline: 3px solid #FF6B00; outline-offset: 3px; }
+html.zpx-high-contrast textarea:focus-visible { outline: 3px solid #CC4B00; outline-offset: 3px; }
 html.zpx-reduce-motion *, html.zpx-reduce-motion *::before, html.zpx-reduce-motion *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; scroll-behavior: auto !important; transition-duration: 0.01ms !important; }
 .zpx-reading-progress { position: fixed; inset: 0 auto auto 0; z-index: 180; height: 3px; background: hsl(var(--primary)); transition: width 100ms linear; }
 .zpx-local-tools { position: fixed; right: 1rem; bottom: calc(5.75rem + env(safe-area-inset-bottom, 0px)); z-index: 160; display: flex; flex-direction: column; align-items: flex-end; gap: .5rem; }

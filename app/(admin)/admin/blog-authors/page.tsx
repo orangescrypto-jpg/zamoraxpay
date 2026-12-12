@@ -17,7 +17,7 @@ interface Author {
 const EMPTY = { name: "", bio: "", photoUrl: "", isActive: true }
 
 // Authors library: outside writers or staff who need a public byline +
-// profile page. No login account required — just add their name, bio,
+// profile page. No login account required - just add their name, bio,
 // and photo here, then pick them from the dropdown on any blog post.
 export default function AdminBlogAuthorsPage() {
   const [authors, setAuthors] = useState<Author[]>([])
@@ -88,7 +88,7 @@ export default function AdminBlogAuthorsPage() {
       <div>
         <h1 className="text-2xl font-heading font-bold">Blog Authors</h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          Add external writers or staff bylines here — name, bio, and photo. No login account is needed. Once added,
+          Add external writers or staff bylines here - name, bio, and photo. No login account is needed. Once added,
           pick them from the dropdown when creating or editing a blog post.
         </p>
       </div>
@@ -98,7 +98,7 @@ export default function AdminBlogAuthorsPage() {
         {error && <p className="rounded-md bg-destructive/10 p-3 text-sm text-destructive">{error}</p>}
 
         <div>
-          <label className="mb-1 block text-sm font-medium text-secondary">Name</label>
+          <label className="mb-1 block text-sm font-medium text-secondary-text">Name</label>
           <input
             value={form.name}
             onChange={(e) => setForm({ ...form, name: e.target.value })}
@@ -108,7 +108,7 @@ export default function AdminBlogAuthorsPage() {
         </div>
 
         <div>
-          <label className="mb-1 block text-sm font-medium text-secondary">Bio</label>
+          <label className="mb-1 block text-sm font-medium text-secondary-text">Bio</label>
           <textarea
             value={form.bio}
             onChange={(e) => setForm({ ...form, bio: e.target.value })}

@@ -51,7 +51,7 @@ export default function AdminSpinPage() {
 
   // New: "Run sweep now" button. /admin/spin previously had settings
   // and stats but no way to manually invoke the cron sweep (expiring
-  // spin tickets/vouchers, expiry/ready nudges) — this was one of the
+  // spin tickets/vouchers, expiry/ready nudges) - this was one of the
   // admin manual-trigger gaps identified alongside the bounded-
   // concurrency fixes to runSpinCron()'s two per-row loops.
   async function runCronNow() {
@@ -80,8 +80,8 @@ export default function AdminSpinPage() {
       <div className="flex items-start justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-primary">Spin &amp; Win</h1>
-          <p className="mt-1 text-sm text-secondary">
-            Every setting here takes effect immediately — no redeploy. Days and times are UTC. Prizes are spend-only: they can never be withdrawn.
+          <p className="mt-1 text-sm text-secondary-text">
+            Every setting here takes effect immediately - no redeploy. Days and times are UTC. Prizes are spend-only: they can never be withdrawn.
           </p>
         </div>
         <button onClick={runCronNow} disabled={running} className={btnGhost}>
@@ -94,7 +94,7 @@ export default function AdminSpinPage() {
           <button
             key={t.key}
             onClick={() => setTab(t.key)}
-            className={`whitespace-nowrap border-b-2 px-4 py-2 text-sm font-semibold ${tab === t.key ? "border-primary text-primary" : "border-transparent text-secondary hover:text-primary"}`}
+            className={`whitespace-nowrap border-b-2 px-4 py-2 text-sm font-semibold ${tab === t.key ? "border-primary text-primary" : "border-transparent text-secondary-text hover:text-primary"}`}
           >
             {t.label}
           </button>
@@ -104,7 +104,7 @@ export default function AdminSpinPage() {
       <div className="mt-6">
         <Notice notice={notice} />
         {error && <p className="rounded-md bg-red-50 p-4 text-sm text-red-700">{error}</p>}
-        {!data && !error && <p className="text-sm text-secondary">Loading…</p>}
+        {!data && !error && <p className="text-sm text-secondary-text">Loading…</p>}
 
         {data && tab === "settings" && <SpinSettingsPanel data={data} onChanged={load} onNotice={setNotice} />}
         {data && tab === "sources" && <SpinSourcesPanel sources={data.sources} onChanged={load} onNotice={setNotice} />}

@@ -33,7 +33,7 @@ interface EditableRow {
 
 const BASIS_STRATEGY_LABELS: Record<PricingBasisStrategy, string> = {
   cheapest: "Cheapest provider",
-  default: "Default (one below highest — recommended)",
+  default: "Default (one below highest - recommended)",
   highest: "Highest provider",
 }
 
@@ -160,10 +160,10 @@ export default function PricingPoliciesPage() {
   return (
     <div className="mx-auto max-w-3xl space-y-6 p-6">
       <div>
-        <h1 className="font-heading text-xl font-semibold text-secondary">Pricing Policies</h1>
+        <h1 className="font-heading text-xl font-semibold text-secondary-text">Pricing Policies</h1>
         <p className="mt-1 text-sm text-muted-foreground">
           Set one general retail, wholesale, and convenience fee per service. This applies automatically to every
-          plan under that service — except plans you've priced individually by hand, which stay untouched. Saving
+          plan under that service - except plans you've priced individually by hand, which stay untouched. Saving
           here reprices every auto-priced plan under that service immediately.
         </p>
       </div>
@@ -172,7 +172,7 @@ export default function PricingPoliciesPage() {
         const result = results[row.serviceType]
         return (
           <div key={row.serviceType} className="rounded-lg border border-border bg-white p-4">
-            <h2 className="mb-3 font-heading font-semibold text-secondary">
+            <h2 className="mb-3 font-heading font-semibold text-secondary-text">
               {SERVICE_LABELS[row.serviceType] ?? row.serviceType}
             </h2>
 
@@ -233,8 +233,8 @@ export default function PricingPoliciesPage() {
 
             {result?.error && <p className="mt-3 text-sm text-destructive">{result.error}</p>}
             {result?.success && (
-              <p className="mt-3 text-sm font-medium text-secondary">
-                Applied. {result.reconciled?.scanned ?? 0} plans scanned —{" "}
+              <p className="mt-3 text-sm font-medium text-secondary-text">
+                Applied. {result.reconciled?.scanned ?? 0} plans scanned -{" "}
                 {result.reconciled?.created ?? 0} created, {result.reconciled?.updated ?? 0} repriced,{" "}
                 {result.reconciled?.skippedManual ?? 0} left untouched (manually priced).
               </p>

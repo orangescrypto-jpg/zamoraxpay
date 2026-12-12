@@ -1,12 +1,12 @@
 // app/api/wallet/webhooks/korapay/route.ts
-// Korapay webhook — verifies signature, then credits the wallet.
+// Korapay webhook - verifies signature, then credits the wallet.
 // Never trust webhook amount blindly without signature verification.
 //
 // Idempotency: the credit itself is idempotent (wallet.ts, UNIQUE
 // reference), so this route does NOT use payment_webhook_events as a
 // gate. The event is recorded only AFTER the wallet is credited and all
 // side effects applied (see src/services/paymentWebhook.ts). If anything
-// throws before that, we return 500 so Korapay retries — the old
+// throws before that, we return 500 so Korapay retries - the old
 // "record first, credit second" order meant a failed credit was never
 // retried and the customer was never paid.
 
@@ -34,12 +34,12 @@ export async function POST(req: NextRequest) {
 
   const credentials = await getPaymentProviderCredentials("korapay")
   // Korapay signs HMAC-SHA256 of JSON.stringify(payload.data) using the
-  // account's Secret Key — not the raw body, and not a separate
+  // account's Secret Key - not the raw body, and not a separate
   // "webhook secret" (Korapay has none). See korapay.ts adapter.
   const validSignature = korapayAdapter.verifyWebhookSignature(payload?.data, signature, credentials)
 
   if (!validSignature) {
-    // No visibility into failed verifications before this log existed —
+    // No visibility into failed verifications before this log existed -
     // every prior failure (wrong/missing key, URL not configured,
     // Korapay not calling us at all) looked identical from the outside.
     // This tells us, on the next failure, which of those it actually is.
@@ -64,12 +64,12 @@ export async function POST(req: NextRequest) {
 
   try {
     // Cheap early exit for retries of events that FULLY processed. This
-    // is an optimisation only — correctness does not depend on it.
+    // is an optimisation only - correctness does not depend on it.
     if (await isWebhookEventProcessed(eventIdStr)) {
       return NextResponse.json({ received: true, note: "Already processed" })
     }
 
-    // This Korapay account is SHARED with Zamorax Marketplace — the same
+    // This Korapay account is SHARED with Zamorax Marketplace - the same
     // webhook secret fires for both platforms. This check stops
     // ZamoraxPay from ever crediting a wallet based on a Marketplace
     // transaction (or vice versa). Not optional.
@@ -77,7 +77,7 @@ export async function POST(req: NextRequest) {
     const expectedSite = process.env.NEXT_PUBLIC_SITE_TAG || "zamoraxpay.com.ng"
     if (site !== expectedSite) {
       await recordWebhookEvent("korapay", eventIdStr, eventType, rawBody)
-      return NextResponse.json({ received: true, note: "Ignored — belongs to a different site" })
+      return NextResponse.json({ received: true, note: "Ignored - belongs to a different site" })
     }
 
     if (payload?.event === "charge.success" && payload?.data?.status === "success") {

@@ -1,7 +1,7 @@
 // src/services/purchaseFlow.ts
 // One shared orchestration function for every VTU service route
 // (airtime, data, cable, electricity, exam_pin, epin, betting). Each
-// route just validates its own input shape and calls this — so the
+// route just validates its own input shape and calls this - so the
 // debit → route → refund-on-failure → email logic lives in exactly
 // one place instead of being copy-pasted seven times.
 
@@ -13,6 +13,7 @@ import { executeVtuPurchase } from "@/src/services/vtuRouter"
 import { hasLiveRoute } from "@/src/services/providerPlanMappings"
 import { checkPinWithLimit } from "@/src/services/pinGuard"
 import { d1Query } from "@/lib/d1"
+import { runAfterResponse } from "@/lib/afterResponse"
 import { sendPurchaseReceiptEmail } from "@/src/services/email"
 import { isFeatureEnabled } from "@/src/services/config"
 import { awardCashbackForOrder } from "@/src/services/cashback"
@@ -29,7 +30,7 @@ export interface PurchaseFlowParams {
   networkOrBiller: string
   recipient: string
   planCode?: string | null // exam_pin: pin type ("registration" | "result_checker") / epin: denomination ("100" | "200" | "500")
-  quantity?: number // exam_pin and epin only — number of PINs to purchase
+  quantity?: number // exam_pin and epin only - number of PINs to purchase
   requestedAmountKobo?: number // for flexible-amount services (airtime, electricity, betting)
   transactionPin: string
   isAutoReload?: boolean
@@ -37,7 +38,7 @@ export interface PurchaseFlowParams {
   // Price the customer saw on the buy page for this exact planCode.
   // If the resolved price at purchase time doesn't match (plan was
   // repriced, or the row backing it changed between page-load and
-  // submit), the purchase is NOT charged — it's reported back as
+  // submit), the purchase is NOT charged - it's reported back as
   // requiresPriceConfirmation so the frontend can show the new price
   // and let the customer explicitly confirm before anything is
   // charged. Optional so existing callers that don't send it keep
@@ -46,7 +47,7 @@ export interface PurchaseFlowParams {
   // Explicit "yes, charge this network anyway" from the customer,
   // after seeing requiresNetworkConfirmation on a prior response for
   // this exact (networkOrBiller, recipient) pair. Only meaningful for
-  // airtime/data — see step 3d below.
+  // airtime/data - see step 3d below.
   confirmNetworkMismatch?: boolean
 }
 
@@ -62,12 +63,12 @@ export interface PurchaseFlowResult {
   couponDiscountKobo?: number
   deliveredData?: VtuDeliveredData
   // True when the provider accepted the order but hasn't confirmed
-  // actual delivery yet — order is saved as "pending", cashback/referral
+  // actual delivery yet - order is saved as "pending", cashback/referral
   // held, and the reconciliation cron will resolve it. The frontend
   // should show this as "processing", not "successful".
   isPending?: boolean
   // True when expectedPriceKobo was sent and didn't match the price
-  // just resolved for this exact planCode — nothing was charged, no
+  // just resolved for this exact planCode - nothing was charged, no
   // order/pending record was created. actualPriceKobo is what it would
   // cost now; the caller should show that and let the customer
   // explicitly resubmit (with expectedPriceKobo = actualPriceKobo) to
@@ -75,11 +76,11 @@ export interface PurchaseFlowResult {
   requiresPriceConfirmation?: boolean
   actualPriceKobo?: number
   // True when the exact planCode the customer picked has NO live
-  // provider right now (checked BEFORE debit — see hasLiveRoute).
+  // provider right now (checked BEFORE debit - see hasLiveRoute).
   // suggestedPlanCode/suggestedPriceKobo, when present, is the next-
   // cheapest sibling variant (same size+validity+network, different
-  // category) that IS currently live — the caller shows "Awoof
-  // unavailable, Standard is ₦109 instead — continue?" and only
+  // category) that IS currently live - the caller shows "Awoof
+  // unavailable, Standard is ₦109 instead - continue?" and only
   // resubmits (with planCode = suggestedPlanCode and
   // expectedPriceKobo = suggestedPriceKobo) on explicit confirmation.
   // Nothing is charged and no order is created when this fires.
@@ -87,10 +88,10 @@ export interface PurchaseFlowResult {
   suggestedPlanCode?: string
   suggestedPriceKobo?: number
   // True when the recipient number's detected network doesn't match
-  // networkOrBiller for airtime/data — nothing charged yet. The caller
+  // networkOrBiller for airtime/data - nothing charged yet. The caller
   // must resubmit with confirmNetworkMismatch: true to actually pay
   // for this exact (network, recipient) pair. This is the server-side
-  // backstop for the frontend's dismissible mismatch warning — money
+  // backstop for the frontend's dismissible mismatch warning - money
   // sent to the wrong network's airtime/data is not recoverable via
   // refund, so the gate lives here too, not only in the UI.
   requiresNetworkConfirmation?: boolean
@@ -98,7 +99,7 @@ export interface PurchaseFlowResult {
 }
 
 export async function runPurchaseFlow(params: PurchaseFlowParams): Promise<PurchaseFlowResult> {
-  // 1. Feature flag gate — admin can disable any service instantly.
+  // 1. Feature flag gate - admin can disable any service instantly.
   const flagKey = `service_${params.serviceType}`
   if (!(await isFeatureEnabled(flagKey))) {
     return { success: false, message: "This service is currently unavailable. Please try again later." }
@@ -124,7 +125,7 @@ export async function runPurchaseFlow(params: PurchaseFlowParams): Promise<Purch
   //
   // exam_pin and epin are both plan-coded like data/cable: plan_code
   // carries the pin type ("registration" | "result_checker") for
-  // exam_pin, or the denomination ("100" | "200" | "500") for epin —
+  // exam_pin, or the denomination ("100" | "200" | "500") for epin -
   // priced per-unit per network/exam-body + plan_code via pricing_rules.
   const pricing = await lookupPrice(
     params.serviceType,
@@ -147,7 +148,7 @@ export async function runPurchaseFlow(params: PurchaseFlowParams): Promise<Purch
 
   // 3b. Price-confirmation gate. Only applies when the caller sent
   // expectedPriceKobo (i.e. the buy page knows the price it showed).
-  // Checked BEFORE any order is created or wallet debited — a mismatch
+  // Checked BEFORE any order is created or wallet debited - a mismatch
   // here means the customer sees the new price and must resubmit to
   // actually pay it, never gets silently charged more than they agreed to.
   if (
@@ -162,14 +163,14 @@ export async function runPurchaseFlow(params: PurchaseFlowParams): Promise<Purch
     }
   }
 
-  // 3d. Network-match gate — airtime/data only, checked BEFORE any
+  // 3d. Network-match gate - airtime/data only, checked BEFORE any
   // order is created or wallet debited. Airtime/data sent to the
   // wrong network is delivered correctly (to that network) and is not
-  // refundable — it's not a failed transaction, it's money spent on
+  // refundable - it's not a failed transaction, it's money spent on
   // the wrong thing. The frontend already warns on a detected
   // mismatch, but that warning is a dismissible confirm() dialog and
   // can be tapped past by accident, or bypassed entirely by any
-  // non-UI caller — so the same check is enforced here too. Only
+  // non-UI caller - so the same check is enforced here too. Only
   // fires on a *confident* mismatch (unrecognized/ported prefixes are
   // let through, same as the frontend) and only blocks once: the
   // caller resubmits with confirmNetworkMismatch: true to proceed.
@@ -186,14 +187,14 @@ export async function runPurchaseFlow(params: PurchaseFlowParams): Promise<Purch
     }
   }
 
-  // 3c. Pre-debit liveness check — plan-coded services only, and only
+  // 3c. Pre-debit liveness check - plan-coded services only, and only
   // when a planCode is actually present. Catches "the only provider
   // for this exact plan just went down" BEFORE any money moves, so a
   // sibling category can be offered instead of debit → router-fails →
   // refund, which would otherwise be the customer's only signal that
   // something else is available. Deliberately narrow: this suggests a
   // DIFFERENT plan_code (a different category, e.g. Awoof -> Standard)
-  // for the customer to explicitly accept — it never silently
+  // for the customer to explicitly accept - it never silently
   // substitutes one itself, for the same activation-behavior reasons
   // categories are kept separate everywhere else in this codebase.
   if (
@@ -208,17 +209,17 @@ export async function runPurchaseFlow(params: PurchaseFlowParams): Promise<Purch
     if (alternative) {
       return {
         success: false,
-        message: `This plan is currently unavailable. ${alternative.category} is available at ₦${(alternative.priceKobo / 100).toLocaleString()} — confirm to continue with that instead.`,
+        message: `This plan is currently unavailable. ${alternative.category} is available at ₦${(alternative.priceKobo / 100).toLocaleString()} - confirm to continue with that instead.`,
         planUnavailable: true,
         suggestedPlanCode: alternative.planCode,
         suggestedPriceKobo: alternative.priceKobo,
       }
     }
-    // No live sibling either — fall through to the normal flow, which
+    // No live sibling either - fall through to the normal flow, which
     // will debit, let the router fail as usual, and auto-refund. Not
     // returning early here on purpose: a stale/incomplete provider-
     // mapping read shouldn't block a purchase that might still
-    // succeed — the router is the actual source of truth on attempt.
+    // succeed - the router is the actual source of truth on attempt.
   }
 
   // 3e. Spin & Win discount coupon. If the customer has a "% off your next purchase"
@@ -241,7 +242,7 @@ export async function runPurchaseFlow(params: PurchaseFlowParams): Promise<Purch
       pricing.chargeAmountKobo -= coupon.discountKobo
     }
   } catch (err) {
-    // The spin tables may not exist yet, or the lookup failed — a coupon problem must never block a purchase.
+    // The spin tables may not exist yet, or the lookup failed - a coupon problem must never block a purchase.
     console.error("[purchaseFlow] coupon lookup failed:", err)
   }
 
@@ -289,7 +290,7 @@ export async function runPurchaseFlow(params: PurchaseFlowParams): Promise<Purch
     return { success: false, message: debit.message ?? "Insufficient wallet balance", orderId }
   }
 
-  // 6. Run the VTU fallback router — sequential, priority-ordered.
+  // 6. Run the VTU fallback router - sequential, priority-ordered.
   const routerResult = await executeVtuPurchase({
     serviceType: params.serviceType,
     networkOrBiller: params.networkOrBiller,
@@ -298,7 +299,7 @@ export async function runPurchaseFlow(params: PurchaseFlowParams): Promise<Purch
     quantity: isQuantityService ? quantity : undefined,
     amountKobo: pricing.baseAmountKobo,
     internalReference: debitReference,
-    // Optional — only a couple of adapters (e.g. VTUGate electricity)
+    // Optional - only a couple of adapters (e.g. VTUGate electricity)
     // need an SMS-receipt phone number for non-airtime purchases.
     // Falls back to undefined if the account somehow has no phone on
     // file; adapters that don't need it simply ignore the field, and
@@ -308,7 +309,7 @@ export async function runPurchaseFlow(params: PurchaseFlowParams): Promise<Purch
   })
 
   // A router success with isPending means the provider accepted the
-  // order but hasn't confirmed actual delivery — the customer must
+  // order but hasn't confirmed actual delivery - the customer must
   // NOT be told "successful" yet, and cashback/referral must wait
   // until the reconciliation cron resolves this to a real outcome.
   const isPending = routerResult.success && routerResult.isPending
@@ -319,14 +320,14 @@ export async function runPurchaseFlow(params: PurchaseFlowParams): Promise<Purch
     deliveredData: routerResult.deliveredData,
     attempts: routerResult.attempts,
     failureReason: routerResult.success ? undefined : routerResult.message,
-    // Real cost of whichever provider actually fulfilled this order —
+    // Real cost of whichever provider actually fulfilled this order -
     // independent of pricing.baseAmountKobo (the plan-level pricing
     // basis). This is what the admin margin view compares against
     // pricing.chargeAmountKobo to show real per-order profit/loss.
     actualProviderCostKobo: routerResult.providerCostKobo,
   })
 
-  // 7. If every provider failed, auto-refund the wallet — no manual
+  // 7. If every provider failed, auto-refund the wallet - no manual
   // intervention needed. If the order succeeded, award cashback
   // instead (admin-controlled: min amount, percentage/flat, cap).
   let newBalanceKobo = debit.newBalanceKobo
@@ -340,7 +341,7 @@ export async function runPurchaseFlow(params: PurchaseFlowParams): Promise<Purch
     })
     newBalanceKobo = refund.newBalanceKobo
   } else if (isPending) {
-    // Debit stands (provider accepted the order — do not refund a
+    // Debit stands (provider accepted the order - do not refund a
     // request that's genuinely in flight). Cashback and referral are
     // held until the reconciliation cron confirms delivery, so a
     // provider that never actually delivers can't still pay out
@@ -357,30 +358,36 @@ export async function runPurchaseFlow(params: PurchaseFlowParams): Promise<Purch
     }
 
     // Fire-and-forget-safe (awaited, but errors here shouldn't fail the
-    // purchase response) — checks if this was the referred user's
+    // purchase response) - checks if this was the referred user's
     // first successful order and pays the referrer if so.
     await maybeAwardReferralBonus(params.userId).catch((err) =>
       console.error("[purchaseFlow] Referral bonus award failed:", err),
     )
     // Ambassador Program: ongoing % commission on every successful
     // purchase by a referred user whose referrer is an approved
-    // ambassador. Same non-blocking contract as the flat bonus above —
+    // ambassador. Same non-blocking contract as the flat bonus above -
     // never throws, idempotent per order.
     await maybeAwardAmbassadorCommission(params.userId, orderId, pricing.chargeAmountKobo).catch((err) =>
       console.error("[purchaseFlow] Ambassador commission award failed:", err),
     )
   }
 
-  // 8. Fire-and-forget receipt email. Not sent for a pending order —
+  // 8. Fire-and-forget receipt email. Not sent for a pending order -
   // the reconciliation cron sends it once the outcome is actually known,
   // so the customer never gets a premature "successful" or "failed" email.
+  // Wrapped in runAfterResponse: on Cloudflare Workers a bare floating
+  // promise can be terminated the moment the response returns (silently
+  // dropping the email); waitUntil keeps it alive within the same
+  // invocation. In dev/non-Workers runAfterResponse just awaits inline.
   if (user.email && !isPending) {
-    sendPurchaseReceiptEmail(user.email, {
-      serviceType: params.serviceType,
-      recipient: params.recipient,
-      amountNaira: pricing.chargeAmountKobo / 100,
-      status: routerResult.success ? "success" : "failed",
-    }).catch((err) => console.error("[purchaseFlow] Receipt email failed:", err))
+    runAfterResponse(() =>
+      sendPurchaseReceiptEmail(user.email, {
+        serviceType: params.serviceType,
+        recipient: params.recipient,
+        amountNaira: pricing.chargeAmountKobo / 100,
+        status: routerResult.success ? "success" : "failed",
+      }).catch((err) => console.error("[purchaseFlow] Receipt email failed:", err)),
+    )
   }
 
   return {
@@ -390,9 +397,9 @@ export async function runPurchaseFlow(params: PurchaseFlowParams): Promise<Purch
       ? "Your order has been received and is processing. We'll update you shortly."
       : routerResult.success
         ? cashbackEarnedKobo > 0
-          ? `Purchase successful — you earned ₦${(cashbackEarnedKobo / 100).toLocaleString()} cashback`
+          ? `Purchase successful - you earned ₦${(cashbackEarnedKobo / 100).toLocaleString()} cashback`
           : couponDiscountKobo > 0
-            ? `Purchase successful — your spin coupon saved you ₦${(couponDiscountKobo / 100).toLocaleString()}`
+            ? `Purchase successful - your spin coupon saved you ₦${(couponDiscountKobo / 100).toLocaleString()}`
             : "Purchase successful"
         : `${routerResult.message} Your wallet has been refunded.`,
     chargedAmountKobo: pricing.chargeAmountKobo,

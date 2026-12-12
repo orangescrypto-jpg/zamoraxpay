@@ -11,7 +11,7 @@ import { PurchaseReviewDialog } from "@/components/dashboard/PurchaseReviewDialo
 
 const EXAM_BODIES = ["WAEC", "NECO", "JAMB", "NABTEB"]
 
-// JAMB sells four distinct real products where other boards sell two —
+// JAMB sells four distinct real products where other boards sell two -
 // a bare registration PIN, the same bundled with a mock exam, a
 // registration PIN explicitly without a mock exam, and a mock-exam-only
 // product with no registration. Those extra two ("registration_with_mock",
@@ -31,7 +31,7 @@ const PIN_TYPE_LABELS: Record<PinType, string> = {
 const PIN_TYPE_DESCRIPTIONS: Record<PinType, string> = {
   registration: "Used to register for the exam, before it's written.",
   registration_with_mock: "Registers you for the exam and includes a mock exam.",
-  mock_only: "A mock exam only — does not register you for the real exam.",
+  mock_only: "A mock exam only - does not register you for the real exam.",
   result_checker: "Used to check your result, after it's released.",
 }
 
@@ -89,7 +89,7 @@ export default function ExamPinPage() {
   const availablePinTypes = useMemo(() => pinTypesFor(examBody), [examBody])
 
   // Switching exam body can make the currently-selected pin type
-  // invalid (e.g. leaving JAMB while "mock_only" is selected) — fall
+  // invalid (e.g. leaving JAMB while "mock_only" is selected) - fall
   // back to "registration" rather than silently submitting a pinType
   // the new board doesn't support.
   useEffect(() => {
@@ -139,7 +139,7 @@ export default function ExamPinPage() {
   }
   return (
     <div className="container max-w-md py-8">
-      <h1 className="mb-6 text-2xl font-heading font-bold text-secondary">Buy Exam PIN</h1>
+      <h1 className="mb-6 text-2xl font-heading font-bold text-secondary-text">Buy Exam PIN</h1>
 
       {result && (
         <ResultBanner
@@ -157,7 +157,7 @@ export default function ExamPinPage() {
           retrievable from history afterward if they navigate away. */}
       {deliveredData?.pins && deliveredData.pins.length > 0 && (
         <div className="mb-4 space-y-2 rounded-md border border-accent/30 bg-accent/5 p-4">
-          <p className="text-sm font-semibold text-secondary">Your PIN{deliveredData.pins.length > 1 ? "s" : ""}</p>
+          <p className="text-sm font-semibold text-secondary-text">Your PIN{deliveredData.pins.length > 1 ? "s" : ""}</p>
           {deliveredData.pins.map((p, i) => (
             <div key={i} className="rounded-md bg-white p-3 font-mono text-sm">
               <div className="flex items-center justify-between gap-2">
@@ -165,17 +165,17 @@ export default function ExamPinPage() {
                 <button
                   type="button"
                   onClick={() => { void navigator.clipboard?.writeText(p.pin).catch(() => setResult({ success: false, message: "Could not copy automatically. Please select and copy the PIN." })) }}
-                  className="shrink-0 rounded border border-border px-2 py-1 text-xs font-sans text-secondary hover:bg-muted"
+                  className="shrink-0 rounded border border-border px-2 py-1 text-xs font-sans text-secondary-text hover:bg-muted"
                 >
                   Copy
                 </button>
               </div>
               {p.serialNumber && (
-                <p className="mt-1 text-xs font-sans text-secondary/70">Serial: {p.serialNumber}</p>
+                <p className="mt-1 text-xs font-sans text-secondary-text/70">Serial: {p.serialNumber}</p>
               )}
             </div>
           ))}
-          <p className="text-xs text-secondary/70">
+          <p className="text-xs text-secondary-text/70">
             Save this now. You can also find it later in your order history.
           </p>
         </div>
@@ -189,11 +189,11 @@ export default function ExamPinPage() {
 
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
-          <label className="mb-1 block text-sm font-medium text-secondary">Exam body</label>
+          <label className="mb-1 block text-sm font-medium text-secondary-text">Exam body</label>
           <div className="grid grid-cols-4 gap-2">
             {EXAM_BODIES.map((b) => (
               <button type="button" key={b} onClick={() => setExamBody(b)}
-                className={`rounded-md border py-2 text-sm font-medium ${examBody === b ? "border-primary bg-primary/10 text-primary" : "border-border text-secondary"}`}>
+                className={`rounded-md border py-2 text-sm font-medium ${examBody === b ? "border-primary bg-primary/10 text-primary" : "border-border text-secondary-text"}`}>
                 {b}
               </button>
             ))}
@@ -201,43 +201,43 @@ export default function ExamPinPage() {
         </div>
 
         <div>
-          <label className="mb-1 block text-sm font-medium text-secondary">PIN type</label>
+          <label className="mb-1 block text-sm font-medium text-secondary-text">PIN type</label>
           <div className="grid grid-cols-2 gap-2">
             {availablePinTypes.map((t) => (
               <button type="button" key={t} onClick={() => setPinType(t)}
-                className={`rounded-md border py-2 text-sm font-medium ${pinType === t ? "border-primary bg-primary/10 text-primary" : "border-border text-secondary"}`}>
+                className={`rounded-md border py-2 text-sm font-medium ${pinType === t ? "border-primary bg-primary/10 text-primary" : "border-border text-secondary-text"}`}>
                 {PIN_TYPE_LABELS[t]}
               </button>
             ))}
           </div>
-          <p className="mt-1 text-xs text-secondary/70">
+          <p className="mt-1 text-xs text-secondary-text/70">
             {PIN_TYPE_DESCRIPTIONS[pinType]}
           </p>
         </div>
 
         <div>
-          <label className="mb-1 block text-sm font-medium text-secondary">Quantity</label>
+          <label className="mb-1 block text-sm font-medium text-secondary-text">Quantity</label>
           <input required type="number" min={1} max={10} value={quantity} onChange={(e) => setQuantity(e.target.value)}
             className="w-full rounded-md border border-border px-3 py-2 text-sm" />
         </div>
 
         <div className="rounded-md border border-border bg-muted/40 px-3 py-2 text-sm">
           {plansLoading ? (
-            <span className="text-secondary/60">Loading price…</span>
+            <span className="text-secondary-text/60">Loading price…</span>
           ) : priceError ? (
             <span className="text-destructive">{priceError}</span>
           ) : totalPriceKobo != null ? (
             <div className="flex items-center justify-between">
-              <span className="text-secondary/70">
+              <span className="text-secondary-text/70">
                 {formatNaira(unitPriceKobo!)} × {parsedQuantity}
               </span>
-              <span className="font-semibold text-secondary">You'll pay {formatNaira(totalPriceKobo)}</span>
+              <span className="font-semibold text-secondary-text">You'll pay {formatNaira(totalPriceKobo)}</span>
             </div>
           ) : null}
         </div>
 
         <div>
-          <label className="mb-2 block text-sm font-medium text-secondary dark:text-foreground">Transaction PIN</label>
+          <label className="mb-2 block text-sm font-medium text-secondary-text dark:text-foreground">Transaction PIN</label>
           <PinKeypad value={pin} onChange={setPin} disabled={loading} />
         </div>
 

@@ -63,6 +63,7 @@ export default function SpinPage() {
   const [network, setNetwork] = useState("")
   const [claiming, setClaiming] = useState(false)
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null)
+  const [listsError, setListsError] = useState(false)
 
   useEffect(() => {
     if (!authLoading && !user) router.replace("/login")
@@ -72,13 +73,20 @@ export default function SpinPage() {
     try {
       const headers = await spinAuthHeaders()
       const [v, h] = await Promise.all([
-        fetch("/api/spin/vouchers", { headers }).then((r) => r.json()),
-        fetch("/api/spin/history", { headers }).then((r) => r.json()),
+        fetch("/api/spin/vouchers", { headers }).then((r) => {
+          if (!r.ok) throw new Error("Vouchers request failed")
+          return r.json()
+        }),
+        fetch("/api/spin/history", { headers }).then((r) => {
+          if (!r.ok) throw new Error("History request failed")
+          return r.json()
+        }),
       ])
       setVouchers(v.vouchers ?? [])
       setHistory(h.history ?? [])
+      setListsError(false)
     } catch {
-      /* leave lists as they are */
+      setListsError(true)
     }
   }, [])
 
@@ -112,7 +120,7 @@ export default function SpinPage() {
       await loadLists()
       spin.refresh()
     } catch {
-      setMessage({ ok: false, text: "Network problem. Your prize is safe — please try again." })
+      setMessage({ ok: false, text: "Network problem. Your prize is safe - please try again." })
     } finally {
       setClaiming(false)
     }
@@ -125,12 +133,12 @@ export default function SpinPage() {
   return (
     <div className="mx-auto max-w-3xl px-4 py-8">
       <h1 className="text-2xl font-bold text-primary">Spin &amp; Win</h1>
-      <p className="mt-1 text-sm text-secondary">
+      <p className="mt-1 text-sm text-secondary-text">
         Earn spins, win prizes. Spins must be used before they expire, and prizes can only be spent on Zamorax Pay.
       </p>
 
       {!statusLoading && !status?.enabled && (
-        <p className="mt-6 rounded-xl border border-border bg-white p-4 text-sm text-secondary">
+        <p className="mt-6 rounded-xl border border-border bg-white p-4 text-sm text-secondary-text">
           Spin &amp; Win isn&apos;t running right now. Check back soon!
         </p>
       )}
@@ -159,7 +167,7 @@ export default function SpinPage() {
             </>
           ) : (
             <p className="mt-2 text-sm text-blue-100">
-              No spins right now. Keep your daily streak going and keep buying to earn more — unused spins expire, so use them when you get them.
+              No spins right now. Keep your daily streak going and keep buying to earn more - unused spins expire, so use them when you get them.
             </p>
           )}
         </section>
@@ -171,12 +179,26 @@ export default function SpinPage() {
         </p>
       )}
 
+      {listsError && (
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-white p-4">
+          <p className="text-sm text-secondary-text">
+            Couldn&apos;t load your prizes and spin history. Check your connection and try again.
+          </p>
+          <button
+            onClick={() => loadLists()}
+            className="shrink-0 rounded-full bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
       <section className="mt-8">
         <h2 className="flex items-center gap-2 text-[15px] font-semibold text-primary">
           <Gift className="h-4 w-4" /> My prizes
         </h2>
         {active.length === 0 ? (
-          <p className="mt-3 rounded-xl border border-border bg-white p-4 text-sm text-secondary">
+          <p className="mt-3 rounded-xl border border-border bg-white p-4 text-sm text-secondary-text">
             No prizes waiting. Free airtime, data and discounts you win will show up here.
           </p>
         ) : (
@@ -186,9 +208,9 @@ export default function SpinPage() {
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <p className="text-sm font-semibold text-primary">{v.label}</p>
-                    <p className="mt-0.5 text-xs text-secondary">Use before {fmtDate(v.expiresAt)} ({timeLeft(v.expiresAt)} left)</p>
+                    <p className="mt-0.5 text-xs text-secondary-text">Use before {fmtDate(v.expiresAt)} ({timeLeft(v.expiresAt)} left)</p>
                     {v.kind === "discount" && (
-                      <p className="mt-1 text-xs text-secondary">
+                      <p className="mt-1 text-xs text-secondary-text">
                         Applied automatically to your next purchase
                         {v.maxDiscountKobo > 0 ? `, up to ${formatNaira(v.maxDiscountKobo)} off` : ""}
                         {v.minPurchaseKobo > 0 ? `, on purchases of ${formatNaira(v.minPurchaseKobo)} or more` : ""}.
@@ -216,12 +238,14 @@ export default function SpinPage() {
                       value={recipient}
                       onChange={(e) => setRecipient(e.target.value)}
                       placeholder="Phone number to receive it"
+                      aria-label="Phone number"
                       className="w-full rounded-lg border border-border px-3 py-2 text-sm"
                     />
                     {v.kind === "airtime" && !v.network && (
                       <select
                         value={network}
                         onChange={(e) => setNetwork(e.target.value)}
+                        aria-label="Network"
                         className="w-full rounded-lg border border-border px-3 py-2 text-sm"
                       >
                         <option value="">Choose network</option>
@@ -249,7 +273,7 @@ export default function SpinPage() {
         {past.length > 0 && (
           <ul className="mt-3 space-y-2">
             {past.slice(0, 10).map((v) => (
-              <li key={v.id} className="flex items-center justify-between rounded-lg border border-border bg-muted/40 px-4 py-2.5 text-xs text-secondary">
+              <li key={v.id} className="flex items-center justify-between rounded-lg border border-border bg-muted/40 px-4 py-2.5 text-xs text-secondary-text">
                 <span>{v.label}</span>
                 <span>{v.status === "used" ? `Used${v.recipient ? ` · ${v.recipient}` : ""}` : "Expired"}</span>
               </li>
@@ -263,7 +287,7 @@ export default function SpinPage() {
           <History className="h-4 w-4" /> Spin history
         </h2>
         {history.length === 0 ? (
-          <p className="mt-3 rounded-xl border border-border bg-white p-4 text-sm text-secondary">You haven&apos;t spun yet.</p>
+          <p className="mt-3 rounded-xl border border-border bg-white p-4 text-sm text-secondary-text">You haven&apos;t spun yet.</p>
         ) : (
           <ul className="mt-3 divide-y divide-border overflow-hidden rounded-xl border border-border bg-white">
             {history.map((h) => (
@@ -273,7 +297,7 @@ export default function SpinPage() {
                     {h.prizeType === "nothing" ? "No prize" : h.prizeLabel}
                     {h.wasGuarantee && " 🍀"}
                   </p>
-                  <p className="text-xs text-secondary">
+                  <p className="text-xs text-secondary-text">
                     {h.sourceLabel ?? "Spin"} · {fmtDate(h.createdAt)}
                   </p>
                 </div>

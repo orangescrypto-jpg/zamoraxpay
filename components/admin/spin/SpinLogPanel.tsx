@@ -22,9 +22,9 @@ interface LogData {
 function TotalsCard({ title, t }: { title: string; t: Totals }) {
   return (
     <div className="rounded-xl border border-border bg-white p-4">
-      <p className="text-xs text-secondary">{title}</p>
+      <p className="text-xs text-secondary-text">{title}</p>
       <p className="mt-1 text-xl font-bold text-primary">{fmt(t.costKobo)}</p>
-      <p className="text-xs text-secondary">
+      <p className="text-xs text-secondary-text">
         {t.spins} spins · {t.wins} wins
       </p>
     </div>
@@ -52,7 +52,7 @@ export function SpinLogPanel({ data }: { data: AdminOverview }) {
   }, [load])
 
   if (error) return <p className="rounded-md bg-red-50 p-3 text-sm text-red-700">{error}</p>
-  if (!log) return <p className="text-sm text-secondary">Loading…</p>
+  if (!log) return <p className="text-sm text-secondary-text">Loading…</p>
 
   const count = (arr: { status: string; count: number }[], s: string) => arr.find((x) => x.status === s)?.count ?? 0
 
@@ -66,13 +66,13 @@ export function SpinLogPanel({ data }: { data: AdminOverview }) {
 
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="rounded-xl border border-border bg-white p-4 text-sm">
-          <p className="text-xs text-secondary">Tickets</p>
+          <p className="text-xs text-secondary-text">Tickets</p>
           <p className="mt-1 text-primary">
             {count(log.tickets, "available")} available · {count(log.tickets, "used")} spun · {count(log.tickets, "expired")} expired
           </p>
         </div>
         <div className="rounded-xl border border-border bg-white p-4 text-sm">
-          <p className="text-xs text-secondary">Vouchers &amp; coupons</p>
+          <p className="text-xs text-secondary-text">Vouchers &amp; coupons</p>
           <p className="mt-1 text-primary">
             {log.vouchers.length === 0
               ? "None yet"
@@ -88,7 +88,7 @@ export function SpinLogPanel({ data }: { data: AdminOverview }) {
             {log.bySource7d.map((s) => (
               <li key={s.sourceKey} className="flex justify-between">
                 <span>{label(s.sourceKey)}</span>
-                <span className="text-secondary">
+                <span className="text-secondary-text">
                   {s.spins} spins · {fmt(s.costKobo)}
                 </span>
               </li>
@@ -110,7 +110,7 @@ export function SpinLogPanel({ data }: { data: AdminOverview }) {
 
       <div className="overflow-x-auto rounded-xl border border-border bg-white">
         <table className="w-full min-w-[640px] text-left text-sm">
-          <thead className="bg-muted/50 text-xs text-secondary">
+          <thead className="bg-muted/50 text-xs text-secondary-text">
             <tr>
               <th className="px-3 py-2">When (UTC)</th>
               <th className="px-3 py-2">User</th>
@@ -122,24 +122,24 @@ export function SpinLogPanel({ data }: { data: AdminOverview }) {
           <tbody className="divide-y divide-border">
             {log.spins.length === 0 && (
               <tr>
-                <td colSpan={5} className="px-3 py-6 text-center text-secondary">
+                <td colSpan={5} className="px-3 py-6 text-center text-secondary-text">
                   No spins yet.
                 </td>
               </tr>
             )}
             {log.spins.map((s) => (
               <tr key={s.id}>
-                <td className="whitespace-nowrap px-3 py-2 text-xs text-secondary">{s.createdAt}</td>
+                <td className="whitespace-nowrap px-3 py-2 text-xs text-secondary-text">{s.createdAt}</td>
                 <td className="px-3 py-2">
-                  <p className="text-sm text-primary">{s.userName ?? "—"}</p>
-                  <p className="text-[11px] text-secondary">{s.userEmail}</p>
+                  <p className="text-sm text-primary">{s.userName ?? "-"}</p>
+                  <p className="text-[11px] text-secondary-text">{s.userEmail}</p>
                 </td>
                 <td className="px-3 py-2 text-xs">{label(s.sourceKey)}</td>
                 <td className="px-3 py-2">
-                  {s.prizeType === "nothing" ? <span className="text-secondary">No prize</span> : s.prizeLabel}
+                  {s.prizeType === "nothing" ? <span className="text-secondary-text">No prize</span> : s.prizeLabel}
                   {s.wasGuarantee && " 🍀"}
                 </td>
-                <td className="px-3 py-2">{s.costKobo > 0 ? fmt(s.costKobo) : "—"}</td>
+                <td className="px-3 py-2">{s.costKobo > 0 ? fmt(s.costKobo) : "-"}</td>
               </tr>
             ))}
           </tbody>
@@ -150,7 +150,7 @@ export function SpinLogPanel({ data }: { data: AdminOverview }) {
         <button className={btnGhost} disabled={page <= 1} onClick={() => setPage(page - 1)}>
           ← Newer
         </button>
-        <span className="text-xs text-secondary">Page {page}</span>
+        <span className="text-xs text-secondary-text">Page {page}</span>
         <button className={btnGhost} disabled={log.spins.length < 25} onClick={() => setPage(page + 1)}>
           Older →
         </button>

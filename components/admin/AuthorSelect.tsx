@@ -20,9 +20,9 @@ interface Props {
 /**
  * Dropdown of authors from the Authors library (external writers or
  * staff added at /admin/blog-authors). Picking one links the post to
- * that author's public profile page and fills the byline name — the
+ * that author's public profile page and fills the byline name - the
  * name stays freely editable afterward without breaking the link.
- * Picking "— No linked author —" clears the link but keeps whatever
+ * Picking "- No linked author -" clears the link but keeps whatever
  * name is currently typed, so a quick byline like "The ZamoraxPay Team"
  * still works without needing an Authors entry.
  */
@@ -64,7 +64,7 @@ export function AuthorSelect({ authorId, authorName, onChange }: Props) {
         onChange={(e) => pick(e.target.value)}
         className="w-full rounded-md border border-border px-3 py-2 text-sm"
       >
-        <option value="">— No linked author (type a byline below) —</option>
+        <option value="">- No linked author (type a byline below) -</option>
         {authors.map((a) => (
           <option key={a.id} value={a.id} disabled={!a.isActive}>
             {a.name}

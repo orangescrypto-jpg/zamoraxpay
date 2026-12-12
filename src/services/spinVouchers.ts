@@ -1,24 +1,24 @@
 // src/services/spinVouchers.ts
-// Service abstraction layer — non-wallet spin prizes.
+// Service abstraction layer - non-wallet spin prizes.
 //
-//   airtime voucher — "Free ₦200 airtime". The user claims it and gives a phone
+//   airtime voucher - "Free ₦200 airtime". The user claims it and gives a phone
 //                     number; WE buy it from the VTU provider at our cost. It is
 //                     never wallet money, so it can't be withdrawn or spent on
 //                     anything else.
-//   data voucher    — a specific network + plan the admin chose, an "any
+//   data voucher    - a specific network + plan the admin chose, an "any
 //                     network" plan (same size + validity everywhere), OR a
 //                     per-network map (a DIFFERENT plan chosen for each
 //                     network): the network is resolved from the winner's
-//                     own phone number at claim time — see ANY_NETWORK_PREFIX
+//                     own phone number at claim time - see ANY_NETWORK_PREFIX
 //                     / MAP_PREFIX and their resolvers below.
-//   discount coupon — "5% off your next purchase". Applied AUTOMATICALLY by
+//   discount coupon - "5% off your next purchase". Applied AUTOMATICALLY by
 //                     purchaseFlow.ts to the user's next eligible purchase.
 //
 // SAFETY
 //  - A voucher is claimed with one guarded UPDATE ... RETURNING, so it can only
 //    be used once even with double taps.
 //  - If delivery fails (provider down, order failed, reconcile later marks the
-//    order failed), vtuOrders.ts puts the voucher back to 'active' — the user
+//    order failed), vtuOrders.ts puts the voucher back to 'active' - the user
 //    never loses a prize to a failed delivery.
 //  - Voucher-funded orders are recorded with amount_kobo = 0 (nothing was
 //    charged) and base_amount_kobo = our real cost, so the margin report shows
@@ -35,7 +35,7 @@ import { DEFAULT_DISCOUNT_SERVICES, NETWORKS, sqlTime } from "@/src/services/spi
 
 // Marks a data-voucher prize's stored plan_code as "any network" rather than
 // one exact provider plan_code. Format: "any:<size>mb-<days>d[-category]",
-// e.g. "any:1000mb-30d" or "any:1000mb-30d-gifting" — the same base shape
+// e.g. "any:1000mb-30d" or "any:1000mb-30d-gifting" - the same base shape
 // canonicalPlanKey() produces (see planNormalization.ts), just prefixed so it
 // can never collide with (and is never mistaken for) a real plan_code.
 export const ANY_NETWORK_PREFIX = "any:"
@@ -43,7 +43,7 @@ export const ANY_NETWORK_PREFIX = "any:"
 // Marks a data-voucher prize's stored plan_code as an explicit per-network
 // map, so the admin can give each network a DIFFERENT plan under one prize
 // (not just the same size/validity everywhere). Format:
-// "map:{"MTN":"1000mb-30d","Glo":"1500mb-30d-gifting"}" — a JSON object of
+// "map:{"MTN":"1000mb-30d","Glo":"1500mb-30d-gifting"}" - a JSON object of
 // network -> that network's own real plan_code. A network can be left out
 // entirely (no key), meaning that network has no plan configured for this
 // prize and will show as "not available" if won on that network.
@@ -89,7 +89,7 @@ export function anyNetworkTargetFromPlanCode(planCode: string): string | null {
  * one specific network, by matching size + validity (+ category, if the
  * target has one) against that network's own active data plans. Different
  * networks' plan_codes for "the same" size/validity are separate rows with
- * separate prices — that's expected, not a bug (see spinAdmin.ts). Returns
+ * separate prices - that's expected, not a bug (see spinAdmin.ts). Returns
  * null when this network currently has no plan matching that shape at all.
  */
 async function resolveAnyNetworkPlanCode(network: string, target: string, nativeDB?: any): Promise<string | null> {
@@ -263,7 +263,7 @@ export async function claimVoucher(
 
   const serviceType = v.kind === "airtime" ? "airtime" : "data"
   if (!(await isFeatureEnabled(`service_${serviceType}`, nativeDB))) {
-    return { success: false, message: `${serviceType === "airtime" ? "Airtime" : "Data"} is unavailable right now. Your prize is safe — try again later.` }
+    return { success: false, message: `${serviceType === "airtime" ? "Airtime" : "Data"} is unavailable right now. Your prize is safe - try again later.` }
   }
 
   // Network: a data voucher is locked to its plan's network. An airtime voucher is
@@ -290,21 +290,21 @@ export async function claimVoucher(
       const byNetwork = parseNetworkMap(planCode)
       const resolved = byNetwork[network]
       if (!resolved) {
-        return { success: false, message: "This data plan isn't available on your network right now. Your prize is safe — try again later." }
+        return { success: false, message: "This data plan isn't available on your network right now. Your prize is safe - try again later." }
       }
       planCode = resolved
     } else if (planCode.startsWith(ANY_NETWORK_PREFIX)) {
       const resolved = await resolveAnyNetworkPlanCode(network, planCode, nativeDB)
       if (!resolved) {
-        return { success: false, message: "This data plan isn't available on your network right now. Your prize is safe — try again later." }
+        return { success: false, message: "This data plan isn't available on your network right now. Your prize is safe - try again later." }
       }
       planCode = resolved
     }
     const price = await lookupPrice("data", network, planCode, "retail", undefined, nativeDB)
-    if (!price.found) return { success: false, message: "This data plan isn't available right now. Your prize is safe — try again later." }
+    if (!price.found) return { success: false, message: "This data plan isn't available right now. Your prize is safe - try again later." }
     baseCostKobo = price.baseAmountKobo
     if (!(await hasLiveRoute("data", network, planCode, nativeDB))) {
-      return { success: false, message: "This data plan is temporarily unavailable. Your prize is safe — try again later." }
+      return { success: false, message: "This data plan is temporarily unavailable. Your prize is safe - try again later." }
     }
   }
 
@@ -337,7 +337,7 @@ export async function claimVoucher(
   } catch (err) {
     console.error("[spinVouchers] could not create voucher order:", err)
     await releaseCoupon(v.id, nativeDB).catch(() => undefined)
-    return { success: false, message: "Something went wrong. Your prize is safe — please try again." }
+    return { success: false, message: "Something went wrong. Your prize is safe - please try again." }
   }
 
   const userRow = await d1Query("SELECT phone FROM users WHERE id = ?", [params.userId], nativeDB)
@@ -371,7 +371,7 @@ export async function claimVoucher(
   )
 
   if (!routerResult.success) {
-    return { success: false, orderId, message: `We couldn't deliver it right now (${routerResult.message}). Your prize has been put back — try again shortly.` }
+    return { success: false, orderId, message: `We couldn't deliver it right now (${routerResult.message}). Your prize has been put back - try again shortly.` }
   }
   return {
     success: true,

@@ -64,7 +64,7 @@ export async function saveVapidKeys(
   )
   await d1Query(
     `INSERT INTO site_settings (key, label, description, value, value_type, updated_by, updated_at)
-     VALUES ('vapid_private_key', 'VAPID Private Key', 'Signing key for push notifications. Write-only — never displayed.', ?, 'text', ?, datetime('now'))
+     VALUES ('vapid_private_key', 'VAPID Private Key', 'Signing key for push notifications. Write-only - never displayed.', ?, 'text', ?, datetime('now'))
      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_by = excluded.updated_by, updated_at = datetime('now')`,
     [privateKey, adminUserId],
     nativeDB,

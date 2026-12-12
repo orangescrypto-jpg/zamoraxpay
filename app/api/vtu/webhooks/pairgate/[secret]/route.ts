@@ -3,11 +3,11 @@
 // Receives Pairgate's async delivery callback for exam_pin and
 // electricity purchases (see pairgate.ts's docstring: those two
 // service types deliver the PIN/token AFTER the purchase call
-// returns, via webhook — this is that webhook).
+// returns, via webhook - this is that webhook).
 //
 // URL / AUTH: two layers.
 //
-// 1) Path secret — Pairgate's webhook URL is registered with a secret
+// 1) Path secret - Pairgate's webhook URL is registered with a secret
 //    segment, checked before anything else runs:
 //
 //      https://<your-domain>/api/vtu/webhooks/pairgate/<PAIRGATE_WEBHOOK_SECRET>
@@ -15,7 +15,7 @@
 //    Generate PAIRGATE_WEBHOOK_SECRET yourself (`openssl rand -hex 32`)
 //    and set it as an env var.
 //
-// 2) HMAC signature — Pairgate's dashboard has an optional "Webhook
+// 2) HMAC signature - Pairgate's dashboard has an optional "Webhook
 //    Verification" toggle (see https://pairgate.com/developers/webhooks).
 //    When enabled, Pairgate sends X-Pairgate-Timestamp and
 //    X-Pairgate-Signature headers, computed as:
@@ -24,7 +24,7 @@
 //
 //    hex-encoded. Turn verification ON in the dashboard, copy the
 //    secret shown (only shown once) into PAIRGATE_WEBHOOK_SIGNING_SECRET,
-//    and this route will verify it below — rejecting unsigned or
+//    and this route will verify it below - rejecting unsigned or
 //    stale (>5 min old) requests once that env var is set. If it's
 //    not set, we fall back to path-secret-only auth, so verification
 //    is opt-in as you roll it out.
@@ -43,7 +43,7 @@ import type { VtuDeliveredData } from "@/src/services/providers/vtu/types"
 
 const MAX_TIMESTAMP_SKEW_SECONDS = 300 // 5 minutes, per Pairgate's docs
 
-// Constant-time comparison for the path secret — a plain `!==` on the
+// Constant-time comparison for the path secret - a plain `!==` on the
 // URL segment leaks timing information about how many leading bytes
 // matched. Same shape as the Inlomax/VTU.ng webhook routes.
 function secretsMatch(provided: string, expected: string): boolean {
@@ -81,7 +81,7 @@ function verifyPairgateSignature(rawBody: string, timestampHeader: string | null
 function extractOrderId(reference: unknown): string | null {
   if (typeof reference !== "string") return null
   // Our own internal reference format is "ZPORD-<orderId>" (see
-  // purchaseFlow.ts's debitReference) — Pairgate echoes back
+  // purchaseFlow.ts's debitReference) - Pairgate echoes back
   // whatever `reference` we sent on the original purchase call.
   const match = reference.match(/^ZPORD-(.+)$/)
   return match ? match[1] : null
@@ -107,9 +107,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ sec
   const { secret } = await params
   const expectedSecret = process.env.PAIRGATE_WEBHOOK_SECRET
   if (!expectedSecret) {
-    // Misconfiguration, not a client error — fail loudly in logs so
+    // Misconfiguration, not a client error - fail loudly in logs so
     // it gets fixed, but don't leak that detail to the caller.
-    console.error("[pairgate webhook] PAIRGATE_WEBHOOK_SECRET is not set — rejecting all callbacks")
+    console.error("[pairgate webhook] PAIRGATE_WEBHOOK_SECRET is not set - rejecting all callbacks")
     return NextResponse.json({ error: "Not configured" }, { status: 503 })
   }
   if (!secretsMatch(secret, expectedSecret)) {
@@ -118,7 +118,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ sec
 
   const rawBody = await req.text()
 
-  // HMAC verification — only enforced once you've turned on "Webhook
+  // HMAC verification - only enforced once you've turned on "Webhook
   // Verification" in the Pairgate dashboard and set the secret it gives
   // you here. Until then this step is skipped and the path secret above
   // is your only auth layer.
@@ -145,7 +145,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ sec
   const eventId: string =
     data?.reference_code ?? data?.transaction_id ?? reference ?? `pairgate-${Date.now()}-${Math.random()}`
 
-  // Idempotency — Pairgate (like most providers) may retry a webhook
+  // Idempotency - Pairgate (like most providers) may retry a webhook
   // delivery; never double-process the same event.
   const existing = await d1Query("SELECT id FROM vtu_webhook_events WHERE id = ?", [eventId])
   if (existing.results?.length) {
@@ -156,11 +156,11 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ sec
   const eventType = payload?.event ?? data?.status ?? "unknown"
 
   // Record the idempotency row only AFTER processing succeeds (or after
-  // we've determined there's genuinely nothing to process — no
+  // we've determined there's genuinely nothing to process - no
   // resolvable order). If we recorded it up front and attachDeliveredData
   // below then threw (transient DB error, etc.), the event would already
-  // read as "processed" and Pairgate's retry — the only other chance to
-  // capture the pin/token — would be silently swallowed by the
+  // read as "processed" and Pairgate's retry - the only other chance to
+  // capture the pin/token - would be silently swallowed by the
   // idempotency check above. Recording after success means a failed
   // attempt leaves no row, so a retry is free to try again.
   async function recordEvent() {
@@ -185,7 +185,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ sec
 
   const deliveredData = extractDeliveredData(payload)
   if (deliveredData) {
-    // Let this throw on failure — if attaching the delivered data fails,
+    // Let this throw on failure - if attaching the delivered data fails,
     // we must NOT record the event as processed, or Pairgate's retry
     // will be dropped by the idempotency check and the pin/token lost
     // for good.
@@ -194,7 +194,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ sec
     console.error(
       "[pairgate webhook] Callback received for order",
       orderId,
-      "but no pins/token found in payload — check vtu_webhook_events.payload for the real field names and extend extractDeliveredData().",
+      "but no pins/token found in payload - check vtu_webhook_events.payload for the real field names and extend extractDeliveredData().",
     )
   }
 

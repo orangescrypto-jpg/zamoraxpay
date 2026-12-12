@@ -1,15 +1,15 @@
 // src/services/reEngagementNotifications.ts
-// Service abstraction layer — comeback/re-engagement push notification
+// Service abstraction layer - comeback/re-engagement push notification
 // triggers. Each function below finds the users who currently qualify
 // for one nudge and sends it. All of it is cron-driven (see
-// app/api/cron/re-engagement/route.ts), not event-driven — nothing
+// app/api/cron/re-engagement/route.ts), not event-driven - nothing
 // here fires from a specific user action in the moment.
 //
 // Every trigger has its own feature flag (feature_flags table) so an
 // admin can turn any single nudge off without touching the others,
 // plus a per-trigger inactivity/threshold window in site_settings
 // where relevant. Idempotency (never spamming the same user the same
-// day for the same trigger) is enforced by push_notification_log —
+// day for the same trigger) is enforced by push_notification_log -
 // a UNIQUE (user_id, trigger_key, period_key) row per send.
 
 import { randomUUID } from "crypto"
@@ -37,7 +37,7 @@ async function claimTriggerSlot(userId: string, triggerKey: string, nativeDB?: a
   }
 }
 
-// src/services/reEngagementNotifications.ts — fireForUsers()
+// src/services/reEngagementNotifications.ts - fireForUsers()
 // Was: plain `for...of userIds` with 2 sequential awaits/user
 // (claimTriggerSlot, sendPushToUser), unbounded by row count. This is
 // the shared helper behind all 6 re-engagement triggers plus all 3
@@ -166,7 +166,7 @@ export async function runWalletIdleTrigger(nativeDB?: any): Promise<{ eligible: 
     userIds,
     () => ({
       title: "Your wallet is funded and ready",
-      body: "You've got funds sitting in your wallet — top up airtime or data whenever you're ready.",
+      body: "You've got funds sitting in your wallet - top up airtime or data whenever you're ready.",
       url: "/dashboard",
       tag: "wallet-idle",
     }),
@@ -175,7 +175,7 @@ export async function runWalletIdleTrigger(nativeDB?: any): Promise<{ eligible: 
 }
 
 // ── 4. Weekend bonus live ───────────────────────────────────────────
-// Fires once, the moment an admin runs the weekend bonus payout — see
+// Fires once, the moment an admin runs the weekend bonus payout - see
 // runWeekendBonusForToday() in weekendBonus.ts, which is the actual
 // trigger source (an admin action, not a cron condition). This
 // function instead handles the cron-friendly variant: notify anyone
@@ -206,7 +206,7 @@ export async function runWeekendBonusLiveTrigger(nativeDB?: any): Promise<{ elig
 }
 
 // ── 5. Referral nudge ───────────────────────────────────────────────
-// Users with a referral_code who have made zero referrals — nudged
+// Users with a referral_code who have made zero referrals - nudged
 // periodically (every N days, default 7, tracked via the log table)
 // to share their code.
 export async function runReferralNudgeTrigger(nativeDB?: any): Promise<{ eligible: number; sent: number }> {
@@ -238,14 +238,14 @@ export async function runReferralNudgeTrigger(nativeDB?: any): Promise<{ eligibl
 // ── 6. Inactivity win-back ──────────────────────────────────────────
 // No login/purchase signal in N days. We use vtu_orders and
 // wallet_transactions as the activity proxy (there's no separate
-// login-log table) — last activity = most recent row across either.
+// login-log table) - last activity = most recent row across either.
 // Runs at three thresholds (7, 14, 30 days), each its own trigger key
 // so a user isn't re-notified at every threshold on the same day and
 // each stage can be worded differently.
 const WINBACK_STAGES = [
-  { days: 7, key: "winback_7", title: "We miss you 👋", body: "It's been a week — come back and top up in seconds." },
+  { days: 7, key: "winback_7", title: "We miss you 👋", body: "It's been a week - come back and top up in seconds." },
   { days: 14, key: "winback_14", title: "Still there?", body: "Your account's been quiet for 2 weeks. Everything okay?" },
-  { days: 30, key: "winback_30", title: "It's been a while", body: "A month since your last visit — your wallet's still here whenever you're ready." },
+  { days: 30, key: "winback_30", title: "It's been a while", body: "A month since your last visit - your wallet's still here whenever you're ready." },
 ] as const
 
 export async function runInactivityWinBackTrigger(
@@ -258,7 +258,7 @@ export async function runInactivityWinBackTrigger(
 
   for (const stage of WINBACK_STAGES) {
     const cutoff = new Date(Date.now() - stage.days * 24 * 60 * 60 * 1000).toISOString()
-    // "Inactive since exactly this window" — active more recently than
+    // "Inactive since exactly this window" - active more recently than
     // the cutoff excludes them; but if they were also inactive at an
     // earlier (smaller-day) stage they'd already have been claimed by
     // that stage's trigger key, so no double-fire across stages.

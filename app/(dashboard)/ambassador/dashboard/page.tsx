@@ -196,7 +196,7 @@ export default function AmbassadorDashboardPage() {
       <div className="mx-auto max-w-xl px-4 py-12">
         <div className="rounded-2xl border border-border bg-card p-6 text-center shadow-sm">
           <BadgeCheck className="mx-auto h-8 w-8 text-primary" />
-          <h1 className="mt-3 text-lg font-bold text-secondary">Ambassador Program</h1>
+          <h1 className="mt-3 text-lg font-bold text-secondary-text">Ambassador Program</h1>
           <p className="mt-1 text-sm text-muted-foreground">
             {status === "pending"
               ? "Your application is under review. Check back here once it is approved."
@@ -223,7 +223,7 @@ export default function AmbassadorDashboardPage() {
   return (
     <div className="mx-auto max-w-3xl px-4 py-8">
       <h1 className="text-2xl font-bold text-primary">Ambassador dashboard</h1>
-      <p className="mt-1 text-sm text-secondary">Your commission, tier progress and cash payouts in one place.</p>
+      <p className="mt-1 text-sm text-secondary-text">Your commission, tier progress and cash payouts in one place.</p>
 
       {loadError && (
         <div role="alert" className="mt-4 rounded-xl border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
@@ -266,11 +266,11 @@ export default function AmbassadorDashboardPage() {
       {/* Tier progress */}
       <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="rounded-2xl border border-border bg-card p-4 shadow-sm">
-          <div className="flex items-center gap-2 text-sm font-semibold text-secondary">
+          <div className="flex items-center gap-2 text-sm font-semibold text-secondary-text">
             <Trophy className="h-4 w-4 text-amber-500" />
             This month&apos;s referrals
           </div>
-          <p className="mt-2 text-3xl font-bold tracking-tight text-secondary">{dashboard.referralsThisMonth}</p>
+          <p className="mt-2 text-3xl font-bold tracking-tight text-secondary-text">{dashboard.referralsThisMonth}</p>
           {nextTier ? (
             <>
               <p className="mt-1 text-xs text-muted-foreground">
@@ -294,14 +294,14 @@ export default function AmbassadorDashboardPage() {
         </div>
 
         <div className="rounded-2xl border border-border bg-card p-4 shadow-sm">
-          <div className="flex items-center gap-2 text-sm font-semibold text-secondary">
+          <div className="flex items-center gap-2 text-sm font-semibold text-secondary-text">
             <Wallet className="h-4 w-4 text-primary" />
             Withdrawable earnings
           </div>
-          <p className="mt-2 text-3xl font-bold tracking-tight text-secondary">{formatNaira(dashboard.withdrawableKobo)}</p>
+          <p className="mt-2 text-3xl font-bold tracking-tight text-secondary-text">{formatNaira(dashboard.withdrawableKobo)}</p>
           <p className="mt-1 text-xs text-muted-foreground">
             Already sitting in your wallet and spendable on bills right now. Request a payout only if you want it
-            sent to your bank instead — you can cancel a pending request to bring it back to the wallet.
+            sent to your bank instead - you can cancel a pending request to bring it back to the wallet.
           </p>
         </div>
       </div>
@@ -310,19 +310,19 @@ export default function AmbassadorDashboardPage() {
       <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
         <div className="rounded-2xl border border-border bg-card p-4 shadow-sm">
           <p className="text-xs text-muted-foreground">Commission earned</p>
-          <p className="mt-1 text-lg font-bold text-secondary">{formatNaira(dashboard.commissionEarnedTotalKobo)}</p>
+          <p className="mt-1 text-lg font-bold text-secondary-text">{formatNaira(dashboard.commissionEarnedTotalKobo)}</p>
           <p className="text-xs text-muted-foreground">{formatNaira(dashboard.commissionEarnedThisMonthKobo)} this month</p>
         </div>
         <div className="rounded-2xl border border-border bg-card p-4 shadow-sm">
           <p className="text-xs text-muted-foreground">Tier bonuses</p>
-          <p className="mt-1 text-lg font-bold text-secondary">{formatNaira(dashboard.tierBonusesTotalKobo)}</p>
+          <p className="mt-1 text-lg font-bold text-secondary-text">{formatNaira(dashboard.tierBonusesTotalKobo)}</p>
           <p className="text-xs text-muted-foreground">{formatNaira(dashboard.tierBonusesThisMonthKobo)} this month</p>
         </div>
       </div>
 
       {/* Request payout */}
       <div className="mt-6 rounded-2xl border border-border bg-card p-5 shadow-sm">
-        <h2 className="text-sm font-semibold text-secondary">Request payout</h2>
+        <h2 className="text-sm font-semibold text-secondary-text">Request payout</h2>
         {sources.length === 0 ? (
           <p className="mt-3 rounded-xl border border-dashed border-border p-4 text-sm text-muted-foreground">
             Payouts go to a bank account you have funded your wallet from at least once. Fund your wallet from the
@@ -331,7 +331,7 @@ export default function AmbassadorDashboardPage() {
         ) : (
           <form onSubmit={handleSubmit} className="mt-4 space-y-4">
             <div>
-              <label className="mb-1 block text-sm font-medium text-secondary">Payout to</label>
+              <label className="mb-1 block text-sm font-medium text-secondary-text">Payout to</label>
               <select
                 value={selectedAccount}
                 onChange={(e) => setSelectedAccount(e.target.value)}
@@ -346,7 +346,7 @@ export default function AmbassadorDashboardPage() {
               </select>
             </div>
             <div>
-              <label className="mb-1 block text-sm font-medium text-secondary">Amount (₦)</label>
+              <label className="mb-1 block text-sm font-medium text-secondary-text">Amount (₦)</label>
               <input
                 required
                 type="number"
@@ -357,7 +357,7 @@ export default function AmbassadorDashboardPage() {
               <p className="mt-1 text-xs text-muted-foreground">Available: {formatNaira(dashboard.withdrawableKobo)}</p>
             </div>
             <div>
-              <label className="mb-1 block text-sm font-medium text-secondary">Transaction PIN</label>
+              <label className="mb-1 block text-sm font-medium text-secondary-text">Transaction PIN</label>
               <PinKeypad value={pin} onChange={setPin} />
             </div>
             <button
@@ -372,7 +372,7 @@ export default function AmbassadorDashboardPage() {
       </div>
 
       {/* Payout history */}
-      <h2 className="mb-3 mt-8 font-heading font-semibold text-secondary">Payout history</h2>
+      <h2 className="mb-3 mt-8 font-heading font-semibold text-secondary-text">Payout history</h2>
       {dashboard.payouts.length === 0 ? (
         <p className="text-sm text-muted-foreground">No payout requests yet.</p>
       ) : (
@@ -380,7 +380,7 @@ export default function AmbassadorDashboardPage() {
           {dashboard.payouts.map((w) => (
             <div key={w.id} className="rounded-lg border border-border p-3">
               <div className="flex items-center justify-between">
-                <span className="text-sm font-medium text-secondary">{formatNaira(w.net_amount_kobo)}</span>
+                <span className="text-sm font-medium text-secondary-text">{formatNaira(w.net_amount_kobo)}</span>
                 <span
                   className={`text-xs font-medium capitalize ${
                     w.status === "paid"

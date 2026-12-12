@@ -1,6 +1,6 @@
 // app/api/cron/reconcile-pending-orders/route.ts
-// Resolves every VTU order stuck in "pending" — for ANY provider,
-// ANY service type — by calling that order's own provider adapter's
+// Resolves every VTU order stuck in "pending" - for ANY provider,
+// ANY service type - by calling that order's own provider adapter's
 // checkStatus(). This is the fix for "site says successful, provider
 // still shows processing": purchaseFlow.ts now saves a status of
 // "pending" (not "success") whenever an adapter reports isPending, and
@@ -8,7 +8,7 @@
 //
 // Provider-neutral by construction: it reads provider_used off the
 // order row and looks up that adapter in the same VTU_PROVIDER_REGISTRY
-// every purchase already goes through — no provider-specific branching
+// every purchase already goes through - no provider-specific branching
 // here, and no code changes needed when a new provider is added later.
 //
 // Vercel: add to vercel.json  { "crons": [{ "path": "/api/cron/reconcile-pending-orders", "schedule": "*/5 * * * *" }] }
@@ -32,14 +32,23 @@ export async function GET(req: NextRequest) {
   const authError = await verifyCronAuth(req)
   if (authError) return authError
 
-  const pendingOrders = await getPendingOrders(2, 100)
+  // BATCH SIZE vs SUBREQUEST CAP (FIXED): the Workers Free plan allows
+  // only ~50 subrequests per invocation. Each order here costs at least
+  // one provider checkStatus() HTTP call plus several D1 queries, so the
+  // old 100-orders-per-run blew straight through the cap and the cron
+  // died mid-batch ("Too many subrequests") - pending orders then never
+  // resolved. 10 orders per run every 5 minutes still clears up to
+  // ~120 orders/hour, ample for the pending backlog, while staying
+  // inside the cap. Raise this (and add real Cron Triggers) on the
+  // Workers Paid plan.
+  const pendingOrders = await getPendingOrders(2, 10)
 
   // app/api/cron/reconcile-pending-orders/route.ts
-  // Was: `for (const order of pendingOrders)` — fully sequential, up to
+  // Was: `for (const order of pendingOrders)` - fully sequential, up to
   // 100 rows, each doing an external provider checkStatus() call plus
   // up to ~4 more awaits (refund, resolve, cashback, referral, email).
   // Each order here is independent (different providers, different
-  // users), so no per-user/per-seller grouping is needed — unlike
+  // users), so no per-user/per-seller grouping is needed - unlike
   // auto-reload's per-rule loop below. Changed to bounded concurrent
   // chunks (15/chunk) via runInChunks.
   const chunked = await runInChunks(pendingOrders, 15, async (order: any) => {
@@ -51,7 +60,7 @@ export async function GET(req: NextRequest) {
         orderId: order.id,
         providerUsed: providerKey,
         resolvedTo: "skipped",
-        message: "Missing provider_used or provider_reference — cannot requery",
+        message: "Missing provider_used or provider_reference - cannot requery",
       }
     }
 
@@ -70,8 +79,8 @@ export async function GET(req: NextRequest) {
       const statusResult = await adapter.checkStatus(providerReference, credentials)
 
       // Still genuinely pending (or this provider has no requery
-      // endpoint at all, e.g. ConnectBridge — see its checkStatus
-      // comment) — leave the order as-is and try again next run.
+      // endpoint at all, e.g. ConnectBridge - see its checkStatus
+      // comment) - leave the order as-is and try again next run.
       if (statusResult.status === "pending") {
         return { orderId: order.id, providerUsed: providerKey, resolvedTo: "still_pending", message: statusResult.message }
       }
@@ -80,8 +89,8 @@ export async function GET(req: NextRequest) {
       // (ZPREF-<orderId> is unique in the wallet ledger), so it is safe
       // to run more than once. The status flip is NOT retryable: once an
       // order leaves 'pending' this cron never looks at it again. The
-      // old order (flip, then refund) meant a failed refund — e.g. a D1
-      // timeout — left the order marked 'failed' with the customer
+      // old order (flip, then refund) meant a failed refund - e.g. a D1
+      // timeout - left the order marked 'failed' with the customer
       // never refunded and nothing left to retry it.
       if (statusResult.status === "failed") {
         await refundWallet({
@@ -102,7 +111,7 @@ export async function GET(req: NextRequest) {
       const user = userResult.results?.[0]
 
       if (statusResult.status !== "failed") {
-        // Now genuinely confirmed successful — award cashback/referral,
+        // Now genuinely confirmed successful - award cashback/referral,
         // same as the synchronous path in purchaseFlow.ts does for an
         // immediately-successful order.
         await awardCashbackForOrder({

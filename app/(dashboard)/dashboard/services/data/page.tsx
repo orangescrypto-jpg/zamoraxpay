@@ -177,14 +177,14 @@ export default function DataPage() {
   const [result, setResult] = useState<{
     success: boolean
     message: string
-    /** Set when the order is pending — drives the live status poller. */
+    /** Set when the order is pending - drives the live status poller. */
     orderId?: string
     isPending?: boolean
   } | null>(null)
   // LIVE STATUS (audit finding: no live purchase status): when a
   // purchase returns isPending, poll /api/vtu/order-status with a
   // gentle backoff until the order resolves, and update the banner in
-  // place — the user watches it flip from "Processing" to
+  // place - the user watches it flip from "Processing" to
   // "Successful/Failed" instead of a static message they must refresh.
   const authHeader = useCallback(async () => {
     const supabase = createClient()
@@ -203,7 +203,7 @@ export default function DataPage() {
               orderId: resolved.id,
               message:
                 resolved.status === "success"
-                  ? "Purchase confirmed — your data has been delivered."
+                  ? "Purchase confirmed - your data has been delivered."
                   : resolved.status === "refunded"
                     ? "This purchase could not be completed and your wallet has been refunded."
                     : (resolved.failureReason ?? "The purchase failed."),
@@ -230,7 +230,7 @@ export default function DataPage() {
   // PERF FIX (audit finding: dead useCachedFetch hook + hottest
   // authenticated path uncached): plan loading previously hand-rolled a
   // fetch on every mount AND network change. Now it goes through the
-  // purpose-built useAuthCachedFetch hook — cache-first render from
+  // purpose-built useAuthCachedFetch hook - cache-first render from
   // localStorage (per network key), background revalidation, TTL 60s
   // matching the API's private max-age, visibility-triggered refetch,
   // and abort-on-unmount. Network switches stay instant: a network the
@@ -250,7 +250,7 @@ export default function DataPage() {
   const groups = useMemo(() => plansData.groups, [plansData])
 
   // Auto-select the first sensible plan whenever the (possibly cached)
-  // group list changes — same behavior as before, but driven by the
+  // group list changes - same behavior as before, but driven by the
   // cached fetch result instead of inline fetch state.
   useEffect(() => {
     setGroupKey("")
@@ -480,7 +480,7 @@ export default function DataPage() {
 
   return (
     <div className="container max-w-md py-8">
-      <h1 className="mb-6 text-2xl font-heading font-bold text-secondary">Buy Data</h1>
+      <h1 className="mb-6 text-2xl font-heading font-bold text-secondary-text">Buy Data</h1>
 
       {result && (
         <ResultBanner
@@ -498,8 +498,8 @@ export default function DataPage() {
           message={
             result.isPending
               ? statusTimedOut
-                ? "This is taking longer than usual. Your order is safe — we'll keep resolving it in the background and it will appear in your history. No need to stay on this page."
-                : "Your order was accepted and is being delivered. This page updates automatically — you don't need to refresh."
+                ? "This is taking longer than usual. Your order is safe - we'll keep resolving it in the background and it will appear in your history. No need to stay on this page."
+                : "Your order was accepted and is being delivered. This page updates automatically - you don't need to refresh."
               : result.message
           }
           onDismiss={() => setResult(null)}
@@ -530,7 +530,7 @@ export default function DataPage() {
             <button
               type="button"
               onClick={() => setConfirmState(null)}
-              className="rounded-md border border-border px-3 py-1.5 text-xs font-medium text-secondary"
+              className="rounded-md border border-border px-3 py-1.5 text-xs font-medium text-secondary-text"
             >
               Cancel
             </button>
@@ -563,11 +563,11 @@ export default function DataPage() {
 
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
-          <label className="mb-1 block text-sm font-medium text-secondary">Network</label>
-          <div className="grid grid-cols-4 gap-2">
+          <label className="mb-1 block text-sm font-medium text-secondary-text">Network</label>
+          <div role="radiogroup" aria-label="Network" className="grid grid-cols-4 gap-2">
             {NETWORKS.map((n) => (
-              <button type="button" key={n} onClick={() => setNetwork(n)}
-                className={`rounded-md border py-2 text-sm font-medium ${network === n ? "border-primary bg-primary/10 text-primary" : "border-border text-secondary"}`}>
+              <button type="button" key={n} role="radio" aria-checked={network === n} onClick={() => setNetwork(n)}
+                className={`rounded-md border py-2 text-sm font-medium ${network === n ? "border-primary bg-primary/10 text-primary" : "border-border text-secondary-text"}`}>
                 {n}
               </button>
             ))}
@@ -576,7 +576,7 @@ export default function DataPage() {
 
         <div>
           <div className="mb-1 flex items-center justify-between">
-            <label className="text-sm font-medium text-secondary">Phone number</label>
+            <label className="text-sm font-medium text-secondary-text">Phone number</label>
             {user?.phone && phone !== user.phone && (
               <button
                 type="button"
@@ -606,7 +606,7 @@ export default function DataPage() {
         </div>
 
         <div>
-          <label className="mb-1 block text-sm font-medium text-secondary">Data plan</label>
+          <label htmlFor="data-plan-select" className="mb-1 block text-sm font-medium text-secondary-text">Data plan</label>
 
           {!plansLoading && !plansError && groups.length > 0 && (
             <div className="mb-2 grid grid-cols-4 gap-1.5">
@@ -615,7 +615,7 @@ export default function DataPage() {
                   type="button"
                   key={b}
                   onClick={() => selectBucket(b)}
-                  className={`rounded-md border py-1.5 text-xs font-medium ${bucket === b ? "border-primary bg-primary/10 text-primary" : "border-border text-secondary"}`}
+                  className={`rounded-md border py-1.5 text-xs font-medium ${bucket === b ? "border-primary bg-primary/10 text-primary" : "border-border text-secondary-text"}`}
                 >
                   {BUCKET_LABELS[b]}
                 </button>
@@ -624,15 +624,15 @@ export default function DataPage() {
           )}
 
           {plansLoading ? (
-            <div className="w-full rounded-md border border-border px-3 py-2 text-sm text-secondary/60">Loading plans…</div>
+            <div className="w-full rounded-md border border-border px-3 py-2 text-sm text-secondary-text/60">Loading plans…</div>
           ) : plansError ? (
             <div className="w-full rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">{plansError}</div>
           ) : groups.length === 0 ? (
-            <div className="w-full rounded-md border border-border px-3 py-2 text-sm text-secondary/60">
+            <div className="w-full rounded-md border border-border px-3 py-2 text-sm text-secondary-text/60">
               No data plans are configured for {network} yet.
             </div>
           ) : groupsInBucket.length === 0 ? (
-            <div className="w-full rounded-md border border-border px-3 py-2 text-sm text-secondary/60">
+            <div className="w-full rounded-md border border-border px-3 py-2 text-sm text-secondary-text/60">
               No {BUCKET_LABELS[bucket].toLowerCase()} plans for {network} right now - try another tab.
             </div>
           ) : (
@@ -644,6 +644,7 @@ export default function DataPage() {
               <select
                 value={category}
                 onChange={(e) => selectCategory(e.target.value)}
+                aria-label="Data type"
                 className="mb-2 w-full rounded-md border border-border px-3 py-2 text-sm"
               >
                 {categoriesInBucket.map((c) => (
@@ -652,13 +653,15 @@ export default function DataPage() {
               </select>
 
               {groupsForCategory.length === 0 ? (
-                <div className="w-full rounded-md border border-border px-3 py-2 text-sm text-secondary/60">
+                <div className="w-full rounded-md border border-border px-3 py-2 text-sm text-secondary-text/60">
                   No {categoryLabel(category).toLowerCase()} plans for {network} in this tab.
                 </div>
               ) : (
                 <select
+                  id="data-plan-select"
                   value={planCode}
                   onChange={(e) => selectVariantByCode(e.target.value)}
+                  aria-label="Data plan"
                   className="w-full rounded-md border border-border px-3 py-2 text-sm"
                 >
                   {groupsForCategory.map((g) => {
@@ -675,7 +678,7 @@ export default function DataPage() {
           )}
 
           {selectedVariant && (
-            <p className="mt-1 text-sm font-medium text-secondary">
+            <p className="mt-1 text-sm font-medium text-secondary-text">
               You&apos;ll pay {formatNaira(selectedVariant.priceKobo)}
               {!balanceLoading && (
                 <span className="ml-2 text-xs font-normal text-muted-foreground">
@@ -709,7 +712,7 @@ export default function DataPage() {
           </div>
         ) : (
           <div>
-          <label className="mb-2 block text-sm font-medium text-secondary dark:text-foreground">Transaction PIN</label>
+          <label className="mb-2 block text-sm font-medium text-secondary-text dark:text-foreground">Transaction PIN</label>
           <PinKeypad value={pin} onChange={setPin} disabled={loading} />
         </div>
         )}

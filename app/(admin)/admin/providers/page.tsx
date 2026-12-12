@@ -99,20 +99,20 @@ export default function AdminProvidersPage() {
     load()
   }
 
-  // Field definitions per provider — label + key + whether it's a
+  // Field definitions per provider - label + key + whether it's a
   // secret (masked input) or plain text (e.g. baseUrl, testMode).
   // baseUrl is included for every VTU provider so an admin can
   // override the adapter's built-in default host without a redeploy
-  // — left blank, the adapter falls back to its correct hardcoded
+  // - left blank, the adapter falls back to its correct hardcoded
   // default, so there's no need to fill this in unless you actually
   // need to point at a different host.
   const VTU_CRED_NOTES: Record<string, string> = {
     vtugate:
       "VTUGate needs its own numeric service_id for each network. Paste them as JSON in Service IDs, using lowercase network names (mtn, glo, airtel, 9mobile), with separate airtime and data sections.",
     clubkonnect:
-      "This one UserID + APIKey pair authenticates every ClubKonnect service (Airtime, Data, Cable TV, Electricity, Betting, ePIN) — there's nothing separate to enter per service.",
+      "This one UserID + APIKey pair authenticates every ClubKonnect service (Airtime, Data, Cable TV, Electricity, Betting, ePIN) - there's nothing separate to enter per service.",
     inlomax:
-      "One API Key authenticates every Inlomax service. Your webhook URL for Inlomax is set separately on their own dashboard (inlomax.com/app/developer), not here — paste your ZamoraxPay webhook endpoint there, pointing at /api/webhooks/inlomax.",
+      "One API Key authenticates every Inlomax service. Your webhook URL for Inlomax is set separately on their own dashboard (inlomax.com/app/developer), not here - paste your ZamoraxPay webhook endpoint there, pointing at /api/webhooks/inlomax.",
   }
 
   const VTU_CRED_FIELDS: Record<string, { key: string; label: string; secret?: boolean; placeholder?: string }[]> = {
@@ -155,7 +155,7 @@ export default function AdminProvidersPage() {
       { key: "testMode", label: "Test Mode (\"true\" or \"false\")", placeholder: "false" },
     ],
   }
-  // Neither Korapay nor Paystack has a separate "webhook secret" — both
+  // Neither Korapay nor Paystack has a separate "webhook secret" - both
   // sign webhooks with this same Secret Key. A webhookSecret field used
   // to be shown here, but nothing in either adapter reads it anymore, so
   // it was removed to stop admins saving a value that does nothing.
@@ -172,7 +172,7 @@ export default function AdminProvidersPage() {
     setCredsFields({})
     setVisibleFields({})
 
-    if (!p.hasCredentials) return // nothing saved yet — blank fields is correct
+    if (!p.hasCredentials) return // nothing saved yet - blank fields is correct
 
     setCredsLoading(true)
     try {
@@ -183,7 +183,7 @@ export default function AdminProvidersPage() {
         if (data.credentials) setCredsFields(data.credentials)
       }
       // On a non-OK response (e.g. not super_admin) we silently keep
-      // blank fields rather than blocking the modal — the save itself
+      // blank fields rather than blocking the modal - the save itself
       // still enforces the super_admin check.
     } finally {
       setCredsLoading(false)
@@ -195,7 +195,7 @@ export default function AdminProvidersPage() {
     setCredsFields({})
     setVisibleFields({})
 
-    if (!p.hasCredentials) return // nothing saved yet — blank fields is correct
+    if (!p.hasCredentials) return // nothing saved yet - blank fields is correct
 
     setCredsLoading(true)
     try {
@@ -206,7 +206,7 @@ export default function AdminProvidersPage() {
         if (data.credentials) setCredsFields(data.credentials)
       }
       // On a non-OK response (e.g. not super_admin) we silently keep
-      // blank fields rather than blocking the modal — the save itself
+      // blank fields rather than blocking the modal - the save itself
       // still enforces the super_admin check.
     } finally {
       setCredsLoading(false)
@@ -258,7 +258,7 @@ export default function AdminProvidersPage() {
     })
     if (!res.ok) {
       const data = await res.json().catch(() => ({}))
-      alert(data.error ?? `Failed to update services for ${p.label} (status ${res.status}) — this requires super_admin`)
+      alert(data.error ?? `Failed to update services for ${p.label} (status ${res.status}) - this requires super_admin`)
     }
     load()
   }
@@ -271,15 +271,15 @@ export default function AdminProvidersPage() {
         <p className="text-muted-foreground">Loading...</p>
       ) : (
         <>
-          <h2 className="mb-3 font-heading font-semibold text-secondary">
-            VTU Providers <span className="text-xs font-normal text-muted-foreground">(fallback order — lower number tried first)</span>
+          <h2 className="mb-3 font-heading font-semibold text-secondary-text">
+            VTU Providers <span className="text-xs font-normal text-muted-foreground">(fallback order - lower number tried first)</span>
           </h2>
           <div className="mb-8 max-w-3xl space-y-2">
             {vtuProviders.map((p) => (
               <div key={p.providerKey} className="rounded-lg border border-border bg-white p-4">
                 <div className="flex items-center justify-between">
                   <div>
-                    <p className="text-sm font-medium text-secondary">{p.label}</p>
+                    <p className="text-sm font-medium text-secondary-text">{p.label}</p>
                     <p className="text-xs text-muted-foreground">
                       Supports: {p.supportsServices.join(", ") || "none"} ·{" "}
                       {p.hasCredentials ? "Credentials set" : "No credentials configured"}
@@ -328,13 +328,13 @@ export default function AdminProvidersPage() {
             ))}
           </div>
 
-          <h2 className="mb-3 font-heading font-semibold text-secondary">Payment Providers</h2>
+          <h2 className="mb-3 font-heading font-semibold text-secondary-text">Payment Providers</h2>
           <div className="max-w-3xl space-y-2">
             {paymentProviders.map((p) => (
               <div key={p.providerKey} className="rounded-lg border border-border bg-white p-4">
                 <div className="flex items-center justify-between">
                   <div>
-                    <p className="text-sm font-medium text-secondary">{p.label}</p>
+                    <p className="text-sm font-medium text-secondary-text">{p.label}</p>
                     <p className="text-xs text-muted-foreground">
                       {p.hasCredentials ? "Credentials set" : "No credentials configured"}
                     </p>
@@ -374,7 +374,7 @@ export default function AdminProvidersPage() {
       {editingCreds && (
         <div className="fixed inset-0 flex items-center justify-center bg-black/40 p-4">
           <div className="w-full max-w-md rounded-lg bg-white p-5">
-            <h3 className="mb-3 font-heading font-semibold">Set credentials — {editingCreds.key}</h3>
+            <h3 className="mb-3 font-heading font-semibold">Set credentials - {editingCreds.key}</h3>
             {editingCreds.type === "vtu" && VTU_CRED_NOTES[editingCreds.key] && (
               <p className="mb-3 rounded-md bg-muted/40 p-2 text-xs text-muted-foreground">
                 {VTU_CRED_NOTES[editingCreds.key]}
@@ -400,7 +400,7 @@ export default function AdminProvidersPage() {
                         <button
                           type="button"
                           onClick={() => setVisibleFields({ ...visibleFields, [f.key]: !visibleFields[f.key] })}
-                          className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-secondary"
+                          className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-secondary-text"
                           aria-label={visibleFields[f.key] ? `Hide ${f.label}` : `Show ${f.label}`}
                         >
                           {visibleFields[f.key] ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}

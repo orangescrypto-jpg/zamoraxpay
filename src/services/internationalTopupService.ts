@@ -1,18 +1,18 @@
 // src/services/internationalTopupService.ts
-// Service abstraction layer — international airtime/data top-up.
+// Service abstraction layer - international airtime/data top-up.
 //
 // Deliberately NOT routed through vtuRouter.ts / runPurchaseFlow.ts:
 // those assume the vtu_orders shape (networkOrBiller + recipient +
 // planCode, priced via pricing_rules) and a single-call purchase. This
 // service is its own vertical slice with its own table
 // (international_topup_orders) because the shape genuinely doesn't
-// fit — country/operator/FX-preview instead of network/plan-code — and
+// fit - country/operator/FX-preview instead of network/plan-code - and
 // the flow is a sequence (detect operator -> preview FX -> buy), not a
 // single fallback-and-retry call.
 //
 // Provider-neutral despite only one adapter existing today: which
 // provider handles a purchase is resolved via getActiveVtuProviders()
-// filtered to "international_topup" — the exact same admin-controlled
+// filtered to "international_topup" - the exact same admin-controlled
 // priority mechanism every other VTU service uses (see config.ts). Add
 // a second adapter later (registry.ts) and seed its
 // vtu_provider_configs row with "international_topup" in
@@ -20,13 +20,13 @@
 //
 // Pricing: this product is wholesale on the provider's side already
 // (their own fee is baked into the NGN quote Preview FX Rate/Buy
-// return, with commission always 0) — pricing_rules' network/biller/
+// return, with commission always 0) - pricing_rules' network/biller/
 // plan_code shape has no equivalent for "country + operator + live FX
 // rate", so instead of forcing it into that table we apply a single
 // admin-configured markup percentage (site_settings:
 // international_topup_markup_pct) on top of the provider's NGN quote.
 // The user is ALWAYS charged the provider's live re-quote at buy time
-// plus this markup — never a cached preview amount, since FX rates move.
+// plus this markup - never a cached preview amount, since FX rates move.
 
 import { randomUUID } from "crypto"
 import { d1Query } from "@/lib/d1"
@@ -38,7 +38,7 @@ import { debitWallet, refundWallet } from "@/src/services/wallet"
 import type { IntlCountry, IntlOperator } from "@/src/services/providers/international/types"
 
 async function resolveProvider(nativeDB?: any) {
-  // Same lookup every other VTU service uses — an admin-enabled
+  // Same lookup every other VTU service uses - an admin-enabled
   // provider whose supports_services includes this service type,
   // ordered by priority (lowest first). Only vtugate is seeded today;
   // this is what makes adding a second provider later a config change,
@@ -90,7 +90,7 @@ export interface FxPreviewResult {
   amount: number
   currencyCode: string
   markupPct: number
-  chargedToUserKobo: number // provider quote + markup — informational only; buy() re-quotes at purchase time
+  chargedToUserKobo: number // provider quote + markup - informational only; buy() re-quotes at purchase time
 }
 
 export async function previewFx(operatorId: number, amount: number, nativeDB?: any): Promise<FxPreviewResult> {
@@ -129,12 +129,12 @@ export interface PurchaseResult {
 }
 
 export async function purchaseInternationalTopup(params: PurchaseParams, nativeDB?: any): Promise<PurchaseResult> {
-  // 1. Feature flag gate — same convention as every other VTU service.
+  // 1. Feature flag gate - same convention as every other VTU service.
   if (!(await isFeatureEnabled("service_international_topup", nativeDB))) {
     return { success: false, message: "This service is currently unavailable. Please try again later." }
   }
 
-  // 2. Verify transaction PIN — real money leaves the wallet here, same
+  // 2. Verify transaction PIN - real money leaves the wallet here, same
   // requirement as every purchase path in runPurchaseFlow.ts.
   const userResult = await d1Query(
     "SELECT transaction_pin_hash FROM users WHERE id = ?",
@@ -152,14 +152,14 @@ export async function purchaseInternationalTopup(params: PurchaseParams, nativeD
     return { success: false, message: pinCheck.message }
   }
 
-  // 3. Resolve the active provider (neutral — see resolveProvider above).
+  // 3. Resolve the active provider (neutral - see resolveProvider above).
   const resolved = await resolveProvider(nativeDB)
   if (!resolved) {
     return { success: false, message: "International top-up is not available right now" }
   }
   const credentials = await getVtuProviderCredentials(resolved.providerKey, nativeDB)
 
-  // 4. Get a fresh FX quote right before charging — rates move, so we
+  // 4. Get a fresh FX quote right before charging - rates move, so we
   // never trust an earlier preview for the actual debit amount.
   const markupPct = await getSettingNumber("international_topup_markup_pct", 5, nativeDB)
   let providerChargeKobo: number
@@ -169,7 +169,7 @@ export async function purchaseInternationalTopup(params: PurchaseParams, nativeD
       const quote = await resolved.adapter.previewFxRate(resolvedOperatorId, params.amount, credentials)
       providerChargeKobo = quote.chargedToUserKobo
     } else {
-      // Fast airtime path — no operator_id yet, so there's no
+      // Fast airtime path - no operator_id yet, so there's no
       // standalone quote endpoint to call without one. We proceed to
       // purchase() directly (VTUGate auto-detects + charges
       // atomically) and use ITS returned charged_to_user as the
@@ -242,7 +242,7 @@ export async function purchaseInternationalTopup(params: PurchaseParams, nativeD
     }
 
     // Provider's authoritative charge may differ slightly from our
-    // pre-quote (rate moved between preview and buy) — true up the
+    // pre-quote (rate moved between preview and buy) - true up the
     // wallet if so, rather than silently eating or pocketing the
     // difference.
     if (result.chargedToUserKobo && result.chargedToUserKobo !== providerChargeKobo) {
@@ -275,7 +275,7 @@ export async function purchaseInternationalTopup(params: PurchaseParams, nativeD
     }
   }
 
-  // 5b. Fast path (no operator_id — pure airtime by phone+country):
+  // 5b. Fast path (no operator_id - pure airtime by phone+country):
   // the provider auto-detects the operator AND charges atomically in
   // one call, so we can't debit first without knowing the amount. We
   // call purchase() first, then debit using the provider's own
@@ -284,7 +284,7 @@ export async function purchaseInternationalTopup(params: PurchaseParams, nativeD
     {
       userId: params.userId,
       providerKey: resolved.providerKey,
-      operatorId: 0, // unknown until the provider responds — updated in finalizeOrder
+      operatorId: 0, // unknown until the provider responds - updated in finalizeOrder
       countryCode: params.countryCode,
       recipientNumber: params.recipientNumber,
       requestedAmount: params.amount,
@@ -326,7 +326,7 @@ export async function purchaseInternationalTopup(params: PurchaseParams, nativeD
   )
 
   if (!debit.success) {
-    // Provider already sent the money — we cannot claw that back. Flag
+    // Provider already sent the money - we cannot claw that back. Flag
     // for manual reconciliation rather than pretending this succeeded
     // cleanly or silently letting the user keep an un-debited top-up.
     await d1Query(
@@ -339,7 +339,7 @@ export async function purchaseInternationalTopup(params: PurchaseParams, nativeD
     return {
       success: true,
       orderId,
-      message: `${result.message} (billing issue on our side — support has been notified)`,
+      message: `${result.message} (billing issue on our side - support has been notified)`,
       deliveredAmount: result.deliveredAmount,
       deliveredAmountCurrency: result.deliveredAmountCurrency,
     }

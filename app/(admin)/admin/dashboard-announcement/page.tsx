@@ -131,20 +131,20 @@ export default function AdminDashboardAnnouncementPage() {
       <p className="mb-6 text-sm text-muted-foreground">
         Banner items show as a strip between the wallet balance card and Quick actions, and
         auto-rotate every 5 seconds if there's more than one; a Dismiss button hides it for the
-        rest of the session. Popup items show as a centered modal once the dashboard loads — only
+        rest of the session. Popup items show as a centered modal once the dashboard loads - only
         the first eligible popup shows at a time, and it also has its own Dismiss button below the
         content. Use text, an image, or both per item; the link is optional. Audience lets you
         target retail or reseller users only, or leave it as "Everyone". "Always show" makes a
-        popup reappear on every dashboard refresh regardless of dismissal — separate from login
+        popup reappear on every dashboard refresh regardless of dismissal - separate from login
         state. Use the arrows below to reorder banner items.
       </p>
 
       {/* Add new announcement */}
       <div className="mb-8 rounded-lg border border-border p-4">
-        <h2 className="mb-3 text-sm font-semibold text-secondary">Add New Item</h2>
+        <h2 className="mb-3 text-sm font-semibold text-secondary-text">Add New Item</h2>
 
         <div className="mb-3">
-          <label className="mb-1 block text-sm font-medium text-secondary">Display style</label>
+          <label className="mb-1 block text-sm font-medium text-secondary-text">Display style</label>
           <div className="flex gap-2">
             {(["banner", "popup"] as DisplayStyle[]).map((style) => (
               <button
@@ -167,7 +167,7 @@ export default function AdminDashboardAnnouncementPage() {
         </div>
 
         <div className="mb-3">
-          <label className="mb-1 block text-sm font-medium text-secondary">Text (optional)</label>
+          <label className="mb-1 block text-sm font-medium text-secondary-text">Text (optional)</label>
           <textarea
             value={draftText}
             onChange={(e) => setDraftText(e.target.value)}
@@ -178,7 +178,7 @@ export default function AdminDashboardAnnouncementPage() {
         </div>
 
         <div className="mb-3">
-          <label className="mb-1 block text-sm font-medium text-secondary">Link URL (optional)</label>
+          <label className="mb-1 block text-sm font-medium text-secondary-text">Link URL (optional)</label>
           <input
             value={draftLink}
             onChange={(e) => setDraftLink(e.target.value)}
@@ -188,7 +188,7 @@ export default function AdminDashboardAnnouncementPage() {
         </div>
 
         <div className="mb-3 flex items-center gap-3">
-          <label className="text-sm font-medium text-secondary">Background color</label>
+          <label className="text-sm font-medium text-secondary-text">Background color</label>
           <input
             type="color"
             value={draftBackgroundColor}
@@ -199,7 +199,7 @@ export default function AdminDashboardAnnouncementPage() {
         </div>
 
         <div className="mb-3">
-          <label className="mb-1 block text-sm font-medium text-secondary">Audience</label>
+          <label className="mb-1 block text-sm font-medium text-secondary-text">Audience</label>
           <div className="flex gap-2">
             {([
               { value: "all", label: "Everyone" },
@@ -232,7 +232,7 @@ export default function AdminDashboardAnnouncementPage() {
                 onChange={(e) => setDraftShowOnce(e.target.checked)}
                 className="h-4 w-4 rounded border-border disabled:opacity-50"
               />
-              <label htmlFor="show-once" className="text-sm text-secondary">
+              <label htmlFor="show-once" className="text-sm text-secondary-text">
                 Show only once per user (otherwise reappears every login)
               </label>
             </div>
@@ -247,7 +247,7 @@ export default function AdminDashboardAnnouncementPage() {
                 }}
                 className="h-4 w-4 rounded border-border"
               />
-              <label htmlFor="show-always" className="text-sm text-secondary">
+              <label htmlFor="show-always" className="text-sm text-secondary-text">
                 Always show on every dashboard refresh (ignores dismissal, not tied to login/logout)
               </label>
             </div>
@@ -274,14 +274,14 @@ export default function AdminDashboardAnnouncementPage() {
                 <button
                   onClick={() => move(item, -1)}
                   disabled={index === 0}
-                  className="text-xs text-muted-foreground hover:text-secondary disabled:opacity-30"
+                  className="text-xs text-muted-foreground hover:text-secondary-text disabled:opacity-30"
                 >
                   ▲
                 </button>
                 <button
                   onClick={() => move(item, 1)}
                   disabled={index === announcements.length - 1}
-                  className="text-xs text-muted-foreground hover:text-secondary disabled:opacity-30"
+                  className="text-xs text-muted-foreground hover:text-secondary-text disabled:opacity-30"
                 >
                   ▼
                 </button>

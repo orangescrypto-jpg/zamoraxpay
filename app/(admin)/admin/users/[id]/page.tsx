@@ -107,7 +107,7 @@ export default function AdminUserDetailPage({ params }: { params: Promise<{ id: 
 
       {/* Contact & account info */}
       <div className="rounded-lg border border-border bg-white p-5">
-        <h2 className="mb-3 font-heading font-semibold text-secondary">Account Information</h2>
+        <h2 className="mb-3 font-heading font-semibold text-secondary-text">Account Information</h2>
         <dl className="grid grid-cols-2 gap-x-6 gap-y-2 text-sm">
           <Field label="Email" value={user.email} />
           <Field label="Phone" value={user.phone} />
@@ -116,14 +116,14 @@ export default function AdminUserDetailPage({ params }: { params: Promise<{ id: 
           <Field label="Referral code" value={user.referralCode} />
           <Field label="Transaction PIN set" value={user.hasTransactionPin ? "Yes" : "No"} />
           <Field label="Email confirmed" value={supabase?.emailConfirmedAt ? formatDate(supabase.emailConfirmedAt) : "Not confirmed"} />
-          <Field label="Last sign-in" value={supabase?.lastSignInAt ? formatDate(supabase.lastSignInAt) : "—"} />
+          <Field label="Last sign-in" value={supabase?.lastSignInAt ? formatDate(supabase.lastSignInAt) : "-"} />
           <Field label="Joined" value={formatDate(user.createdAt)} />
         </dl>
       </div>
 
       {/* Wallet */}
       <div className="rounded-lg border border-border bg-white p-5">
-        <h2 className="mb-3 font-heading font-semibold text-secondary">Wallet</h2>
+        <h2 className="mb-3 font-heading font-semibold text-secondary-text">Wallet</h2>
         <dl className="grid grid-cols-2 gap-x-6 gap-y-2 text-sm">
           <Field label="Balance" value={formatNaira(wallet?.balance_kobo ?? 0)} />
           <Field label="Lifetime cashback" value={formatNaira(wallet?.cashback_kobo ?? 0)} />
@@ -133,7 +133,7 @@ export default function AdminUserDetailPage({ params }: { params: Promise<{ id: 
       {/* BVN */}
       {bvnVerification && (
         <div className="rounded-lg border border-border bg-white p-5">
-          <h2 className="mb-3 font-heading font-semibold text-secondary">BVN Verification</h2>
+          <h2 className="mb-3 font-heading font-semibold text-secondary-text">BVN Verification</h2>
           <dl className="grid grid-cols-2 gap-x-6 gap-y-2 text-sm">
             <Field label="Status" value={bvnVerification.status} capitalize />
             <Field label="BVN (masked)" value={bvnVerification.bvn_masked} />
@@ -148,7 +148,7 @@ export default function AdminUserDetailPage({ params }: { params: Promise<{ id: 
           <ul className="space-y-1 text-sm">
             {fraudFlags.map((f: any) => (
               <li key={f.id}>
-                {f.reason.replace(/_/g, " ")} — <span className="text-muted-foreground">{f.status}</span>
+                {f.reason.replace(/_/g, " ")} - <span className="text-muted-foreground">{f.status}</span>
               </li>
             ))}
           </ul>
@@ -157,14 +157,14 @@ export default function AdminUserDetailPage({ params }: { params: Promise<{ id: 
 
       {/* Recent orders */}
       <div className="rounded-lg border border-border bg-white p-5">
-        <h2 className="mb-3 font-heading font-semibold text-secondary">Recent Orders</h2>
+        <h2 className="mb-3 font-heading font-semibold text-secondary-text">Recent Orders</h2>
         {recentOrders.length === 0 ? (
           <p className="text-sm text-muted-foreground">No orders yet.</p>
         ) : (
           <div className="space-y-2">
             {recentOrders.slice(0, 20).map((o: any) => (
               <div key={o.id} className="flex justify-between text-sm">
-                <span className="capitalize text-secondary">{o.service_type.replace("_", " ")} — {o.network_or_biller}</span>
+                <span className="capitalize text-secondary-text">{o.service_type.replace("_", " ")} - {o.network_or_biller}</span>
                 <span className="text-muted-foreground">{formatNaira(o.display_amount_kobo ?? o.amount_kobo)}{o.is_free_prize ? " (free prize)" : ""} · {o.status}</span>
               </div>
             ))}
@@ -174,14 +174,14 @@ export default function AdminUserDetailPage({ params }: { params: Promise<{ id: 
 
       {/* Recent wallet transactions */}
       <div className="rounded-lg border border-border bg-white p-5">
-        <h2 className="mb-3 font-heading font-semibold text-secondary">Recent Wallet Activity</h2>
+        <h2 className="mb-3 font-heading font-semibold text-secondary-text">Recent Wallet Activity</h2>
         {recentWalletTransactions.length === 0 ? (
           <p className="text-sm text-muted-foreground">No wallet activity yet.</p>
         ) : (
           <div className="space-y-2">
             {recentWalletTransactions.slice(0, 20).map((t: any) => (
               <div key={t.id} className="flex justify-between text-sm">
-                <span className="capitalize text-secondary">{t.type.replace("_", " ")} ({t.direction})</span>
+                <span className="capitalize text-secondary-text">{t.type.replace("_", " ")} ({t.direction})</span>
                 <span className="text-muted-foreground">{formatNaira(t.amount_kobo)} · {t.status}</span>
               </div>
             ))}
@@ -196,7 +196,7 @@ function Field({ label, value, capitalize }: { label: string; value: string; cap
   return (
     <>
       <dt className="text-muted-foreground">{label}</dt>
-      <dd className={capitalize ? "capitalize text-secondary" : "text-secondary"}>{value}</dd>
+      <dd className={capitalize ? "capitalize text-secondary-text" : "text-secondary-text"}>{value}</dd>
     </>
   )
 }

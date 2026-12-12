@@ -115,11 +115,11 @@ export default function AdminPushNotificationsPage() {
       ) : (
         <div className="max-w-2xl space-y-8">
           <section>
-            <h2 className="mb-2 text-sm font-semibold text-secondary">VAPID Keys</h2>
+            <h2 className="mb-2 text-sm font-semibold text-secondary-text">VAPID Keys</h2>
             <div className="rounded-lg border border-border bg-white p-4">
               {vapidConfigured ? (
                 <p className="text-sm text-muted-foreground">
-                  Push notifications are configured. Regenerating will invalidate all existing device subscriptions —
+                  Push notifications are configured. Regenerating will invalidate all existing device subscriptions -
                   users will need to re-enable push on their next visit.
                 </p>
               ) : (
@@ -129,7 +129,7 @@ export default function AdminPushNotificationsPage() {
               )}
               {vapidConfigured && vapidPublicKey && (
                 <div className="mt-3">
-                  <p className="text-xs font-medium text-secondary">Current public key</p>
+                  <p className="text-xs font-medium text-secondary-text">Current public key</p>
                   <p className="mt-1 break-all rounded-md bg-muted p-2 font-mono text-xs">{vapidPublicKey}</p>
                   <button
                     type="button"
@@ -160,7 +160,7 @@ export default function AdminPushNotificationsPage() {
           </section>
 
           <section>
-            <h2 className="mb-2 text-sm font-semibold text-secondary">Comeback Triggers</h2>
+            <h2 className="mb-2 text-sm font-semibold text-secondary-text">Comeback Triggers</h2>
             <div className="space-y-2">
               {flags.map((flag) => (
                 <div
@@ -168,7 +168,7 @@ export default function AdminPushNotificationsPage() {
                   className="flex items-center justify-between rounded-lg border border-border bg-white p-4"
                 >
                   <div>
-                    <p className="text-sm font-medium text-secondary">{flag.label}</p>
+                    <p className="text-sm font-medium text-secondary-text">{flag.label}</p>
                     {flag.description && <p className="text-xs text-muted-foreground">{flag.description}</p>}
                   </div>
                   <button
@@ -188,11 +188,11 @@ export default function AdminPushNotificationsPage() {
 
           {settings.length > 0 && (
             <section>
-              <h2 className="mb-2 text-sm font-semibold text-secondary">Thresholds</h2>
+              <h2 className="mb-2 text-sm font-semibold text-secondary-text">Thresholds</h2>
               <div className="space-y-2">
                 {settings.map((setting) => (
                   <div key={setting.key} className="rounded-lg border border-border bg-white p-4">
-                    <label className="text-sm font-medium text-secondary">{setting.label}</label>
+                    <label className="text-sm font-medium text-secondary-text">{setting.label}</label>
                     {setting.description && (
                       <p className="mb-2 text-xs text-muted-foreground">{setting.description}</p>
                     )}

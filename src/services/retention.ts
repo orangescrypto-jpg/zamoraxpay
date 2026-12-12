@@ -1,12 +1,12 @@
 // src/services/retention.ts
-// Data retention — every cleanup job in one place, used by BOTH the cron
+// Data retention - every cleanup job in one place, used by BOTH the cron
 // route (/api/cron/retention) and the admin panel (/admin/retention).
 //
-// Design rules (all forced by how D1 behaves — see lib/d1.ts):
+// Design rules (all forced by how D1 behaves - see lib/d1.ts):
 //   • D1 has no transactions and the HTTP path times out at 8s per query,
 //     so every delete runs in small batches (retention_batch_size) and the
 //     whole run stops cleanly when its time budget is spent. The next run
-//     simply carries on — every job is idempotent.
+//     simply carries on - every job is idempotent.
 //   • Anything that must be kept "in summary" (wallet totals, spin all-time
 //     stats) is folded into a rollup table BEFORE the source rows are
 //     deleted. If the fold fails, nothing is deleted.
@@ -89,7 +89,7 @@ export const RETENTION_JOBS: RetentionJobDef[] = [
   { key: "vtu_orders_failed", label: "VTU orders: failed", settingKey: "retention_vtu_failed_days", defaultDays: 30, minDays: 30, action: "delete", keeps: "Deleted for good, no archive. Failed orders were never charged or were already refunded. Successful, refunded and pending orders are never touched." },
   { key: "pin_attempts", label: "Idle PIN-attempt rows", settingKey: "retention_pin_attempts_days", defaultDays: 30, minDays: 1, action: "delete", keeps: "Rows with failed attempts or an active lock are kept." },
   { key: "blog_jobs_scholarships", label: "Blog posts: Jobs, Scholarships, Grants, Internships & Upskilling", settingKey: "retention_blog_jobs_scholarships_days", defaultDays: 30, minDays: 1, action: "delete", keeps: "Only posts in the 'jobs', 'scholarships', 'grants', 'internships' or 'upskilling' categories are touched, published or draft. Every other blog category is never touched by this job. The post's cover image is deleted from R2 first, then the row." },
-  // Not age-based — this job deletes pricing_rules rows that are visible to
+  // Not age-based - this job deletes pricing_rules rows that are visible to
   // users (is_active = 1, plan_code IS NOT NULL) but have NO active provider
   // mapping backing them. Those plans can never be fulfilled: the user pays,
   // the router finds no enabled provider, and the order fails. This job keeps
@@ -101,9 +101,9 @@ export const RETENTION_JOBS: RetentionJobDef[] = [
   // ── Ambassador Program (tables live in migrations/2026-12-ambassadors.sql) ──
   { key: "ambassador_rejected", label: "Ambassador: rejected applications", settingKey: "retention_ambassador_rejected_days", defaultDays: 90, minDays: 30, action: "delete", keeps: "Approved and suspended ambassadors are never touched. Auto-expired pending applications ride the same clock from their expiry (expiry stamps reviewed_at). A rejected applicant can always re-apply, so deleting the old row loses nothing." },
   { key: "ambassador_pending_expire", label: "Ambassador: stale pending applications", settingKey: "retention_ambassador_pending_days", defaultDays: 30, minDays: 7, action: "expire", keeps: "Nothing is deleted. Applications left unreviewed this long are auto-rejected as expired so they flow into the rejected-applications cleanup instead of piling up. The applicant can re-apply immediately." },
-  { key: "ambassador_commissions", label: "Ambassador: credited commission rows", settingKey: "retention_ambassador_commissions_days", defaultDays: 365, minDays: 90, action: "delete", keeps: "Totals are folded into the ambassador commission rollup before deletion, so dashboard lifetime earnings never shrink. Uncredited rows are never touched — they are money the award path has not finished paying yet." },
+  { key: "ambassador_commissions", label: "Ambassador: credited commission rows", settingKey: "retention_ambassador_commissions_days", defaultDays: 365, minDays: 90, action: "delete", keeps: "Totals are folded into the ambassador commission rollup before deletion, so dashboard lifetime earnings never shrink. Uncredited rows are never touched - they are money the award path has not finished paying yet." },
   { key: "ambassador_tier_payouts", label: "Ambassador: tier payout rows", settingKey: "retention_ambassador_tier_payouts_days", defaultDays: 730, minDays: 365, action: "delete", keeps: "The current month's rows are never deleted: their UNIQUE(ambassador, tier, period) guard is what stops a re-run of the payout job from double-paying. The wallet credit reference stays replay-safe forever regardless." },
-  { key: "ambassador_payouts_closed", label: "Ambassador: cancelled/rejected cash-out requests", settingKey: "retention_ambassador_payouts_closed_days", defaultDays: 180, minDays: 30, action: "delete", keeps: "Only withdrawals rows that are an ambassador payout (ZPAMBWD- ledger tag) AND already closed out (status 'cancelled' or 'rejected') are deleted. Pending, approved and paid rows are never touched. The money was already credited back to the wallet when it cancelled or was rejected — this only clears the old request row itself; nothing here touches the wallet ledger or the commission/tier totals the dashboard reads." },
+  { key: "ambassador_payouts_closed", label: "Ambassador: cancelled/rejected cash-out requests", settingKey: "retention_ambassador_payouts_closed_days", defaultDays: 180, minDays: 30, action: "delete", keeps: "Only withdrawals rows that are an ambassador payout (ZPAMBWD- ledger tag) AND already closed out (status 'cancelled' or 'rejected') are deleted. Pending, approved and paid rows are never touched. The money was already credited back to the wallet when it cancelled or was rejected - this only clears the old request row itself; nothing here touches the wallet ledger or the commission/tier totals the dashboard reads." },
 ]
 
 export function getJobDef(key: string): RetentionJobDef | undefined {
@@ -154,7 +154,7 @@ async function loadContext(nativeDB?: any, budgetOverrideSeconds?: number): Prom
 /**
  * Runs `deleteSql` (which must delete at most `limit` rows) repeatedly until
  * a batch deletes fewer rows than the limit, or time runs out.
- * `deleteSql` must end with `RETURNING 1`-free semantics — we count using
+ * `deleteSql` must end with `RETURNING 1`-free semantics - we count using
  * a SELECT of the ids first so this works on both D1 HTTP and native paths.
  */
 async function deleteInBatches(
@@ -174,7 +174,7 @@ async function deleteInBatches(
     const rows: any[] = ids.results ?? []
     if (rows.length === 0) return { deleted, finished: true }
 
-    // Chunk the IN list — D1 caps bound parameters per statement (100).
+    // Chunk the IN list - D1 caps bound parameters per statement (100).
     for (let i = 0; i < rows.length; i += 90) {
       const chunk = rows.slice(i, i + 90)
       const marks = chunk.map(() => "?").join(",")
@@ -220,14 +220,14 @@ function result(key: RetentionJobKey, rows: number, finished: boolean, what: str
     key,
     status: finished ? "ok" : "partial",
     rowsAffected: rows,
-    message: finished ? `${what}: ${rows} row(s)` : `${what}: ${rows} row(s) so far — time budget reached, will continue next run`,
+    message: finished ? `${what}: ${rows} row(s)` : `${what}: ${rows} row(s) so far - time budget reached, will continue next run`,
   }
 }
 
 // ── R2 archive writer ────────────────────────────────────────────────
 
 /**
- * Gzips rows as JSON Lines and uploads to R2. Throws if the upload fails —
+ * Gzips rows as JSON Lines and uploads to R2. Throws if the upload fails -
  * callers MUST NOT delete the source rows unless this resolves.
  * Key shape: archive/<folder>/<YYYY-MM>/<runId>-<part>.jsonl.gz
  */
@@ -247,7 +247,7 @@ async function jobSpinTickets(ctx: RunContext, days: number): Promise<JobResult>
 }
 
 async function jobSpinVouchers(ctx: RunContext, days: number): Promise<JobResult> {
-  // 'active' vouchers are still spendable by the user — never delete those.
+  // 'active' vouchers are still spendable by the user - never delete those.
   const r = await deleteInBatches(ctx, "spin_vouchers", "id", "(status != 'active' OR expires_at <= datetime('now')) AND created_at < ?", [cutoffSql(days, ctx.now)])
   return result("spin_vouchers", r.deleted, r.finished, "Spin vouchers deleted")
 }
@@ -263,7 +263,7 @@ async function jobSpinVouchers(ctx: RunContext, days: number): Promise<JobResult
 async function assertSpinRollupTrigger(ctx: RunContext): Promise<void> {
   const t = await d1Query(`SELECT name FROM sqlite_master WHERE type = 'trigger' AND name = 'trg_spin_rollup_on_delete'`, [], ctx.nativeDB)
   if ((t.results?.length ?? 0) === 0) {
-    throw new Error("Missing trigger trg_spin_rollup_on_delete — run migrations/retention_fixes.sql first. Nothing was deleted.")
+    throw new Error("Missing trigger trg_spin_rollup_on_delete - run migrations/retention_fixes.sql first. Nothing was deleted.")
   }
 }
 
@@ -278,7 +278,7 @@ async function jobSpinNoWin(ctx: RunContext, days: number): Promise<JobResult> {
 }
 
 async function jobSpinWin(ctx: RunContext, days: number): Promise<JobResult> {
-  // Only rows that are FULFILLED — an unfulfilled win is a prize the user has
+  // Only rows that are FULFILLED - an unfulfilled win is a prize the user has
   // not received yet; spinEngine retries those (fulfilled = 0). Never drop them.
   return foldAndDeleteSpins(ctx, "spin_win", "prize_type != 'nothing' AND fulfilled = 1 AND created_at < ?", [cutoffSql(days, ctx.now)], "Winning spins deleted")
 }
@@ -351,7 +351,7 @@ async function assertVtuArchiveReady(ctx: RunContext): Promise<void> {
     ctx.nativeDB,
   )
   if ((t.results?.length ?? 0) < 2) {
-    throw new Error("Missing vtu_orders_archive table or trigger — run migrations/retention_vtu_orders.sql first. Nothing was moved.")
+    throw new Error("Missing vtu_orders_archive table or trigger - run migrations/retention_vtu_orders.sql first. Nothing was moved.")
   }
 }
 
@@ -373,7 +373,7 @@ async function jobVtuOrdersArchive(ctx: RunContext, days: number): Promise<JobRe
       const marks = ids.map(() => "?").join(",")
       const left = await d1Query(`SELECT COUNT(*) AS n FROM vtu_orders WHERE id IN (${marks})`, ids, ctx.nativeDB)
       if (Number(left.results?.[0]?.n ?? 0) > 0) {
-        throw new Error("Orders did not leave vtu_orders after the archive step — stopped to avoid looping. Check trg_vtu_orders_archive_move.")
+        throw new Error("Orders did not leave vtu_orders after the archive step - stopped to avoid looping. Check trg_vtu_orders_archive_move.")
       }
       await d1Query(`DELETE FROM vtu_orders_archive_move WHERE order_id IN (${marks})`, ids, ctx.nativeDB)
       total += ids.length
@@ -420,11 +420,11 @@ async function jobPinAttempts(ctx: RunContext, days: number): Promise<JobResult>
 }
 
 /**
- * BLOG POSTS — 'jobs', 'scholarships', 'grants', 'internships' and
+ * BLOG POSTS - 'jobs', 'scholarships', 'grants', 'internships' and
  * 'upskilling' categories only.
  *
- * Admin-set age limit (X days from created_at). Any post — draft or
- * published — in any of these categories that is older than X days is
+ * Admin-set age limit (X days from created_at). Any post - draft or
+ * published - in any of these categories that is older than X days is
  * deleted for good, cover image included. Every other blog category is
  * left alone: the WHERE clause below is the only thing that scopes this
  * job, so it must always filter on category IN ('jobs','scholarships','grants','internships','upskilling').
@@ -433,15 +433,15 @@ async function jobPinAttempts(ctx: RunContext, days: number): Promise<JobResult>
  * the R2 key is recovered by stripping that prefix before calling
  * r2Delete. A post with no cover image, or one whose URL doesn't match
  * that prefix (e.g. an external image link pasted by the admin), simply
- * skips the R2 step — the row delete still proceeds either way; a
+ * skips the R2 step - the row delete still proceeds either way; a
  * missing/foreign image must never block deleting the stale post.
  *
  * Before deleting the R2 object, we check whether any OTHER post (any
  * category, any status, in or out of this batch) still has the same
  * cover_image_url. Covers can be reused across posts (e.g. a shared
  * template graphic), so deleting post A's row must never delete an
- * image that post B is still displaying. Only an orphaned image — one
- * no remaining post references — is removed from R2.
+ * image that post B is still displaying. Only an orphaned image - one
+ * no remaining post references - is removed from R2.
  */
 async function jobBlogJobsScholarships(ctx: RunContext, days: number): Promise<JobResult> {
   const cutoff = cutoffSql(days, ctx.now)
@@ -452,7 +452,7 @@ async function jobBlogJobsScholarships(ctx: RunContext, days: number): Promise<J
     const { R2_PUBLIC_URL } = await import("@/lib/r2/client")
     publicUrlPrefix = `${R2_PUBLIC_URL()}/`
   } catch {
-    // R2_PUBLIC_URL not configured — cover images simply won't be
+    // R2_PUBLIC_URL not configured - cover images simply won't be
     // cleaned up from R2, but stale posts are still deleted below.
   }
 
@@ -472,9 +472,9 @@ async function jobBlogJobsScholarships(ctx: RunContext, days: number): Promise<J
       if (url && publicUrlPrefix && url.startsWith(publicUrlPrefix)) {
         const key = url.slice(publicUrlPrefix.length)
         try {
-          // Guard against deleting a cover image that another post —
+          // Guard against deleting a cover image that another post -
           // in any category or status, including other rows in this
-          // same batch — still references. Only delete from R2 when
+          // same batch - still references. Only delete from R2 when
           // this post is the last one using it.
           const stillUsed = await d1Query(
             "SELECT 1 FROM blog_posts WHERE cover_image_url = ? AND id != ? LIMIT 1",
@@ -576,7 +576,7 @@ async function applyRowToRollup(row: any, ctx: RunContext): Promise<"applied" | 
  * withdrawable-pool math (see ambassador.ts' POOL MATH note). Fold each
  * one into ambassador_wallet_credits_rollup BEFORE its wallet row is
  * archived, using the same idempotent apply-table + trigger pattern as
- * the funding fold — otherwise the pool would shrink as old credits
+ * the funding fold - otherwise the pool would shrink as old credits
  * vanish from wallet_transactions. Non-ambassador rows are a cheap
  * no-op (no query at all).
  */
@@ -617,18 +617,18 @@ async function jobWalletTx(ctx: RunContext, days: number): Promise<JobResult> {
     const rows: any[] = sel.results ?? []
     if (rows.length === 0) return result("wallet_tx", total, true, "Wallet transactions archived & deleted")
 
-    // R2 first — if this throws, runRetentionJob reports an error and D1 is untouched.
+    // R2 first - if this throws, runRetentionJob reports an error and D1 is untouched.
     part += 1
     await archiveRowsToR2("wallet-transactions", rows, part, runId, ctx)
 
-    // src/services/retention.ts — jobWalletTx(), applyRowToRollup loop
+    // src/services/retention.ts - jobWalletTx(), applyRowToRollup loop
     // (was line ~484). Was: `for (const r of rows) await
-    // applyRowToRollup(r, ctx)` — genuine per-row sequential D1 insert
+    // applyRowToRollup(r, ctx)` - genuine per-row sequential D1 insert
     // inside an already time-budgeted/batched job (ctx.batchSize rows
     // per iteration). It relies on an insert-order for idempotency
     // detection via a UNIQUE constraint, but that only needs the
     // constraint itself, not strict ordering across *different* rows
-    // (each row's reference is independent) — safe to chunk. Changed
+    // (each row's reference is independent) - safe to chunk. Changed
     // to bounded concurrent chunks (20/chunk) via runInChunks; the
     // surrounding while(timeLeft) batching and the existing
     // chunk()-based delete loop below are left as-is.
@@ -655,7 +655,7 @@ async function jobWalletTx(ctx: RunContext, days: number): Promise<JobResult> {
 }
 
 /**
- * UNBACKED PRICING RULES — not age-based.
+ * UNBACKED PRICING RULES - not age-based.
  *
  * Deletes pricing_rules rows that are visible to users (is_active = 1,
  * plan_code IS NOT NULL) but have no active+enabled provider route under them.
@@ -696,12 +696,12 @@ async function jobUnbackedPricingRules(ctx: RunContext): Promise<JobResult> {
 // retention windows are seeded in migrations/retention.sql section 7.
 
 /**
- * REJECTED AMBASSADOR APPLICATIONS — deletes ambassadors rows whose
+ * REJECTED AMBASSADOR APPLICATIONS - deletes ambassadors rows whose
  * status is 'rejected' and whose review (or auto-expiry, which stamps
  * reviewed_at too) is older than N days. No rollup: the only thing
  * lost is the stored application form, and a rejected applicant can
  * ALWAYS re-apply (applyForAmbassador overwrites the row or re-inserts
- * it — same outcome either way). Approved and suspended ambassadors
+ * it - same outcome either way). Approved and suspended ambassadors
  * are never touched.
  */
 async function jobAmbassadorRejected(ctx: RunContext, days: number): Promise<JobResult> {
@@ -716,11 +716,11 @@ async function jobAmbassadorRejected(ctx: RunContext, days: number): Promise<Job
 }
 
 /**
- * STALE PENDING APPLICATIONS — auto-expires pending applications left
+ * STALE PENDING APPLICATIONS - auto-expires pending applications left
  * unreviewed past N days: status flips to 'rejected' with an expiry
  * reason (plain colon, kept em-dash-free for the UI that shows it to
  * the applicant) and reviewed_at is stamped, so the rejected-cleanup
- * job above picks them up N more days later. An UPDATE job — nothing
+ * job above picks them up N more days later. An UPDATE job - nothing
  * is deleted and the applicant can re-apply at once.
  */
 async function jobAmbassadorPendingExpire(ctx: RunContext, days: number): Promise<JobResult> {
@@ -739,7 +739,7 @@ async function jobAmbassadorPendingExpire(ctx: RunContext, days: number): Promis
 }
 
 /**
- * OLD CREDITED AMBASSADOR COMMISSIONS — folds each due row's amount
+ * OLD CREDITED AMBASSADOR COMMISSIONS - folds each due row's amount
  * into ambassador_commission_rollup (atomic apply-table + trigger,
  * replay-safe by commission id, same pattern as wallet_rollup_apply)
  * BEFORE deleting, so dashboard lifetime earnings never shrink. Only
@@ -794,7 +794,7 @@ async function jobAmbassadorCommissions(ctx: RunContext, days: number): Promise<
 }
 
 /**
- * OLD AMBASSADOR TIER PAYOUTS — deletes payout rows older than N days
+ * OLD AMBASSADOR TIER PAYOUTS - deletes payout rows older than N days
  * (a year+ by default). NEVER touches the current month (period <
  * strftime('%Y-%m','now')): the UNIQUE(ambassador, tier, period) row IS
  * the double-pay guard for the payout job while that period could
@@ -813,7 +813,7 @@ async function jobAmbassadorTierPayouts(ctx: RunContext, days: number): Promise<
 }
 
 /**
- * CLOSED-OUT AMBASSADOR PAYOUT REQUESTS — deletes withdrawals rows
+ * CLOSED-OUT AMBASSADOR PAYOUT REQUESTS - deletes withdrawals rows
  * that are (a) tagged as an ambassador payout via the schema-
  * independent ZPAMBWD- wallet-ledger reference (the same join
  * isAmbassadorPayoutWithdrawal uses) and (b) already closed out,
@@ -822,7 +822,7 @@ async function jobAmbassadorTierPayouts(ctx: RunContext, days: number): Promise<
  * the held amount has already been credited back to the wallet (as an
  * 'ambassador_commission' credit, ZPAMBWDCNL-/ZPAMBWDREF- reference),
  * and lifetime earnings on the dashboard read ambassador_commissions /
- * its rollup — never this table — so deleting the old request row
+ * its rollup - never this table - so deleting the old request row
  * loses nothing but history of the cash-out attempt itself. Pending,
  * approved and paid rows are never touched; non-ambassador withdrawals
  * are untouched too (this job is not a general withdrawals cleanup).
@@ -892,7 +892,7 @@ async function dispatch(job: RetentionJobDef, ctx: RunContext, days: number): Pr
   }
 }
 
-/** Runs one job. Never throws — errors come back as status 'error'. */
+/** Runs one job. Never throws - errors come back as status 'error'. */
 export async function runRetentionJob(
   key: RetentionJobKey,
   source: "cron" | "admin",
@@ -940,7 +940,7 @@ export async function runAllRetentionJobs(source: "cron" | "admin", nativeDB?: a
   const results: JobResult[] = []
   for (const job of RETENTION_JOBS) {
     if (!timeLeft(ctx)) {
-      results.push({ key: job.key, status: "skipped", rowsAffected: 0, message: "Time budget reached before this job — will run next time" })
+      results.push({ key: job.key, status: "skipped", rowsAffected: 0, message: "Time budget reached before this job - will run next time" })
       continue
     }
     results.push(await runRetentionJob(job.key, source, { nativeDB, ctx }))
@@ -948,7 +948,7 @@ export async function runAllRetentionJobs(source: "cron" | "admin", nativeDB?: a
   return { ran: true, results }
 }
 
-/** Runs one job with a longer budget — what the admin "Delete now" button uses. */
+/** Runs one job with a longer budget - what the admin "Delete now" button uses. */
 export async function runOneRetentionJobNow(key: RetentionJobKey, nativeDB?: any): Promise<JobResult> {
   const ctx = await loadContext(nativeDB, 50)
   return runRetentionJob(key, "admin", { nativeDB, ctx })
@@ -977,7 +977,7 @@ const PREVIEW_SQL: Record<RetentionJobKey, { sql: string; table: string }> = {
   vtu_orders_failed: { table: "vtu_orders", sql: "SELECT COUNT(*) AS n FROM vtu_orders WHERE status = 'failed' AND created_at < ?" },
   pin_attempts: { table: "pin_attempts", sql: "SELECT COUNT(*) AS n FROM pin_attempts WHERE failed_attempts = 0 AND (locked_until IS NULL OR locked_until <= datetime('now')) AND updated_at < ?" },
   blog_jobs_scholarships: { table: "blog_posts", sql: "SELECT COUNT(*) AS n FROM blog_posts WHERE category IN ('jobs', 'scholarships', 'grants', 'internships', 'upskilling') AND created_at < ?" },
-  // No cutoff parameter — condition is structural (no active provider), not age-based.
+  // No cutoff parameter - condition is structural (no active provider), not age-based.
   unbacked_pricing_rules: { table: "pricing_rules", sql: "SELECT COUNT(*) AS n FROM pricing_rules WHERE is_active = 1 AND plan_code IS NOT NULL AND NOT EXISTS (SELECT 1 FROM provider_plan_mappings pm JOIN vtu_provider_configs vpc ON vpc.provider_key = pm.provider_key WHERE pm.plan_code = pricing_rules.plan_code AND pm.is_active = 1 AND vpc.is_enabled = 1)" },
   ambassador_rejected: { table: "ambassadors", sql: "SELECT COUNT(*) AS n FROM ambassadors WHERE status = 'rejected' AND reviewed_at IS NOT NULL AND reviewed_at < ?" },
   ambassador_pending_expire: { table: "ambassadors", sql: "SELECT COUNT(*) AS n FROM ambassadors WHERE status = 'pending' AND created_at < ?" },
@@ -1016,7 +1016,7 @@ export async function getRetentionOverview(nativeDB?: any): Promise<{ jobs: JobS
       let eligible: number | null = null
       if (days > 0) {
         try {
-          // unbacked_pricing_rules has no cutoff parameter — the SQL is
+          // unbacked_pricing_rules has no cutoff parameter - the SQL is
           // self-contained. All other jobs need a date cutoff as the first bind.
           const params = job.key === "unbacked_pricing_rules" ? [] : [cutoffSql(days, now)]
           const r = await d1Query(PREVIEW_SQL[job.key].sql, params, nativeDB)

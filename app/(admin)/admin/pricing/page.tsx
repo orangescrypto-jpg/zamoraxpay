@@ -21,7 +21,7 @@ const SERVICE_TYPES = ["airtime", "data", "cable", "electricity", "exam_pin", "e
 
 // Must exactly match the network/biller values each buy-flow page sends
 // (see app/(dashboard)/services/*/page.tsx). Pricing lookups are an exact
-// string match, so this list — not free text — is what prevents rules
+// string match, so this list - not free text - is what prevents rules
 // silently never matching (e.g. "GLO" saved in admin vs "Glo" sent by
 // the buy-data page).
 const NETWORKS_OR_BILLERS: Record<string, string[]> = {
@@ -40,9 +40,9 @@ const NETWORKS_OR_BILLERS: Record<string, string[]> = {
 // match exactly what the buy-flow page and provider plan mappings use,
 // so a dropdown prevents a typo from silently making a pricing rule
 // never match. exam_pin: pin type. epin: recharge-card denomination
-// (VTU.ng only accepts 100/200/500 — see vtung.ts). electricity: meter
+// (VTU.ng only accepts 100/200/500 - see vtung.ts). electricity: meter
 // type (only matters if an admin wants a different fee for prepaid vs
-// postpaid — leave blank to price both the same via the
+// postpaid - leave blank to price both the same via the
 // flexible-amount fallback).
 const FIXED_PLAN_CODES: Record<string, string[]> = {
   exam_pin: ["registration", "result_checker"],
@@ -161,7 +161,7 @@ export default function AdminPricingPage() {
     load()
   }
 
-  // Hands a manually-priced plan back to the general pricing policy —
+  // Hands a manually-priced plan back to the general pricing policy -
   // it's immediately repriced from current provider cost + the
   // service's policy fee, and future syncs/policy edits will keep it
   // updated again (see resetPlanToAutoPricing in pricingReconcile.ts).
@@ -275,7 +275,7 @@ export default function AdminPricingPage() {
     reader.readAsText(file)
   }
 
-  // Client-side only — the full rule set is already loaded, so
+  // Client-side only - the full rule set is already loaded, so
   // filtering here avoids a round trip and keeps the checkbox
   // selection state (Set<id>) working the same either way.
   const filteredRules = rules.filter((r) => {
@@ -286,7 +286,7 @@ export default function AdminPricingPage() {
   })
 
   // Group the (already-filtered) rules by service type so a large rule
-  // set is easy to scan/navigate — same pattern as the provider-plans
+  // set is easy to scan/navigate - same pattern as the provider-plans
   // page's grouping.
   const groupedRules = filteredRules.reduce<Record<string, PricingRule[]>>((acc, r) => {
     acc[r.service_type] = acc[r.service_type] ? [...acc[r.service_type], r] : [r]
@@ -302,7 +302,7 @@ export default function AdminPricingPage() {
   // separator distinct, so "1-5gb" (a 1.5GB plan written with a dash)
   // does NOT collapse onto "15gb" (an unrelated 15GB plan), and
   // "16-5gb" does not collapse onto "165gb". This is a heuristic, not
-  // a guarantee — it exists to surface candidates for a human to
+  // a guarantee - it exists to surface candidates for a human to
   // review, not to auto-merge anything.
   function normalizedPlanCode(planCode: string | null): string {
     return (planCode ?? "")
@@ -313,7 +313,7 @@ export default function AdminPricingPage() {
 
   // Plan codes that are themselves just a variant label ("prepaid",
   // "postpaid", "sme", "corporate", etc.) are common across many
-  // unrelated plans/billers on purpose — two electricity rules named
+  // unrelated plans/billers on purpose - two electricity rules named
   // "prepaid" and "postpaid" are different products that just happen
   // to cost the same, not a duplicate. These normalize to something
   // real generic-only codes never should be allowed to form a group.
@@ -330,7 +330,7 @@ export default function AdminPricingPage() {
   }
 
   // Duplicates are detected ONLY by plan-code similarity, never by
-  // price alone — the same price is common between genuinely
+  // price alone - the same price is common between genuinely
   // different plans (e.g. electricity prepaid vs postpaid are both
   // flat-fee ₦200, but are different products, not duplicates). Price
   // is shown alongside each group only as extra context for review,
@@ -364,7 +364,7 @@ export default function AdminPricingPage() {
 
   function selectAllButOneInGroup(group: DuplicateGroup) {
     // Keeps the first row (usually the oldest / originally-entered
-    // one) unselected, selects the rest — admin can review the
+    // one) unselected, selects the rest - admin can review the
     // selection before hitting "Delete selected", and can freely
     // adjust which one is kept by checking/unchecking rows.
     setSelectedIds((prev) => {
@@ -411,7 +411,7 @@ export default function AdminPricingPage() {
             </button>
           </div>
           <p className="mb-3 text-xs text-amber-800">
-            These look like the same real-world plan added more than once — often from adding a second
+            These look like the same real-world plan added more than once - often from adding a second
             provider as its own rule instead of a second row in Provider Plan Mappings for the same plan.
             Review each group below: keep one rule, then either delete the rest here or move to Provider
             Plan Mappings and add the extra rows there for the SAME plan code before deleting the duplicate.
@@ -443,7 +443,7 @@ export default function AdminPricingPage() {
                 </div>
                 <ul className="space-y-1">
                   {group.rules.map((r) => (
-                    <li key={r.id} className="flex items-center gap-2 text-xs text-secondary">
+                    <li key={r.id} className="flex items-center gap-2 text-xs text-secondary-text">
                       <input
                         type="checkbox"
                         checked={selectedIds.has(r.id)}
@@ -451,7 +451,7 @@ export default function AdminPricingPage() {
                         className="h-3.5 w-3.5 rounded border-border"
                       />
                       <span className="font-mono text-muted-foreground">{r.plan_code}</span>
-                      <span>— {formatNaira(r.retail_price_kobo + r.convenience_fee_kobo)}</span>
+                      <span>- {formatNaira(r.retail_price_kobo + r.convenience_fee_kobo)}</span>
                     </li>
                   ))}
                 </ul>
@@ -463,10 +463,10 @@ export default function AdminPricingPage() {
 
       {showAdd && (
         <div className="mb-6 rounded-lg border border-border bg-white p-4 sm:max-w-2xl">
-          <h2 className="mb-3 text-sm font-semibold text-secondary">{editingId ? "Edit rule" : "New rule"}</h2>
+          <h2 className="mb-3 text-sm font-semibold text-secondary-text">{editingId ? "Edit rule" : "New rule"}</h2>
           <div className="mb-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
-              <label className="mb-1 block text-xs font-medium text-secondary">Service type</label>
+              <label className="mb-1 block text-xs font-medium text-secondary-text">Service type</label>
               <select
                 value={draft.serviceType}
                 onChange={(e) => handleServiceTypeChange(e.target.value)}
@@ -476,7 +476,7 @@ export default function AdminPricingPage() {
               </select>
             </div>
             <div>
-              <label className="mb-1 block text-xs font-medium text-secondary">Network / Biller</label>
+              <label className="mb-1 block text-xs font-medium text-secondary-text">Network / Biller</label>
               <select
                 value={draft.networkOrBiller}
                 onChange={(e) => setDraft({ ...draft, networkOrBiller: e.target.value })}
@@ -486,13 +486,13 @@ export default function AdminPricingPage() {
                   <option key={n} value={n}>{n}</option>
                 ))}
                 {draft.networkOrBiller && !(NETWORKS_OR_BILLERS[draft.serviceType] ?? []).includes(draft.networkOrBiller) && (
-                  <option value={draft.networkOrBiller}>{draft.networkOrBiller} (legacy value — pick a valid one above and save)</option>
+                  <option value={draft.networkOrBiller}>{draft.networkOrBiller} (legacy value - pick a valid one above and save)</option>
                 )}
               </select>
             </div>
           </div>
           <div className="mb-3">
-            <label className="mb-1 block text-xs font-medium text-secondary">
+            <label className="mb-1 block text-xs font-medium text-secondary-text">
               {draft.serviceType === "exam_pin"
                 ? "Pin type"
                 : draft.serviceType === "epin"
@@ -507,12 +507,12 @@ export default function AdminPricingPage() {
                 onChange={(e) => setDraft({ ...draft, planCode: e.target.value })}
                 className="w-full rounded-md border border-border px-3 py-2 text-sm"
               >
-                {draft.serviceType === "electricity" && <option value="">— Any meter type —</option>}
+                {draft.serviceType === "electricity" && <option value="">- Any meter type -</option>}
                 {FIXED_PLAN_CODES[draft.serviceType].map((c) => (
                   <option key={c} value={c}>{PLAN_CODE_LABELS[c] ?? c}</option>
                 ))}
                 {draft.planCode && !FIXED_PLAN_CODES[draft.serviceType].includes(draft.planCode) && (
-                  <option value={draft.planCode}>{draft.planCode} (legacy value — pick a valid one above and save)</option>
+                  <option value={draft.planCode}>{draft.planCode} (legacy value - pick a valid one above and save)</option>
                 )}
               </select>
             ) : (
@@ -526,7 +526,7 @@ export default function AdminPricingPage() {
           </div>
           <div className="mb-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div>
-              <label className="mb-1 block text-xs font-medium text-secondary">Retail price (₦)</label>
+              <label className="mb-1 block text-xs font-medium text-secondary-text">Retail price (₦)</label>
               <input
                 type="number"
                 value={draft.retailPrice}
@@ -535,7 +535,7 @@ export default function AdminPricingPage() {
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-medium text-secondary">Wholesale price (₦)</label>
+              <label className="mb-1 block text-xs font-medium text-secondary-text">Wholesale price (₦)</label>
               <input
                 type="number"
                 value={draft.wholesalePrice}
@@ -544,7 +544,7 @@ export default function AdminPricingPage() {
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-medium text-secondary">Convenience fee (₦)</label>
+              <label className="mb-1 block text-xs font-medium text-secondary-text">Convenience fee (₦)</label>
               <input
                 type="number"
                 value={draft.convenienceFee}
@@ -564,7 +564,7 @@ export default function AdminPricingPage() {
       )}
 
       <div className="mb-6 rounded-lg border border-border bg-white p-4 sm:max-w-2xl">
-        <h2 className="mb-1 text-sm font-semibold text-secondary">Bulk upload (CSV)</h2>
+        <h2 className="mb-1 text-sm font-semibold text-secondary-text">Bulk upload (CSV)</h2>
         <p className="mb-3 text-xs text-muted-foreground">
           Columns required: service_type, network_or_biller, retail_price_naira, wholesale_price_naira. Optional:
           plan_code (leave blank for flexible-amount services like airtime), convenience_fee_naira. Each row
@@ -592,12 +592,12 @@ export default function AdminPricingPage() {
 
         {csvResult && (
           <div className="mt-4 rounded-md bg-muted/40 p-3 text-sm">
-            <p className="mb-2 font-medium text-secondary">
+            <p className="mb-2 font-medium text-secondary-text">
               {csvResult.createdCount} new, {csvResult.updatedCount} duplicate{csvResult.updatedCount === 1 ? "" : "s"} updated
               {csvResult.errorCount > 0 && `, ${csvResult.errorCount} failed`}
             </p>
             {csvResult.updatedCount > 0 && (
-              <ul className="mb-2 space-y-1 text-xs text-secondary">
+              <ul className="mb-2 space-y-1 text-xs text-secondary-text">
                 {csvResult.results
                   .filter((r) => r.status === "updated")
                   .map((r) => (
@@ -658,7 +658,7 @@ export default function AdminPricingPage() {
         <>
           {selectedIds.size > 0 && (
             <div className="sticky top-0 z-10 mb-3 flex items-center justify-between rounded-lg border border-primary bg-primary/5 px-4 py-2 text-sm">
-              <span className="font-medium text-secondary">{selectedIds.size} selected</span>
+              <span className="font-medium text-secondary-text">{selectedIds.size} selected</span>
               <div className="flex items-center gap-3">
                 <button onClick={() => setSelectedIds(new Set())} className="text-xs text-muted-foreground hover:underline">
                   Clear
@@ -680,7 +680,7 @@ export default function AdminPricingPage() {
           <div className="space-y-4 sm:hidden">
             {groupServiceTypes.map((serviceType) => (
               <details key={serviceType} open className="rounded-lg border border-border bg-white">
-                <summary className="cursor-pointer select-none px-4 py-3 text-sm font-semibold capitalize text-secondary">
+                <summary className="cursor-pointer select-none px-4 py-3 text-sm font-semibold capitalize text-secondary-text">
                   {serviceType.replace("_", " ")} ({groupedRules[serviceType].length})
                 </summary>
                 <div className="space-y-3 border-t border-border p-3">
@@ -695,7 +695,7 @@ export default function AdminPricingPage() {
                             className="mt-1 h-4 w-4 rounded border-border"
                           />
                           <div>
-                            <p className="text-sm font-semibold text-secondary">{r.network_or_biller}</p>
+                            <p className="text-sm font-semibold text-secondary-text">{r.network_or_biller}</p>
                             <p className="text-xs text-muted-foreground">{r.plan_code ?? "No plan code"}</p>
                             <span
                               className={`mt-1 inline-block rounded px-1.5 py-0.5 text-[10px] font-medium ${
@@ -711,15 +711,15 @@ export default function AdminPricingPage() {
                       <div className="mb-3 grid grid-cols-3 gap-2 text-xs">
                         <div>
                           <p className="text-muted-foreground">Retail</p>
-                          <p className="font-medium text-secondary">{formatNaira(r.retail_price_kobo)}</p>
+                          <p className="font-medium text-secondary-text">{formatNaira(r.retail_price_kobo)}</p>
                         </div>
                         <div>
                           <p className="text-muted-foreground">Wholesale</p>
-                          <p className="font-medium text-secondary">{formatNaira(r.wholesale_price_kobo)}</p>
+                          <p className="font-medium text-secondary-text">{formatNaira(r.wholesale_price_kobo)}</p>
                         </div>
                         <div>
                           <p className="text-muted-foreground">Fee</p>
-                          <p className="font-medium text-secondary">{formatNaira(r.convenience_fee_kobo)}</p>
+                          <p className="font-medium text-secondary-text">{formatNaira(r.convenience_fee_kobo)}</p>
                         </div>
                       </div>
 
@@ -734,7 +734,7 @@ export default function AdminPricingPage() {
                           </button>
                           <button
                             onClick={() => setDeletingId(null)}
-                            className="rounded-md border border-border px-3 py-1.5 text-xs font-medium text-secondary"
+                            className="rounded-md border border-border px-3 py-1.5 text-xs font-medium text-secondary-text"
                           >
                             No
                           </button>
@@ -750,7 +750,7 @@ export default function AdminPricingPage() {
                           {!r.auto_priced && r.plan_code && (
                             <button
                               onClick={() => handleResetToAuto(r)}
-                              className="text-xs font-medium text-secondary hover:underline"
+                              className="text-xs font-medium text-secondary-text hover:underline"
                             >
                               Reset to auto
                             </button>
@@ -780,7 +780,7 @@ export default function AdminPricingPage() {
               const groupAllSelected = groupIds.length > 0 && groupIds.every((id) => selectedIds.has(id))
               return (
                 <details key={serviceType} open className="overflow-hidden rounded-lg border border-border">
-                  <summary className="cursor-pointer select-none bg-muted px-4 py-3 text-sm font-semibold capitalize text-secondary">
+                  <summary className="cursor-pointer select-none bg-muted px-4 py-3 text-sm font-semibold capitalize text-secondary-text">
                     {serviceType.replace("_", " ")} ({groupRows.length})
                   </summary>
                   <div className="overflow-x-auto border-t border-border">
@@ -824,7 +824,7 @@ export default function AdminPricingPage() {
                               />
                             </td>
                             <td className="px-4 py-3">{r.network_or_biller}</td>
-                            <td className="px-4 py-3 text-muted-foreground">{r.plan_code ?? "—"}</td>
+                            <td className="px-4 py-3 text-muted-foreground">{r.plan_code ?? "-"}</td>
                             <td className="px-4 py-3">{formatNaira(r.retail_price_kobo)}</td>
                             <td className="px-4 py-3">{formatNaira(r.wholesale_price_kobo)}</td>
                             <td className="px-4 py-3">{formatNaira(r.convenience_fee_kobo)}</td>
@@ -849,7 +849,7 @@ export default function AdminPricingPage() {
                                   </button>
                                   <button
                                     onClick={() => setDeletingId(null)}
-                                    className="rounded-md border border-border px-2 py-1 text-xs font-medium text-secondary"
+                                    className="rounded-md border border-border px-2 py-1 text-xs font-medium text-secondary-text"
                                   >
                                     No
                                   </button>
@@ -865,7 +865,7 @@ export default function AdminPricingPage() {
                                   {!r.auto_priced && r.plan_code && (
                                     <button
                                       onClick={() => handleResetToAuto(r)}
-                                      className="text-xs font-medium text-secondary hover:underline"
+                                      className="text-xs font-medium text-secondary-text hover:underline"
                                     >
                                       Reset to auto
                                     </button>

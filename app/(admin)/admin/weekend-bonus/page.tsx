@@ -78,13 +78,13 @@ export default function AdminWeekendBonusPage() {
       </div>
 
       <p className="text-sm text-muted-foreground">
-        This bonus is only ever paid when you click the button below — there's no automatic daily
+        This bonus is only ever paid when you click the button below - there's no automatic daily
         job for it. It's safe to click more than once: anyone already paid for today won't be paid
         twice.
       </p>
 
       <div className="rounded-lg border border-border bg-white p-4">
-        <label className="mb-3 flex items-center gap-2 text-sm text-secondary">
+        <label className="mb-3 flex items-center gap-2 text-sm text-secondary-text">
           <input type="checkbox" checked={forceDay} onChange={(e) => setForceDay(e.target.checked)} className="h-4 w-4" />
           Run even if today isn't a configured weekend day
         </label>
@@ -113,7 +113,7 @@ export default function AdminWeekendBonusPage() {
               <>
                 Paid {lastResult.paidCount} of {lastResult.eligibleUsers} eligible users
                 {lastResult.amountKobo ? ` at ${formatNaira(lastResult.amountKobo)} each` : ""}
-                {lastResult.skippedCount ? ` — ${lastResult.skippedCount} already paid today` : ""}.
+                {lastResult.skippedCount ? ` - ${lastResult.skippedCount} already paid today` : ""}.
               </>
             )}
           </div>
@@ -121,7 +121,7 @@ export default function AdminWeekendBonusPage() {
       </div>
 
       <div>
-        <h2 className="mb-3 font-heading font-semibold text-secondary">Recent Runs</h2>
+        <h2 className="mb-3 font-heading font-semibold text-secondary-text">Recent Runs</h2>
         {loading ? (
           <p className="text-sm text-muted-foreground">Loading...</p>
         ) : runs.length === 0 ? (
@@ -130,7 +130,7 @@ export default function AdminWeekendBonusPage() {
           <div className="space-y-2">
             {runs.map((run) => (
               <div key={run.period_key} className="flex items-center justify-between rounded-lg border border-border bg-white p-3 text-sm">
-                <span className="font-medium text-secondary">{run.period_key}</span>
+                <span className="font-medium text-secondary-text">{run.period_key}</span>
                 <span className="text-muted-foreground">
                   {run.paid_count} users · {formatNaira(run.total_kobo)} total
                 </span>

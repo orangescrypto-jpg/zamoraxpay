@@ -116,7 +116,7 @@ export default function AdminSettingsPage() {
 
       {GROUPS.map((group) => (
         <div key={group.title}>
-          <h2 className="mb-3 font-heading font-semibold text-secondary">{group.title}</h2>
+          <h2 className="mb-3 font-heading font-semibold text-secondary-text">{group.title}</h2>
           <div className="space-y-3">
             {group.keys.map((key) => {
               const setting = settings[key]
@@ -175,11 +175,11 @@ function CronSecretSection() {
 
   return (
     <div>
-      <h2 className="mb-3 font-heading font-semibold text-secondary">Cron Secret</h2>
+      <h2 className="mb-3 font-heading font-semibold text-secondary-text">Cron Secret</h2>
       <div className="rounded-lg border border-border bg-white p-4 space-y-3">
         <p className="text-xs text-muted-foreground">
           Bearer token required by scheduled job endpoints (auto-reload, reconcile-pending-orders,
-          weekend-bonus). Write-only — the current value is never shown here. Rotating it invalidates
+          weekend-bonus). Write-only - the current value is never shown here. Rotating it invalidates
           the old value immediately, so update your cron provider's header at the same time.
         </p>
         <div className="flex gap-2">
@@ -195,7 +195,7 @@ function CronSecretSection() {
           />
           <button
             onClick={generate}
-            className="rounded-md border border-border px-3 py-1.5 text-xs font-medium text-secondary"
+            className="rounded-md border border-border px-3 py-1.5 text-xs font-medium text-secondary-text"
           >
             Generate
           </button>
@@ -280,7 +280,7 @@ function StreakTiersSection() {
   return (
     <div>
       <div className="mb-3 flex items-center justify-between">
-        <h2 className="font-heading font-semibold text-secondary">Daily Streak: Reward Tiers</h2>
+        <h2 className="font-heading font-semibold text-secondary-text">Daily Streak: Reward Tiers</h2>
         {editing === null && (
           <button
             onClick={() => setEditing("new")}
@@ -311,7 +311,7 @@ function StreakTiersSection() {
             ) : (
               <div key={tier.id} className="rounded-lg border border-border bg-white p-4">
                 <div className="flex items-center justify-between">
-                  <div className="text-sm text-secondary">
+                  <div className="text-sm text-secondary-text">
                     <span className="font-medium">
                       Day {tier.dayFrom}
                       {tier.dayTo === null ? "+" : `–${tier.dayTo}`}
@@ -324,7 +324,7 @@ function StreakTiersSection() {
                   <div className="flex gap-2">
                     <button
                       onClick={() => setEditing(tier)}
-                      className="rounded-md border border-border px-3 py-1 text-xs font-medium text-secondary"
+                      className="rounded-md border border-border px-3 py-1 text-xs font-medium text-secondary-text"
                     >
                       Edit
                     </button>
@@ -395,7 +395,7 @@ function TierForm({
       {error && <p className="text-xs text-destructive">{error}</p>}
       <div className="grid grid-cols-2 gap-3">
         <div>
-          <label className="mb-1 block text-xs font-medium text-secondary">Day From</label>
+          <label className="mb-1 block text-xs font-medium text-secondary-text">Day From</label>
           <input
             type="number"
             min="1"
@@ -405,7 +405,7 @@ function TierForm({
           />
         </div>
         <div>
-          <label className="mb-1 block text-xs font-medium text-secondary">Day To (blank = forever)</label>
+          <label className="mb-1 block text-xs font-medium text-secondary-text">Day To (blank = forever)</label>
           <input
             type="number"
             min="1"
@@ -416,7 +416,7 @@ function TierForm({
           />
         </div>
         <div>
-          <label className="mb-1 block text-xs font-medium text-secondary">Base Amount (₦)</label>
+          <label className="mb-1 block text-xs font-medium text-secondary-text">Base Amount (₦)</label>
           <input
             type="number"
             step="0.01"
@@ -427,7 +427,7 @@ function TierForm({
           />
         </div>
         <div>
-          <label className="mb-1 block text-xs font-medium text-secondary">Step per Day (₦)</label>
+          <label className="mb-1 block text-xs font-medium text-secondary-text">Step per Day (₦)</label>
           <input
             type="number"
             step="0.01"
@@ -439,7 +439,7 @@ function TierForm({
         </div>
       </div>
       <div className="flex justify-end gap-2">
-        <button onClick={onCancel} className="rounded-md border border-border px-3 py-1 text-xs font-medium text-secondary">
+        <button onClick={onCancel} className="rounded-md border border-border px-3 py-1 text-xs font-medium text-secondary-text">
           Cancel
         </button>
         <button
@@ -466,7 +466,7 @@ function SettingField({
   const isKobo = setting.valueType === "number" && setting.key.endsWith("_kobo")
 
   // Kobo-denominated settings are stored and read as kobo everywhere
-  // else in the app (pricing, wallet debits, etc.) — but admins think
+  // else in the app (pricing, wallet debits, etc.) - but admins think
   // in naira. This field shows/accepts naira and converts at the
   // boundary, so the stored value never changes shape.
   const [naira, setNaira] = useState(() => (isKobo ? String(Number(setting.value) / 100) : setting.value))
@@ -485,7 +485,7 @@ function SettingField({
   return (
     <div className="rounded-lg border border-border bg-white p-4">
       <div className="mb-1 flex items-center justify-between">
-        <label className="text-sm font-medium text-secondary">{setting.label}</label>
+        <label className="text-sm font-medium text-secondary-text">{setting.label}</label>
         {dirty && (
           <button
             onClick={handleSave}

@@ -146,6 +146,49 @@ export function SpinPrizesPanel({ data, onChanged, onNotice }: { data: AdminOver
     })()
   }, [draft?.prizeType, plans.length])
 
+  // HOOK ORDER FIX: these two useMemo calls used to live BELOW the
+  // `if (!source) return null` early return. React hooks must run in the
+  // same order every render - when `source` flipped between defined and
+  // undefined (e.g. switching prize tables before sources finished
+  // loading) the hook count changed between renders and React crashed
+  // with "Rendered more hooks than during the previous render". They only
+  // read state (plans/draft/data), so moving them above the early return
+  // changes nothing functionally.
+  // For "All providers (any network)": one option per distinct size/validity,
+  // deduped across networks, so the admin picks "1GB - 30 days" once instead
+  // of once per network. Whichever network's row happens to match first just
+  // supplies the representative plan_code/label/estimated cost - the ACTUAL
+  // network (and its own price) is resolved per-user at claim time.
+  const anyNetworkPlanOptions = useMemo(() => {
+    const seen = new Map<string, { plan_code: string; network_or_biller: string; label: string }>()
+    for (const r of plans) {
+      if (!r.plan_code) continue
+      const key = r.plan_code.match(/^\d+mb-\d+d/i)?.[0]?.toLowerCase()
+      if (!key || seen.has(key)) continue
+      seen.set(key, { plan_code: r.plan_code, network_or_biller: r.network_or_biller, label: labelFromPlanCode(r.plan_code) })
+    }
+    return Array.from(seen.values()).sort((a, b) => a.label.localeCompare(b.label))
+  }, [plans])
+
+  // Per-network breakdown for whichever size/validity is currently selected
+  // under "All providers (any network)" - so the admin can see BEFORE saving
+  // which networks actually have a matching plan right now, instead of a
+  // winner on a missing network only finding out at claim time.
+  const anyNetworkBreakdown = useMemo(() => {
+    if (!draft?.voucherAnyNetwork || !draft.voucherPlanCode) return []
+    const base = draft.voucherPlanCode.match(/^\d+mb-\d+d/i)?.[0]?.toLowerCase()
+    if (!base) return []
+    return data.networks.map((n) => {
+      const match = plans.find((r) => r.network_or_biller === n && r.plan_code && r.plan_code.toLowerCase().startsWith(base) && r.is_active !== 0)
+      return {
+        network: n,
+        available: Boolean(match),
+        planCode: match?.plan_code ?? null,
+        priceKobo: match?.retail_price_kobo,
+      }
+    })
+  }, [draft?.voucherAnyNetwork, draft?.voucherPlanCode, plans, data.networks])
+
   if (!source) return null
   const set = (patch: Partial<Draft>) => setDraft((d) => (d ? { ...d, ...patch } : d))
 
@@ -219,41 +262,6 @@ export function SpinPrizesPanel({ data, onChanged, onNotice }: { data: AdminOver
   const t = draft?.prizeType
   const networkPlans = plans.filter((r) => r.network_or_biller === draft?.voucherNetwork)
 
-  // For "All providers (any network)": one option per distinct size/validity,
-  // deduped across networks, so the admin picks "1GB - 30 days" once instead
-  // of once per network. Whichever network's row happens to match first just
-  // supplies the representative plan_code/label/estimated cost — the ACTUAL
-  // network (and its own price) is resolved per-user at claim time.
-  const anyNetworkPlanOptions = useMemo(() => {
-    const seen = new Map<string, { plan_code: string; network_or_biller: string; label: string }>()
-    for (const r of plans) {
-      if (!r.plan_code) continue
-      const key = r.plan_code.match(/^\d+mb-\d+d/i)?.[0]?.toLowerCase()
-      if (!key || seen.has(key)) continue
-      seen.set(key, { plan_code: r.plan_code, network_or_biller: r.network_or_biller, label: labelFromPlanCode(r.plan_code) })
-    }
-    return Array.from(seen.values()).sort((a, b) => a.label.localeCompare(b.label))
-  }, [plans])
-
-  // Per-network breakdown for whichever size/validity is currently selected
-  // under "All providers (any network)" — so the admin can see BEFORE saving
-  // which networks actually have a matching plan right now, instead of a
-  // winner on a missing network only finding out at claim time.
-  const anyNetworkBreakdown = useMemo(() => {
-    if (!draft?.voucherAnyNetwork || !draft.voucherPlanCode) return []
-    const base = draft.voucherPlanCode.match(/^\d+mb-\d+d/i)?.[0]?.toLowerCase()
-    if (!base) return []
-    return data.networks.map((n) => {
-      const match = plans.find((r) => r.network_or_biller === n && r.plan_code && r.plan_code.toLowerCase().startsWith(base) && r.is_active !== 0)
-      return {
-        network: n,
-        available: Boolean(match),
-        planCode: match?.plan_code ?? null,
-        priceKobo: match?.retail_price_kobo,
-      }
-    })
-  }, [draft?.voucherAnyNetwork, draft?.voucherPlanCode, plans, data.networks])
-
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-3">
@@ -279,15 +287,15 @@ export function SpinPrizesPanel({ data, onChanged, onNotice }: { data: AdminOver
 
       <div className="grid gap-3 rounded-xl border border-border bg-white p-4 text-sm sm:grid-cols-3">
         <div>
-          <p className="text-xs text-secondary">Average cost per spin</p>
+          <p className="text-xs text-secondary-text">Average cost per spin</p>
           <p className="text-lg font-bold text-primary">{fmt(source.expectedCostPerSpinKobo)}</p>
         </div>
         <div>
-          <p className="text-xs text-secondary">Chance of winning something</p>
+          <p className="text-xs text-secondary-text">Chance of winning something</p>
           <p className="text-lg font-bold text-primary">{source.winChancePercent}%</p>
         </div>
         <div>
-          <p className="text-xs text-secondary">Paid out today / daily budget</p>
+          <p className="text-xs text-secondary-text">Paid out today / daily budget</p>
           <p className="text-lg font-bold text-primary">
             {fmt(source.spentTodayKobo)} / {source.dailyBudgetKobo > 0 ? fmt(source.dailyBudgetKobo) : "no cap"}
           </p>
@@ -296,7 +304,7 @@ export function SpinPrizesPanel({ data, onChanged, onNotice }: { data: AdminOver
 
       <div className="overflow-x-auto rounded-xl border border-border bg-white">
         <table className="w-full min-w-[720px] text-left text-sm">
-          <thead className="bg-muted/50 text-xs text-secondary">
+          <thead className="bg-muted/50 text-xs text-secondary-text">
             <tr>
               <th className="px-3 py-2">Prize</th>
               <th className="px-3 py-2">Type</th>
@@ -311,8 +319,8 @@ export function SpinPrizesPanel({ data, onChanged, onNotice }: { data: AdminOver
           <tbody className="divide-y divide-border">
             {source.prizes.length === 0 && (
               <tr>
-                <td colSpan={8} className="px-3 py-6 text-center text-secondary">
-                  No prizes yet — this wheel would always show &quot;better luck next time&quot;.
+                <td colSpan={8} className="px-3 py-6 text-center text-secondary-text">
+                  No prizes yet - this wheel would always show &quot;better luck next time&quot;.
                 </td>
               </tr>
             )}
@@ -323,13 +331,13 @@ export function SpinPrizesPanel({ data, onChanged, onNotice }: { data: AdminOver
                   {p.isJackpot && <span className="ml-1 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-700">JACKPOT</span>}
                   {p.isGuaranteePrize && <span className="ml-1 rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">GUARANTEE</span>}
                 </td>
-                <td className="px-3 py-2 text-xs text-secondary">{PRIZE_TYPE_LABELS[p.prizeType] ?? p.prizeType}</td>
+                <td className="px-3 py-2 text-xs text-secondary-text">{PRIZE_TYPE_LABELS[p.prizeType] ?? p.prizeType}</td>
                 <td className="px-3 py-2">{p.weight}</td>
                 <td className="px-3 py-2">{p.chancePercent}%</td>
                 <td className="px-3 py-2">{fmt(p.costKobo)}</td>
-                <td className="px-3 py-2 text-xs text-secondary">
+                <td className="px-3 py-2 text-xs text-secondary-text">
                   {p.maxWinsPerDay > 0 ? `${p.maxWinsPerDay}/day` : ""} {p.maxWinsPerWeek > 0 ? `${p.maxWinsPerWeek}/7d` : ""}
-                  {p.maxWinsPerDay === 0 && p.maxWinsPerWeek === 0 ? "—" : ""}
+                  {p.maxWinsPerDay === 0 && p.maxWinsPerWeek === 0 ? "-" : ""}
                 </td>
                 <td className="px-3 py-2">
                   <Toggle checked={p.isActive} onChange={() => toggleActive(p)} />
@@ -352,7 +360,7 @@ export function SpinPrizesPanel({ data, onChanged, onNotice }: { data: AdminOver
         <section className="space-y-4 rounded-xl border border-primary/30 bg-white p-4">
           <h3 className="text-sm font-semibold text-primary">{draft.id ? "Edit prize" : "New prize"}</h3>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            <Field label="Label on the wheel" help="Keep it short — it is written on a wheel segment.">
+            <Field label="Label on the wheel" help="Keep it short - it is written on a wheel segment.">
               <input value={draft.label} maxLength={40} onChange={(e) => set({ label: e.target.value })} className={inputCls} />
             </Field>
             <Field label="Prize type">
@@ -369,7 +377,7 @@ export function SpinPrizesPanel({ data, onChanged, onNotice }: { data: AdminOver
             </Field>
 
             {(t === "wallet_credit" || t === "airtime_voucher") && (
-              <Field label={t === "wallet_credit" ? "Credit amount (₦) — spend-only" : "Airtime value (₦)"}>
+              <Field label={t === "wallet_credit" ? "Credit amount (₦) - spend-only" : "Airtime value (₦)"}>
                 <input type="number" min={0} step="0.01" value={draft.amount} onChange={(e) => set({ amount: e.target.value })} className={inputCls} />
               </Field>
             )}
@@ -379,7 +387,7 @@ export function SpinPrizesPanel({ data, onChanged, onNotice }: { data: AdminOver
                 <Field label="Discount %">
                   <input type="number" min={1} max={100} value={draft.discountPercent} onChange={(e) => set({ discountPercent: e.target.value })} className={inputCls} />
                 </Field>
-                <Field label="Maximum discount (₦)" help="The most this can ever take off — also what it costs you at worst.">
+                <Field label="Maximum discount (₦)" help="The most this can ever take off - also what it costs you at worst.">
                   <input type="number" min={0} step="0.01" value={draft.maxDiscount} onChange={(e) => set({ maxDiscount: e.target.value })} className={inputCls} />
                 </Field>
                 <Field label="Minimum purchase (₦)">
@@ -404,7 +412,7 @@ export function SpinPrizesPanel({ data, onChanged, onNotice }: { data: AdminOver
                   }}
                   className={inputCls}
                 >
-                  <option value="">{t === "data_voucher" ? "Choose…" : "Any — user picks"}</option>
+                  <option value="">{t === "data_voucher" ? "Choose…" : "Any - user picks"}</option>
                   {data.networks.map((n) => (
                     <option key={n} value={n}>
                       {n}
@@ -413,7 +421,7 @@ export function SpinPrizesPanel({ data, onChanged, onNotice }: { data: AdminOver
                   {t === "data_voucher" && <option value="__any__">All providers (any network)</option>}
                 </select>
                 {t === "data_voucher" && draft.voucherAnyNetwork && (
-                  <p className="mt-1 text-xs text-secondary">
+                  <p className="mt-1 text-xs text-secondary-text">
                     The winner&apos;s own number decides the network at claim time.
                   </p>
                 )}
@@ -444,7 +452,7 @@ export function SpinPrizesPanel({ data, onChanged, onNotice }: { data: AdminOver
             )}
 
             {t === "data_voucher" && draft.voucherAnyNetwork && draft.voucherAnyNetworkMode === "shape" && anyNetworkBreakdown.length > 0 && (
-              <Field label="Availability by network" help="Whether each network currently has a matching plan for this size/validity. A network shown missing will fail if a winner on it tries to claim — add that plan in Pricing first.">
+              <Field label="Availability by network" help="Whether each network currently has a matching plan for this size/validity. A network shown missing will fail if a winner on it tries to claim - add that plan in Pricing first.">
                 <ul className="space-y-1 rounded-lg border border-border bg-muted/30 p-2 text-xs">
                   {anyNetworkBreakdown.map((b) => (
                     <li key={b.network} className="flex items-center justify-between gap-2">
@@ -481,13 +489,13 @@ export function SpinPrizesPanel({ data, onChanged, onNotice }: { data: AdminOver
                     ))}
                   </select>
                 ) : (
-                  <p className="text-xs text-secondary">No data plans found in your Pricing table yet.</p>
+                  <p className="text-xs text-secondary-text">No data plans found in your Pricing table yet.</p>
                 )}
               </Field>
             )}
 
             {t === "data_voucher" && draft.voucherAnyNetwork && draft.voucherAnyNetworkMode === "map" && (
-              <Field label="Data plan per network" help="Pick each network's own plan independently. Leave a network blank if you don't want to offer it there yet — that network will show as unavailable if won.">
+              <Field label="Data plan per network" help="Pick each network's own plan independently. Leave a network blank if you don't want to offer it there yet - that network will show as unavailable if won.">
                 <div className="grid gap-2 sm:grid-cols-2">
                   {data.networks.map((n) => {
                     const optionsForNetwork = plans.filter((r) => r.network_or_biller === n && r.plan_code)
@@ -508,7 +516,7 @@ export function SpinPrizesPanel({ data, onChanged, onNotice }: { data: AdminOver
                             ))}
                           </select>
                         ) : (
-                          <p className="text-xs text-secondary">No {n} data plans in your Pricing table yet.</p>
+                          <p className="text-xs text-secondary-text">No {n} data plans in your Pricing table yet.</p>
                         )}
                       </div>
                     )
@@ -554,7 +562,7 @@ export function SpinPrizesPanel({ data, onChanged, onNotice }: { data: AdminOver
                 <Field label="Max wins per 7 days" help="Rolling 7 days. 0 = unlimited.">
                   <input type="number" min={0} value={draft.maxWinsPerWeek} onChange={(e) => set({ maxWinsPerWeek: e.target.value })} className={inputCls} />
                 </Field>
-                <Field label="Cost to you (₦) — override" help="Leave blank to calculate it automatically. Used for the daily budget and cost readout.">
+                <Field label="Cost to you (₦) - override" help="Leave blank to calculate it automatically. Used for the daily budget and cost readout.">
                   <input type="number" min={0} step="0.01" value={draft.cost} onChange={(e) => set({ cost: e.target.value })} className={inputCls} />
                 </Field>
               </>

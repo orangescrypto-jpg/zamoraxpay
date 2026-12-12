@@ -131,7 +131,7 @@ const SERVICES: ServiceMeta[] = [
 ]
 
 // Exported so the /dashboard/services index page (the mobile "Services"
-// tab destination) renders the same list — one source of truth for what
+// tab destination) renders the same list - one source of truth for what
 // a "service" is and where it lives.
 export const SERVICE_LINKS = [
   { href: "/dashboard/services/airtime", label: "Airtime", icon: Phone, blurb: "Top up any Nigerian number instantly" },
@@ -190,7 +190,7 @@ export function ServiceChrome({ children }: { children: React.ReactNode }) {
         <div className="mb-5 flex items-center gap-1.5 overflow-x-auto whitespace-nowrap text-xs text-muted-foreground">
           <Link href="/dashboard" className="shrink-0 transition-colors hover:text-primary">Dashboard</Link>
           <ChevronRight className="h-3.5 w-3.5 shrink-0" />
-          <span className="shrink-0 text-secondary">Services</span>
+          <span className="shrink-0 text-secondary-text">Services</span>
           <ChevronRight className="h-3.5 w-3.5 shrink-0" />
           <span className="shrink-0">{service.title}</span>
         </div>
@@ -203,7 +203,7 @@ export function ServiceChrome({ children }: { children: React.ReactNode }) {
               </div>
               <div className="min-w-0">
                 <p className="mb-1 text-xs font-semibold uppercase tracking-[0.14em] text-primary">{service.eyebrow}</p>
-                <h1 className="font-heading text-xl font-bold tracking-tight text-secondary sm:text-2xl">{service.title}</h1>
+                <h1 className="font-heading text-xl font-bold tracking-tight text-secondary-text sm:text-2xl">{service.title}</h1>
                 <p className="mt-1.5 max-w-2xl text-sm leading-6 text-muted-foreground">{service.description}</p>
               </div>
             </div>
@@ -212,7 +212,7 @@ export function ServiceChrome({ children }: { children: React.ReactNode }) {
               {service.steps.map((step, index) => (
                 <div
                   key={step}
-                  className="flex min-w-0 flex-col items-center gap-1 rounded-lg bg-card px-1.5 py-2 text-center text-[11px] font-medium leading-tight text-secondary shadow-sm sm:flex-row sm:gap-1.5 sm:px-2.5 sm:text-xs"
+                  className="flex min-w-0 flex-col items-center gap-1 rounded-lg bg-card px-1.5 py-2 text-center text-[11px] font-medium leading-tight text-secondary-text shadow-sm sm:flex-row sm:gap-1.5 sm:px-2.5 sm:text-xs"
                 >
                   <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-primary/10 text-[10px] font-bold text-primary">{index + 1}</span>
                   <span className="whitespace-normal break-words">{step}</span>
@@ -224,7 +224,7 @@ export function ServiceChrome({ children }: { children: React.ReactNode }) {
 
         <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <ServiceFinder currentHref={service.match} />
-          <p className="hidden text-xs text-muted-foreground sm:block">Fast navigation — no extra account data is loaded.</p>
+          <p className="hidden text-xs text-muted-foreground sm:block">Fast navigation - no extra account data is loaded.</p>
         </div>
 
         {favorites.length > 0 && (
@@ -239,7 +239,7 @@ export function ServiceChrome({ children }: { children: React.ReactNode }) {
                 if (!item) return null
                 const FavoriteIcon = item.icon
                 return (
-                  <Link key={href} href={href} className="group inline-flex shrink-0 items-center gap-2 rounded-xl border border-primary/15 bg-primary/[0.04] px-3 py-2 text-xs font-semibold text-secondary hover:border-primary/30 hover:text-primary">
+                  <Link key={href} href={href} className="group inline-flex shrink-0 items-center gap-2 rounded-xl border border-primary/15 bg-primary/[0.04] px-3 py-2 text-xs font-semibold text-secondary-text hover:border-primary/30 hover:text-primary">
                     <FavoriteIcon className="h-3.5 w-3.5 text-primary" />{item.label}
                   </Link>
                 )
@@ -259,7 +259,7 @@ export function ServiceChrome({ children }: { children: React.ReactNode }) {
                 className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-all ${
                   active
                     ? "border-primary/30 bg-primary/10 text-primary"
-                    : "border-border bg-card text-secondary hover:border-primary/30 hover:bg-primary/5 hover:text-primary"
+                    : "border-border bg-card text-secondary-text hover:border-primary/30 hover:bg-primary/5 hover:text-primary"
                 }`}
               >
                 <QuickIcon className="h-3.5 w-3.5" aria-hidden="true" />

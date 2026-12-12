@@ -123,7 +123,7 @@ export default function RefundPage() {
 
   return (
     <div className="container max-w-md py-8">
-      <h1 className="mb-6 text-2xl font-heading font-bold text-secondary">Refund</h1>
+      <h1 className="mb-6 text-2xl font-heading font-bold text-secondary-text">Refund</h1>
 
       <div className="mb-6 rounded-lg bg-secondary p-6 text-white">
         <p className="text-sm text-white/70">Refundable balance</p>
@@ -178,7 +178,7 @@ export default function RefundPage() {
           )}
 
           <div>
-            <label className="mb-1 block text-sm font-medium text-secondary">Refund to</label>
+            <label className="mb-1 block text-sm font-medium text-secondary-text">Refund to</label>
             <select
               value={selectedAccount}
               onChange={(e) => setSelectedAccount(e.target.value)}
@@ -198,7 +198,7 @@ export default function RefundPage() {
 
           {selectedAccount && !sources.find((s) => s.id === selectedAccount)?.bank_code && (
             <div>
-              <label className="mb-1 block text-sm font-medium text-secondary">Confirm your bank</label>
+              <label className="mb-1 block text-sm font-medium text-secondary-text">Confirm your bank</label>
               <select
                 required
                 value={manualBankCode}
@@ -218,7 +218,7 @@ export default function RefundPage() {
           )}
 
           <div>
-            <label className="mb-1 block text-sm font-medium text-secondary">Amount (₦)</label>
+            <label className="mb-1 block text-sm font-medium text-secondary-text">Amount (₦)</label>
             <input
               required
               type="number"
@@ -229,7 +229,7 @@ export default function RefundPage() {
           </div>
 
           <div>
-            <label className="mb-1 block text-sm font-medium text-secondary">Transaction PIN</label>
+            <label className="mb-1 block text-sm font-medium text-secondary-text">Transaction PIN</label>
             <PinKeypad value={pin} onChange={setPin} />
           </div>
 
@@ -252,16 +252,16 @@ export default function RefundPage() {
         rows={[
           { label: "Refund to", value: (() => {
             const s = sources.find((x) => x.id === selectedAccount)
-            return s ? `${s.bank_name ?? "Bank"} · ${s.account_number}` : "—"
+            return s ? `${s.bank_name ?? "Bank"} · ${s.account_number}` : "-"
           })() },
-          { label: "Amount", value: amount ? formatNaira(Math.round(parseFloat(amount) * 100)) : "—" },
+          { label: "Amount", value: amount ? formatNaira(Math.round(parseFloat(amount) * 100)) : "-" },
           { label: "Arrival", value: "Up to 48 hours (bank processing)" },
         ]}
         confirmLabel="Request refund"
         loading={loading}
       />
 
-      <h2 className="mb-3 font-heading font-semibold text-secondary">History</h2>
+      <h2 className="mb-3 font-heading font-semibold text-secondary-text">History</h2>
       {history.length === 0 ? (
         <p className="text-sm text-muted-foreground">No refund requests yet.</p>
       ) : (
@@ -269,7 +269,7 @@ export default function RefundPage() {
           {history.map((w) => (
             <div key={w.id} className="rounded-lg border border-border p-3">
               <div className="flex items-center justify-between">
-                <span className="text-sm font-medium text-secondary">{formatNaira(w.net_amount_kobo)}</span>
+                <span className="text-sm font-medium text-secondary-text">{formatNaira(w.net_amount_kobo)}</span>
                 <span
                   className={`text-xs font-medium capitalize ${
                     w.status === "paid"

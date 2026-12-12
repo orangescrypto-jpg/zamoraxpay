@@ -280,7 +280,7 @@ export default function PlanMigrationPage() {
         Re-keys existing pricing and provider-mapping rows onto canonical plan codes, so the same
         real-world plan written differently by different providers (casing, "1Day" vs "1-day", etc.)
         merges into one buyer-facing plan with all its providers mapped underneath. Validity and
-        category are never merged — only formatting differences are folded.
+        category are never merged - only formatting differences are folded.
       </p>
 
       <div style={{ display: "flex", gap: 12, margin: "20px 0", flexWrap: "wrap" }}>
@@ -315,7 +315,7 @@ export default function PlanMigrationPage() {
         >
           <p style={{ margin: 0, marginBottom: 12 }}>
             This will write to pricing_rules and provider_plan_mappings for real. Rows are deactivated,
-            never deleted, so it's reversible — but confirm you've reviewed the dry run above first.
+            never deleted, so it's reversible - but confirm you've reviewed the dry run above first.
           </p>
           <div style={{ display: "flex", gap: 8 }}>
             <button onClick={runForReal} style={btnStyle("#dc2626")}>

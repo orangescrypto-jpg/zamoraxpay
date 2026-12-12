@@ -2,17 +2,17 @@
 // Orchestrates a bulk airtime/data purchase across every number in a
 // saved contact batch. Reuses runPurchaseFlow (the same debit →
 // route → refund-on-failure logic every other service uses) once per
-// number, in sequence — never in parallel.
+// number, in sequence - never in parallel.
 //
 // Sequential, not Promise.all, is deliberate: wallet.ts's debit/credit
 // functions do a read-then-write on balance_kobo with no row locking
-// (see wallet.ts's docstring — that's fine for a single in-flight
+// (see wallet.ts's docstring - that's fine for a single in-flight
 // request, but firing 100 debits concurrently against the same wallet
 // would race). Awaiting each purchase in turn keeps every debit
 // strictly serialized against the same wallet, at the cost of a bulk
 // run taking roughly (per-purchase latency × count) instead of being
 // parallelized. For 100 numbers at ~1-2s each this is well under a
-// minute — acceptable for what's a background-feeling bulk action.
+// minute - acceptable for what's a background-feeling bulk action.
 
 import { randomUUID } from "crypto"
 import { d1Query } from "@/lib/d1"
@@ -52,7 +52,7 @@ export interface BulkDataParams {
   userId: string
   batchId: string
   serviceType: "data"
-  network: NetworkName // data plans/pricing are per-network (see pricing.ts — plan_code is scoped to one network_or_biller), so unlike airtime, bulk data can't auto-detect per number: one plan is bought for the whole group, on this one network
+  network: NetworkName // data plans/pricing are per-network (see pricing.ts - plan_code is scoped to one network_or_biller), so unlike airtime, bulk data can't auto-detect per number: one plan is bought for the whole group, on this one network
   planCode: string
   transactionPin: string
 }
@@ -60,7 +60,7 @@ export interface BulkDataParams {
 export type BulkPurchaseParams = BulkAirtimeParams | BulkDataParams
 
 export async function runBulkPurchase(params: BulkPurchaseParams): Promise<BulkPurchaseResult> {
-  // 1. Verify PIN once upfront — fails fast instead of discovering a
+  // 1. Verify PIN once upfront - fails fast instead of discovering a
   // wrong PIN only after already iterating every number (each
   // individual runPurchaseFlow call re-verifies too, since it doesn't
   // know it's being called from a bulk context; this is just an
@@ -73,7 +73,7 @@ export async function runBulkPurchase(params: BulkPurchaseParams): Promise<BulkP
   }
   // Rate-limited: 5 wrong attempts locks the PIN for 30 minutes. The
   // per-item runPurchaseFlow re-check below passes this same, now-verified
-  // PIN, so it resets (never adds to) the failure counter — no false lockout.
+  // PIN, so it resets (never adds to) the failure counter - no false lockout.
   const pinCheck = await checkPinWithLimit(params.userId, params.transactionPin, pinHash)
   if (!pinCheck.ok) {
     return { success: false, message: pinCheck.message, successCount: 0, failureCount: 0, totalChargedKobo: 0, items: [] }
@@ -113,7 +113,7 @@ export async function runBulkPurchase(params: BulkPurchaseParams): Promise<BulkP
   let successCount = 0
   let totalChargedKobo = 0
 
-  // 4. Sequential loop — see file docstring for why not parallel.
+  // 4. Sequential loop - see file docstring for why not parallel.
   for (const { phone } of batch.numbers) {
     const detectedNetwork = detectNetwork(phone)
 
@@ -128,16 +128,16 @@ export async function runBulkPurchase(params: BulkPurchaseParams): Promise<BulkP
           phone,
           detectedNetwork,
           success: false,
-          message: `Detected as ${detectedNetwork}, not ${params.network} — skipped to avoid buying the wrong network's plan`,
+          message: `Detected as ${detectedNetwork}, not ${params.network} - skipped to avoid buying the wrong network's plan`,
         }
         items.push(item)
         await recordItem(runId, item)
         continue
       }
-      // Undetectable prefix (rare — see networkDetect.ts's prefix
+      // Undetectable prefix (rare - see networkDetect.ts's prefix
       // list) is let through rather than blocked, same tolerance the
       // single-purchase data page already applies via
-      // matchesSelectedNetwork — it could be a ported number.
+      // matchesSelectedNetwork - it could be a ported number.
     }
 
     const result = await runPurchaseFlow(
@@ -145,7 +145,7 @@ export async function runBulkPurchase(params: BulkPurchaseParams): Promise<BulkP
         ? {
             userId: params.userId,
             serviceType: "airtime",
-            networkOrBiller: detectedNetwork ?? "MTN", // airtime purchase still needs a provider_id; fall back to MTN's routing only if truly undetectable (rare — see detectNetwork's prefix list)
+            networkOrBiller: detectedNetwork ?? "MTN", // airtime purchase still needs a provider_id; fall back to MTN's routing only if truly undetectable (rare - see detectNetwork's prefix list)
             recipient: phone,
             requestedAmountKobo: params.amountKobo,
             transactionPin: params.transactionPin,

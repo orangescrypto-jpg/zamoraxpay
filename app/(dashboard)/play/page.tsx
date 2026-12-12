@@ -1,9 +1,9 @@
 // app/(dashboard)/play/page.tsx
-// "Play & Earn" hub — one place linking to every game the user can currently play
+// "Play & Earn" hub - one place linking to every game the user can currently play
 // (Spin & Win, Scratch card, Mystery box, and any future source added the same way).
 // Entirely driven by the same /api/spin status the dashboard card uses, grouped by
 // source_key, so a new game just needs a source_key + prize table to show up here
-// automatically — nothing on this page needs to change.
+// automatically - nothing on this page needs to change.
 "use client"
 
 import { useEffect, useState } from "react"
@@ -96,20 +96,20 @@ export default function PlayPage() {
   return (
     <div className="mx-auto max-w-3xl px-4 py-8">
       <h1 className="text-2xl font-bold text-primary">Play &amp; Earn</h1>
-      <p className="mt-1 text-sm text-secondary">
-        Every game you currently have access to, in one place. Come back daily — new tickets and cards refresh
+      <p className="mt-1 text-sm text-secondary-text">
+        Every game you currently have access to, in one place. Come back daily - new tickets and cards refresh
         regularly.
       </p>
 
       {!status?.enabled && (
-        <p className="mt-6 rounded-xl border border-border bg-white p-5 text-sm text-secondary">
+        <p className="mt-6 rounded-xl border border-border bg-white p-5 text-sm text-secondary-text">
           No games are available right now. Check back soon!
         </p>
       )}
 
       {status?.enabled && games.length === 0 && (
-        <div className="mt-6 rounded-xl border border-border bg-white p-5 text-sm text-secondary">
-          You don&apos;t have any tickets right now. Keep using the app — free tickets, purchase rewards, and
+        <div className="mt-6 rounded-xl border border-border bg-white p-5 text-sm text-secondary-text">
+          You don&apos;t have any tickets right now. Keep using the app - free tickets, purchase rewards, and
           streak bonuses show up here automatically.
         </div>
       )}
@@ -164,7 +164,7 @@ export default function PlayPage() {
         className="mt-4 flex items-center justify-between rounded-xl border border-border bg-white p-4 text-sm font-semibold text-primary hover:bg-muted"
       >
         <span>History &amp; all your past prizes</span>
-        <span className="text-xs text-secondary">View →</span>
+        <span className="text-xs text-secondary-text">View →</span>
       </Link>
 
       <SpinModal

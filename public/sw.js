@@ -2,9 +2,9 @@
 const sw = self;
 
 // Bump this on every deploy so old caches are torn down instead of served
-// stale. (Previously hardcoded "v1" forever — stale cache was likely the
+// stale. (Previously hardcoded "v1" forever - stale cache was likely the
 // cause of the "loads then disappears" bug.)
-const CACHE_NAME = "zamoraxpay-v3";
+const CACHE_NAME = "zamoraxpay-v4";
 const STATIC_ASSETS = [
   "/",
   "/manifest.json",
@@ -12,7 +12,7 @@ const STATIC_ASSETS = [
   "/offline.html",
 ];
 
-// ── Install — cache static assets ─────────────────────────────────────────
+// ── Install - cache static assets ─────────────────────────────────────────
 sw.addEventListener("install", (event) => {
   event.waitUntil(
     caches
@@ -22,7 +22,7 @@ sw.addEventListener("install", (event) => {
   );
 });
 
-// ── Activate — delete old caches ──────────────────────────────────────────
+// ── Activate - delete old caches ──────────────────────────────────────────
 sw.addEventListener("activate", (event) => {
   event.waitUntil(
     caches
@@ -38,7 +38,7 @@ sw.addEventListener("activate", (event) => {
   );
 });
 
-// ── Fetch — network first, cache fallback ─────────────────────────────────
+// ── Fetch - network first, cache fallback ─────────────────────────────────
 sw.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
 
@@ -46,7 +46,7 @@ sw.addEventListener("fetch", (event) => {
   if (!url.protocol.startsWith("http")) return;
 
   // Never cache API calls, webhooks, or third-party payment/VTU/auth
-  // services — these must always hit the network fresh.
+  // services - these must always hit the network fresh.
   const skipPatterns = [
     "/api/",
     "supabase",
@@ -62,7 +62,7 @@ sw.addEventListener("fetch", (event) => {
   ];
   if (skipPatterns.some((p) => url.href.includes(p))) return;
 
-  // Navigation requests — network first, cache fallback
+  // Navigation requests - network first, cache fallback
   if (event.request.mode === "navigate") {
     event.respondWith(
       fetch(event.request)
@@ -77,9 +77,9 @@ sw.addEventListener("fetch", (event) => {
           caches.match(event.request).then((cached) => {
             if (cached) return cached;
             // Dedicated branded offline page (precached at install) instead
-            // of a bare 503 string — reassures users their money is safe.
+            // of a bare 503 string - reassures users their money is safe.
             return caches.match("/offline.html").then((offline) => offline
-              ?? new Response("Offline — please check your connection", {
+              ?? new Response("Offline - please check your connection", {
                 status: 503,
                 headers: { "Content-Type": "text/plain" },
               })
@@ -90,7 +90,7 @@ sw.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Static assets — stale-while-revalidate
+  // Static assets - stale-while-revalidate
   if (url.pathname.match(/\.(js|css|woff2?|png|jpg|jpeg|svg|webp|ico)$/)) {
     event.respondWith(
       caches.open(CACHE_NAME).then((cache) =>
@@ -129,7 +129,7 @@ sw.addEventListener("push", (event) => {
     data: { url: data.url ?? "/" },
     vibrate: [200, 100, 200],
   };
-  // Large banner-style image, shown inline in the notification body —
+  // Large banner-style image, shown inline in the notification body -
   // only rendered on platforms that support it (e.g. Android Chrome);
   // harmlessly ignored elsewhere (e.g. iOS Safari), so it's always safe
   // to include when the payload provides one.

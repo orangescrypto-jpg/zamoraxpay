@@ -104,7 +104,7 @@ export async function PATCH(req: NextRequest) {
     }
     // Refuse rather than silently raising the number: the admin should SEE that their value was rejected.
     if (days !== 0 && days < def.minDays) {
-      return NextResponse.json({ error: `"${def.label}" cannot be lower than ${def.minDays} days — live features read that far back.` }, { status: 400 })
+      return NextResponse.json({ error: `"${def.label}" cannot be lower than ${def.minDays} days - live features read that far back.` }, { status: 400 })
     }
 
     const before = await getSettingNumber(def.settingKey, def.defaultDays)

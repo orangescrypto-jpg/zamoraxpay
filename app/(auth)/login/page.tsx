@@ -61,7 +61,7 @@ function LoginForm() {
 
   return (
     <div className="w-full max-w-sm">
-      <h1 className="mb-1 text-2xl font-heading font-bold text-secondary dark:text-foreground">Welcome back</h1>
+      <h1 className="mb-1 text-2xl font-heading font-bold text-secondary-text dark:text-foreground">Welcome back</h1>
       <p className="mb-6 text-sm text-muted-foreground">Log in to your ZamoraxPay account.</p>
 
       {error && (
@@ -75,7 +75,7 @@ function LoginForm() {
             logging in.
           </p>
           {resendState === "sent" ? (
-            <p className="mt-2 font-medium text-emerald-700">Confirmation email sent — check your inbox.</p>
+            <p className="mt-2 font-medium text-emerald-700">Confirmation email sent - check your inbox.</p>
           ) : (
             <button
               type="button"
@@ -91,8 +91,10 @@ function LoginForm() {
 
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
-          <label className="mb-1 block text-sm font-medium text-secondary dark:text-foreground">Phone or email</label>
+          <label htmlFor="login-identifier" className="mb-1 block text-sm font-medium text-secondary-text dark:text-foreground">Phone or email</label>
           <input
+            id="login-identifier"
+            autoComplete="username"
             required
             value={identifier}
             onChange={(e) => setIdentifier(e.target.value)}
@@ -100,9 +102,11 @@ function LoginForm() {
           />
         </div>
         <div>
-          <label className="mb-1 block text-sm font-medium text-secondary dark:text-foreground">Password</label>
+          <label htmlFor="login-password" className="mb-1 block text-sm font-medium text-secondary-text dark:text-foreground">Password</label>
           <div className="relative">
             <input
+              id="login-password"
+              autoComplete="current-password"
               required
               type={showPassword ? "text" : "password"}
               value={password}

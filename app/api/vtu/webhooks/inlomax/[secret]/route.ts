@@ -19,7 +19,7 @@
 //
 // URL / AUTH: Inlomax's own docs don't describe a signature/HMAC
 // scheme, only that the webhook URL is registered on the dashboard
-// (see the Developer's API page from your screenshot) — so this
+// (see the Developer's API page from your screenshot) - so this
 // route relies on the same path-secret pattern as the Pairgate/VTU.ng
 // webhook routes:
 //
@@ -36,7 +36,7 @@ import { d1Query } from "@/lib/d1"
 import { getOrderById, attachDeliveredData } from "@/src/services/vtuOrders"
 import type { VtuDeliveredData } from "@/src/services/providers/vtu/types"
 
-// Constant-time comparison for the path secret — a plain `!==` on the
+// Constant-time comparison for the path secret - a plain `!==` on the
 // URL segment leaks timing information about how many leading bytes
 // matched, which is exactly what an attacker probing the secret wants.
 // Shared shape across all three VTU webhook routes.
@@ -50,7 +50,7 @@ function secretsMatch(provided: string, expected: string): boolean {
 function extractOrderId(reference: unknown): string | null {
   if (typeof reference !== "string") return null
   // Our own internal reference format is "ZPORD-<orderId>" (see
-  // purchaseFlow.ts's debitReference) — Inlomax echoes back whatever
+  // purchaseFlow.ts's debitReference) - Inlomax echoes back whatever
   // "request-id" we sent on the original purchase call, as data.reference.
   const match = reference.match(/^ZPORD-(.+)$/)
   return match ? match[1] : null
@@ -77,9 +77,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ sec
   const { secret } = await params
   const expectedSecret = process.env.INLOMAX_WEBHOOK_SECRET
   if (!expectedSecret) {
-    // Misconfiguration, not a client error — fail loudly in logs so
+    // Misconfiguration, not a client error - fail loudly in logs so
     // it gets fixed, but don't leak that detail to the caller.
-    console.error("[inlomax webhook] INLOMAX_WEBHOOK_SECRET is not set — rejecting all callbacks")
+    console.error("[inlomax webhook] INLOMAX_WEBHOOK_SECRET is not set - rejecting all callbacks")
     return NextResponse.json({ error: "Not configured" }, { status: 503 })
   }
   if (!secretsMatch(secret, expectedSecret)) {
@@ -99,7 +99,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ sec
   const reference: string | undefined = data?.reference ?? payload?.reference
   const eventId: string = reference ?? `inlomax-${Date.now()}-${Math.random()}`
 
-  // Idempotency — Inlomax (like most providers) may retry a webhook
+  // Idempotency - Inlomax (like most providers) may retry a webhook
   // delivery; never double-process the same event.
   const existing = await d1Query("SELECT id FROM vtu_webhook_events WHERE id = ?", [eventId])
   if (existing.results?.length) {
@@ -110,11 +110,11 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ sec
   const eventType = data?.type ?? data?.status ?? payload?.status ?? "unknown"
 
   // Record the idempotency row only AFTER processing succeeds (or
-  // after we've determined there's genuinely nothing to process — no
+  // after we've determined there's genuinely nothing to process - no
   // resolvable order). If we recorded it up front and
   // attachDeliveredData below then threw, the event would already
-  // read as "processed" and Inlomax's retry — the only other chance
-  // to capture the pin/token — would be silently swallowed by the
+  // read as "processed" and Inlomax's retry - the only other chance
+  // to capture the pin/token - would be silently swallowed by the
   // idempotency check above. Recording after success means a failed
   // attempt leaves no row, so a retry is free to try again.
   async function recordEvent() {
@@ -139,7 +139,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ sec
 
   const deliveredData = extractDeliveredData(payload)
   if (deliveredData) {
-    // Let this throw on failure — if attaching the delivered data
+    // Let this throw on failure - if attaching the delivered data
     // fails, we must NOT record the event as processed, or Inlomax's
     // retry will be dropped by the idempotency check and the
     // pin/token lost for good.
@@ -148,7 +148,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ sec
     console.error(
       "[inlomax webhook] Callback received for order",
       orderId,
-      "but no pin/token found in payload — check vtu_webhook_events.payload for the real field names and extend extractDeliveredData().",
+      "but no pin/token found in payload - check vtu_webhook_events.payload for the real field names and extend extractDeliveredData().",
     )
   }
 

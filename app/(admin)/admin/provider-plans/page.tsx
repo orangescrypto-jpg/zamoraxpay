@@ -17,7 +17,7 @@ interface PlanMapping {
   isActive: boolean
 }
 
-// Must exactly match app/(admin)/admin/pricing/page.tsx's NETWORKS_OR_BILLERS —
+// Must exactly match app/(admin)/admin/pricing/page.tsx's NETWORKS_OR_BILLERS -
 // that's the canonical list the buy-flow pages and Pricing Rules use, so
 // picking from here guarantees the mapping's network/biller will actually
 // match a pricing rule (and what checkout sends) instead of drifting via
@@ -32,7 +32,7 @@ const NETWORKS_OR_BILLERS: Record<string, string[]> = {
 
 // Some services have a fixed, small set of valid plan_code values
 // rather than admin-free-text plan codes (like data bundle codes). For
-// these, offer a picker instead of free text — must match
+// these, offer a picker instead of free text - must match
 // app/(admin)/admin/pricing/page.tsx's FIXED_PLAN_CODES exactly, since
 // this is the same value a pricing rule and the router's
 // getPlanProviderOptions lookup key on.
@@ -111,7 +111,7 @@ export default function ProviderPlanMappingsPage() {
   })
 
   // VTUGate cable sync needs a real smartcard per biller (no
-  // list-all-plans endpoint exists) — separate small form, not the
+  // list-all-plans endpoint exists) - separate small form, not the
   // one-click syncProvider() path the other syncs use.
   const [vtugateCableForm, setVtugateCableForm] = useState({
     serviceId: "",
@@ -154,7 +154,7 @@ export default function ProviderPlanMappingsPage() {
   // Reads the response body once and tries to parse it as JSON. A sync
   // route can occasionally fail before it reaches our own JSON error
   // handling (an auth gateway timeout, a platform-level 502/504 page,
-  // etc.) and return HTML instead — calling res.json() directly on
+  // etc.) and return HTML instead - calling res.json() directly on
   // that throws a cryptic "Unexpected token '<'" with no useful
   // message. This surfaces a clear, readable error instead.
   async function parseSyncResponse(res: Response) {
@@ -212,7 +212,7 @@ export default function ProviderPlanMappingsPage() {
     }
 
     // Same natural key the UNIQUE(service_type, network_or_biller, plan_code,
-    // provider_key) constraint covers — if a row already exists there and
+    // provider_key) constraint covers - if a row already exists there and
     // we're not already editing it, saving will silently overwrite it.
     // Warn first so the admin knows before it happens.
     if (!editingId) {
@@ -369,7 +369,7 @@ export default function ProviderPlanMappingsPage() {
   // ordering the router will actually use is obvious at a glance.
   // Client-side filter is applied before grouping, so a search hides
   // whole groups that don't match rather than leaving empty ones.
-  // Distinct provider keys present in the data, for the filter dropdown —
+  // Distinct provider keys present in the data, for the filter dropdown -
   // derived from mappings (not a fixed list) so it always matches whatever
   // has actually been synced/added, including providers not yet wired to a
   // "Sync from X" button above.
@@ -393,13 +393,13 @@ export default function ProviderPlanMappingsPage() {
     <div className="p-6">
       <h1 className="mb-2 text-2xl font-heading font-bold">Provider Plan Mappings</h1>
       <p className="mb-6 max-w-2xl text-sm text-muted-foreground">
-        Map the same plan (e.g. "MTN 200MB — 1 Day") to its plan ID and cost on each VTU provider
+        Map the same plan (e.g. "MTN 200MB - 1 Day") to its plan ID and cost on each VTU provider
         that offers it. When more than one enabled provider is mapped to the same plan, the router
         tries the cheapest one first automatically, falling back to the next cheapest if it fails.
       </p>
 
       <div className="mb-8 max-w-2xl rounded-lg border border-border bg-white p-4">
-        <h2 className="mb-3 font-heading font-semibold text-secondary">
+        <h2 className="mb-3 font-heading font-semibold text-secondary-text">
           {editingId ? "Edit mapping" : "Add / update a mapping"}
         </h2>
         <div className="grid grid-cols-2 gap-3">
@@ -488,9 +488,9 @@ export default function ProviderPlanMappingsPage() {
                 form.serviceType === "exam_pin"
                   ? "VTpass/CheapDataHub: variation_code or product_id (e.g. waec-3). Pairgate: full provider_id (e.g. waec-result-checker)"
                   : form.serviceType === "epin"
-                    ? "e.g. 500 (VTU.ng's /api/v2/epins 'value' field — same as the plan code today)"
+                    ? "e.g. 500 (VTU.ng's /api/v2/epins 'value' field - same as the plan code today)"
                     : form.serviceType === "electricity"
-                      ? "e.g. ikedc-prepaid-pairgate (any label — never sent to the provider)"
+                      ? "e.g. ikedc-prepaid-pairgate (any label - never sent to the provider)"
                       : "e.g. 45 (Pairgate plan_id)"
               }
             />
@@ -498,20 +498,20 @@ export default function ProviderPlanMappingsPage() {
               <span className="mt-1 block text-[11px] text-muted-foreground/80">
                 For Pairgate, whose /education/purchase has no separate plan field, this value
                 overrides the exam body sent as provider_id (e.g. "waec-registration" vs
-                "waec-result-checker") — not the plan code. For VTpass/CheapDataHub it overrides
+                "waec-result-checker") - not the plan code. For VTpass/CheapDataHub it overrides
                 their plan/variation/product ID as usual.
               </span>
             )}
             {form.serviceType === "epin" && (
               <span className="mt-1 block text-[11px] text-muted-foreground/80">
                 Only VTU.ng implements ePINs today. Its /api/v2/epins endpoint takes the
-                denomination directly as "value" — no separate provider-plan ID exists, so this
+                denomination directly as "value" - no separate provider-plan ID exists, so this
                 is used only to cost-rank providers if a second one is added later.
               </span>
             )}
             {form.serviceType === "electricity" && (
               <span className="mt-1 block text-[11px] text-muted-foreground/80">
-                Every provider already takes "prepaid"/"postpaid" directly — there's no
+                Every provider already takes "prepaid"/"postpaid" directly - there's no
                 provider-specific code to map. This value is only used to pick and cost-rank the
                 cheapest provider for this biller + meter type; put anything meaningful to you
                 (it's never sent to the provider).
@@ -555,7 +555,7 @@ export default function ProviderPlanMappingsPage() {
       </div>
 
       <div className="mb-8 max-w-2xl rounded-lg border border-border bg-white p-4">
-        <h2 className="mb-1 font-heading font-semibold text-secondary">Bulk upload (CSV)</h2>
+        <h2 className="mb-1 font-heading font-semibold text-secondary-text">Bulk upload (CSV)</h2>
         <p className="mb-3 text-xs text-muted-foreground">
           Columns required: service_type, network_or_biller, plan_code, provider_key, provider_plan_id,
           provider_cost_naira. Optional: provider_plan_label. Each row upserts the same way the form above
@@ -582,12 +582,12 @@ export default function ProviderPlanMappingsPage() {
 
         {csvResult && (
           <div className="mt-4 rounded-md bg-muted/40 p-3 text-sm">
-            <p className="mb-2 font-medium text-secondary">
+            <p className="mb-2 font-medium text-secondary-text">
               {csvResult.createdCount} new, {csvResult.updatedCount} duplicate{csvResult.updatedCount === 1 ? "" : "s"} updated
               {csvResult.errorCount > 0 && `, ${csvResult.errorCount} failed`}
             </p>
             {csvResult.updatedCount > 0 && (
-              <ul className="mb-2 space-y-1 text-xs text-secondary">
+              <ul className="mb-2 space-y-1 text-xs text-secondary-text">
                 {csvResult.results
                   .filter((r) => r.status === "updated")
                   .map((r) => (
@@ -614,10 +614,10 @@ export default function ProviderPlanMappingsPage() {
 
       <div className="mb-8 grid max-w-4xl gap-4 sm:grid-cols-2">
         <div className="rounded-lg border border-border bg-white p-4">
-          <h2 className="mb-1 font-heading font-semibold text-secondary">Sync live plans — ClubKonnect</h2>
+          <h2 className="mb-1 font-heading font-semibold text-secondary-text">Sync live plans - ClubKonnect</h2>
           <p className="mb-3 text-xs text-muted-foreground">
             Pulls ClubKonnect's live data bundle plan list and wholesale prices and upserts them into the
-            mappings below (service_type "data") — no manual typing needed. Uses the UserID saved on the
+            mappings below (service_type "data") - no manual typing needed. Uses the UserID saved on the
             Providers page; run that setup first if this returns nothing.
           </p>
           <button
@@ -633,8 +633,8 @@ export default function ProviderPlanMappingsPage() {
               {syncResults.clubkonnect.error ? (
                 <p className="text-destructive">{syncResults.clubkonnect.error}</p>
               ) : (
-                <p className="font-medium text-secondary">
-                  Fetched {syncResults.clubkonnect.fetched} plans — {syncResults.clubkonnect.created} new,{" "}
+                <p className="font-medium text-secondary-text">
+                  Fetched {syncResults.clubkonnect.fetched} plans - {syncResults.clubkonnect.created} new,{" "}
                   {syncResults.clubkonnect.updated} updated
                   {syncResults.clubkonnect.skipped ? `, ${syncResults.clubkonnect.skipped} skipped` : ""}.
                 </p>
@@ -644,10 +644,10 @@ export default function ProviderPlanMappingsPage() {
         </div>
 
         <div className="rounded-lg border border-border bg-white p-4">
-          <h2 className="mb-1 font-heading font-semibold text-secondary">Sync live plans — ClubKonnect (Cable)</h2>
+          <h2 className="mb-1 font-heading font-semibold text-secondary-text">Sync live plans - ClubKonnect (Cable)</h2>
           <p className="mb-3 text-xs text-muted-foreground">
             Pulls ClubKonnect's live DSTV, GOtv, StarTimes, and Showmax package list and their wholesale prices
-            (via APICableTVPackagesV2) and upserts them into the mappings below (service_type "cable") — no
+            (via APICableTVPackagesV2) and upserts them into the mappings below (service_type "cable") - no
             manual typing needed. Uses the UserID saved on the Providers page.
           </p>
           <button
@@ -663,8 +663,8 @@ export default function ProviderPlanMappingsPage() {
               {syncResults["clubkonnect-cable"]!.error ? (
                 <p className="text-destructive">{syncResults["clubkonnect-cable"]!.error}</p>
               ) : (
-                <p className="font-medium text-secondary">
-                  Fetched {syncResults["clubkonnect-cable"]!.fetched} plans —{" "}
+                <p className="font-medium text-secondary-text">
+                  Fetched {syncResults["clubkonnect-cable"]!.fetched} plans -{" "}
                   {syncResults["clubkonnect-cable"]!.created} new, {syncResults["clubkonnect-cable"]!.updated} updated
                   {syncResults["clubkonnect-cable"]!.skipped ? `, ${syncResults["clubkonnect-cable"]!.skipped} skipped` : ""}.
                 </p>
@@ -674,11 +674,11 @@ export default function ProviderPlanMappingsPage() {
         </div>
 
         <div className="rounded-lg border border-border bg-white p-4">
-          <h2 className="mb-1 font-heading font-semibold text-secondary">Sync live plans — ClubKonnect (Exam Pins)</h2>
+          <h2 className="mb-1 font-heading font-semibold text-secondary-text">Sync live plans - ClubKonnect (Exam Pins)</h2>
           <p className="mb-3 text-xs text-muted-foreground">
             Pulls ClubKonnect's live WAEC and JAMB exam pin catalog and prices (via APIWAECPackagesV2 and
             APIJAMBPackagesV2) and upserts them into the mappings below (service_type "exam_pin"). Uses the
-            UserID saved on the Providers page — JAMB's catalog may require a real account to return results.
+            UserID saved on the Providers page - JAMB's catalog may require a real account to return results.
           </p>
           <button
             onClick={() => syncProvider("clubkonnect-exam-pin")}
@@ -693,8 +693,8 @@ export default function ProviderPlanMappingsPage() {
               {syncResults["clubkonnect-exam-pin"]!.error ? (
                 <p className="text-destructive">{syncResults["clubkonnect-exam-pin"]!.error}</p>
               ) : (
-                <p className="font-medium text-secondary">
-                  Fetched {syncResults["clubkonnect-exam-pin"]!.fetched} products —{" "}
+                <p className="font-medium text-secondary-text">
+                  Fetched {syncResults["clubkonnect-exam-pin"]!.fetched} products -{" "}
                   {syncResults["clubkonnect-exam-pin"]!.created} new, {syncResults["clubkonnect-exam-pin"]!.updated}{" "}
                   updated
                   {syncResults["clubkonnect-exam-pin"]!.skipped
@@ -708,7 +708,7 @@ export default function ProviderPlanMappingsPage() {
         </div>
 
         <div className="rounded-lg border border-border bg-white p-4">
-          <h2 className="mb-1 font-heading font-semibold text-secondary">Sync live plans — CheapDataHub (Exam Pins)</h2>
+          <h2 className="mb-1 font-heading font-semibold text-secondary-text">Sync live plans - CheapDataHub (Exam Pins)</h2>
           <p className="mb-3 text-xs text-muted-foreground">
             Pulls CheapDataHub's live exam PIN product list and prices (via GET /exam-pin/products/) and upserts
             them into the mappings below (service_type "exam_pin"). Uses the API key saved on the Providers page.
@@ -726,8 +726,8 @@ export default function ProviderPlanMappingsPage() {
               {syncResults["cheapdatahub-exam-pin"]!.error ? (
                 <p className="text-destructive">{syncResults["cheapdatahub-exam-pin"]!.error}</p>
               ) : (
-                <p className="font-medium text-secondary">
-                  Fetched {syncResults["cheapdatahub-exam-pin"]!.fetched} products —{" "}
+                <p className="font-medium text-secondary-text">
+                  Fetched {syncResults["cheapdatahub-exam-pin"]!.fetched} products -{" "}
                   {syncResults["cheapdatahub-exam-pin"]!.created} new, {syncResults["cheapdatahub-exam-pin"]!.updated}{" "}
                   updated
                   {syncResults["cheapdatahub-exam-pin"]!.skipped
@@ -741,10 +741,10 @@ export default function ProviderPlanMappingsPage() {
         </div>
 
         <div className="rounded-lg border border-border bg-white p-4">
-          <h2 className="mb-1 font-heading font-semibold text-secondary">Sync live plans — Inlomax</h2>
+          <h2 className="mb-1 font-heading font-semibold text-secondary-text">Sync live plans - Inlomax</h2>
           <p className="mb-3 text-xs text-muted-foreground">
-            Pulls Inlomax's entire live catalog in one call (GET /api/services) — data bundles, cable plans,
-            and exam pins — and upserts them into the mappings below. Requires the Inlomax API key saved on
+            Pulls Inlomax's entire live catalog in one call (GET /api/services) - data bundles, cable plans,
+            and exam pins - and upserts them into the mappings below. Requires the Inlomax API key saved on
             the Providers page.
           </p>
           <button
@@ -760,8 +760,8 @@ export default function ProviderPlanMappingsPage() {
               {syncResults.inlomax.error ? (
                 <p className="text-destructive">{syncResults.inlomax.error}</p>
               ) : (
-                <p className="font-medium text-secondary">
-                  Fetched {syncResults.inlomax.fetched} plans — {syncResults.inlomax.created} new,{" "}
+                <p className="font-medium text-secondary-text">
+                  Fetched {syncResults.inlomax.fetched} plans - {syncResults.inlomax.created} new,{" "}
                   {syncResults.inlomax.updated} updated
                   {syncResults.inlomax.skipped ? `, ${syncResults.inlomax.skipped} skipped` : ""}.
                 </p>
@@ -771,7 +771,7 @@ export default function ProviderPlanMappingsPage() {
         </div>
 
         <div className="rounded-lg border border-border bg-white p-4">
-          <h2 className="mb-1 font-heading font-semibold text-secondary">Sync live plans — VTUGate</h2>
+          <h2 className="mb-1 font-heading font-semibold text-secondary-text">Sync live plans - VTUGate</h2>
           <p className="mb-3 text-xs text-muted-foreground">
             Pulls VTUGate's live data bundle plan list and prices (via fetchallservices + fetchdataplans) and
             upserts them into the mappings below (service_type "data"). Requires the VTUGate API key saved on
@@ -790,8 +790,8 @@ export default function ProviderPlanMappingsPage() {
               {syncResults.vtugate.error ? (
                 <p className="text-destructive">{syncResults.vtugate.error}</p>
               ) : (
-                <p className="font-medium text-secondary">
-                  Fetched {syncResults.vtugate.fetched} plans — {syncResults.vtugate.created} new,{" "}
+                <p className="font-medium text-secondary-text">
+                  Fetched {syncResults.vtugate.fetched} plans - {syncResults.vtugate.created} new,{" "}
                   {syncResults.vtugate.updated} updated
                   {syncResults.vtugate.skipped ? `, ${syncResults.vtugate.skipped} skipped` : ""}.
                 </p>
@@ -801,7 +801,7 @@ export default function ProviderPlanMappingsPage() {
         </div>
 
         <div className="rounded-lg border border-border bg-white p-4">
-          <h2 className="mb-1 font-heading font-semibold text-secondary">Sync live plans — Pairgate (Data)</h2>
+          <h2 className="mb-1 font-heading font-semibold text-secondary-text">Sync live plans - Pairgate (Data)</h2>
           <p className="mb-3 text-xs text-muted-foreground">
             Pulls Pairgate's live data plan categories (CG, SME, GIFTING, AWOOF, etc.) per network and their
             prices, and upserts them into the mappings below (service_type "data"). Requires the Pairgate API
@@ -820,8 +820,8 @@ export default function ProviderPlanMappingsPage() {
               {syncResults["pairgate-data"]!.error ? (
                 <p className="text-destructive">{syncResults["pairgate-data"]!.error}</p>
               ) : (
-                <p className="font-medium text-secondary">
-                  Fetched {syncResults["pairgate-data"]!.fetched} plans — {syncResults["pairgate-data"]!.created} new,{" "}
+                <p className="font-medium text-secondary-text">
+                  Fetched {syncResults["pairgate-data"]!.fetched} plans - {syncResults["pairgate-data"]!.created} new,{" "}
                   {syncResults["pairgate-data"]!.updated} updated
                   {syncResults["pairgate-data"]!.skipped ? `, ${syncResults["pairgate-data"]!.skipped} skipped` : ""}.
                 </p>
@@ -831,7 +831,7 @@ export default function ProviderPlanMappingsPage() {
         </div>
 
         <div className="rounded-lg border border-border bg-white p-4">
-          <h2 className="mb-1 font-heading font-semibold text-secondary">Sync live plans — Pairgate (Cable)</h2>
+          <h2 className="mb-1 font-heading font-semibold text-secondary-text">Sync live plans - Pairgate (Cable)</h2>
           <p className="mb-3 text-xs text-muted-foreground">
             Pulls Pairgate's live DSTV, GOtv, and StarTimes package list and prices, and upserts them into the
             mappings below (service_type "cable"). Requires the Pairgate API key saved on the Providers page.
@@ -849,8 +849,8 @@ export default function ProviderPlanMappingsPage() {
               {syncResults["pairgate-cable"]!.error ? (
                 <p className="text-destructive">{syncResults["pairgate-cable"]!.error}</p>
               ) : (
-                <p className="font-medium text-secondary">
-                  Fetched {syncResults["pairgate-cable"]!.fetched} plans — {syncResults["pairgate-cable"]!.created} new,{" "}
+                <p className="font-medium text-secondary-text">
+                  Fetched {syncResults["pairgate-cable"]!.fetched} plans - {syncResults["pairgate-cable"]!.created} new,{" "}
                   {syncResults["pairgate-cable"]!.updated} updated
                   {syncResults["pairgate-cable"]!.skipped ? `, ${syncResults["pairgate-cable"]!.skipped} skipped` : ""}.
                 </p>
@@ -860,7 +860,7 @@ export default function ProviderPlanMappingsPage() {
         </div>
 
         <div className="rounded-lg border border-border bg-white p-4">
-          <h2 className="mb-1 font-heading font-semibold text-secondary">Sync live plans — VTUGate (Exam Pins)</h2>
+          <h2 className="mb-1 font-heading font-semibold text-secondary-text">Sync live plans - VTUGate (Exam Pins)</h2>
           <p className="mb-3 text-xs text-muted-foreground">
             Pulls VTUGate's live exam pin catalog and per-pin prices (via fetchallservices + geteducationtypeprice)
             and upserts them into the mappings below (service_type "exam_pin"). Requires the VTUGate API key saved
@@ -879,8 +879,8 @@ export default function ProviderPlanMappingsPage() {
               {syncResults["vtugate-exam-pin"]!.error ? (
                 <p className="text-destructive">{syncResults["vtugate-exam-pin"]!.error}</p>
               ) : (
-                <p className="font-medium text-secondary">
-                  Fetched {syncResults["vtugate-exam-pin"]!.fetched} products —{" "}
+                <p className="font-medium text-secondary-text">
+                  Fetched {syncResults["vtugate-exam-pin"]!.fetched} products -{" "}
                   {syncResults["vtugate-exam-pin"]!.created} new, {syncResults["vtugate-exam-pin"]!.updated} updated
                   {syncResults["vtugate-exam-pin"]!.skipped ? `, ${syncResults["vtugate-exam-pin"]!.skipped} skipped` : ""}.
                 </p>
@@ -890,9 +890,9 @@ export default function ProviderPlanMappingsPage() {
         </div>
 
         <div className="rounded-lg border border-border bg-white p-4">
-          <h2 className="mb-1 font-heading font-semibold text-secondary">Sync live plans — VTUGate (Cable)</h2>
+          <h2 className="mb-1 font-heading font-semibold text-secondary-text">Sync live plans - VTUGate (Cable)</h2>
           <p className="mb-3 text-xs text-muted-foreground">
-            VTUGate has no list-all-cable-plans endpoint — the only way to see a biller's catalog is to verify a
+            VTUGate has no list-all-cable-plans endpoint - the only way to see a biller's catalog is to verify a
             real smartcard number against it. Enter one real smartcard you own or trust for the biller below; this
             captures that biller's full plan list and prices in one call (service_type "cable"). Run once per
             biller (DSTV, GOtv, StarTimes) to cover all of them.
@@ -942,8 +942,8 @@ export default function ProviderPlanMappingsPage() {
               {syncResults["vtugate-cable"]!.error ? (
                 <p className="text-destructive">{syncResults["vtugate-cable"]!.error}</p>
               ) : (
-                <p className="font-medium text-secondary">
-                  Fetched {syncResults["vtugate-cable"]!.fetched} plans — {syncResults["vtugate-cable"]!.created} new,{" "}
+                <p className="font-medium text-secondary-text">
+                  Fetched {syncResults["vtugate-cable"]!.fetched} plans - {syncResults["vtugate-cable"]!.created} new,{" "}
                   {syncResults["vtugate-cable"]!.updated} updated
                   {syncResults["vtugate-cable"]!.skipped ? `, ${syncResults["vtugate-cable"]!.skipped} skipped` : ""}.
                 </p>
@@ -995,7 +995,7 @@ export default function ProviderPlanMappingsPage() {
         <div className="max-w-3xl space-y-4">
           {selectedIds.size > 0 && (
             <div className="sticky top-0 z-10 flex items-center justify-between rounded-lg border border-primary bg-primary/5 px-4 py-2 text-sm">
-              <span className="font-medium text-secondary">{selectedIds.size} selected</span>
+              <span className="font-medium text-secondary-text">{selectedIds.size} selected</span>
               <div className="flex items-center gap-3">
                 <button onClick={() => setSelectedIds(new Set())} className="text-xs text-muted-foreground hover:underline">
                   Clear
@@ -1024,7 +1024,7 @@ export default function ProviderPlanMappingsPage() {
                     className="h-4 w-4 rounded border-border"
                     aria-label={`Select all mappings for ${serviceType} ${networkOrBiller} ${planCode}`}
                   />
-                  <p className="text-sm font-medium text-secondary">
+                  <p className="text-sm font-medium text-secondary-text">
                     {serviceType} · {networkOrBiller} · {planCode}
                   </p>
                 </div>
@@ -1046,8 +1046,8 @@ export default function ProviderPlanMappingsPage() {
                           />
                           {idx === 0 && <span className="mr-1 text-accent">★ cheapest</span>}
                           {m.providerKey}
-                          {m.serviceType === "electricity" ? "" : ` — plan id ${m.providerPlanId}`}
-                          {" "}— ₦{(m.providerCostKobo / 100).toLocaleString()}
+                          {m.serviceType === "electricity" ? "" : ` - plan id ${m.providerPlanId}`}
+                          {" "}- ₦{(m.providerCostKobo / 100).toLocaleString()}
                           {m.providerPlanLabel ? ` (${m.providerPlanLabel})` : ""}
                           {!m.isActive && <span className="ml-2 text-muted-foreground">(inactive)</span>}
                         </span>

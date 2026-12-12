@@ -92,9 +92,9 @@ export default function EditContactGroupPage() {
 
   return (
     <div className="container max-w-md py-8">
-      <h1 className="mb-1 text-2xl font-heading font-bold text-secondary">Edit Group</h1>
+      <h1 className="mb-1 text-2xl font-heading font-bold text-secondary-text">Edit Group</h1>
       <p className="mb-6 text-sm text-muted-foreground">
-        Rename this group or update its number list. Saving replaces the full list below — numbers you remove here
+        Rename this group or update its number list. Saving replaces the full list below - numbers you remove here
         are removed from the group.
       </p>
 
@@ -106,13 +106,13 @@ export default function EditContactGroupPage() {
 
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
-          <label className="mb-1 block text-sm font-medium text-secondary">Group name</label>
+          <label className="mb-1 block text-sm font-medium text-secondary-text">Group name</label>
           <input required value={name} onChange={(e) => setName(e.target.value)}
             className="w-full rounded-md border border-border px-3 py-2 text-sm" />
         </div>
 
         <div>
-          <label className="mb-1 block text-sm font-medium text-secondary">Phone numbers</label>
+          <label className="mb-1 block text-sm font-medium text-secondary-text">Phone numbers</label>
           <textarea
             required
             rows={10}

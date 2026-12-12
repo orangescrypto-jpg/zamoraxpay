@@ -122,7 +122,7 @@ export default function AdminBannersPage() {
 
       {tab === "footer_standalone" && (
         <p className="mb-4 rounded-md bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
-          Shown as its own block below the footer banner carousel, at the image&apos;s own width/height — not
+          Shown as its own block below the footer banner carousel, at the image&apos;s own width/height - not
           cropped or resized to any fixed aspect ratio. Only the most recently added active one is shown (add a
           new one and deactivate the old to swap it).
         </p>
@@ -130,7 +130,7 @@ export default function AdminBannersPage() {
 
       {/* Add new banner */}
       <div className="mb-8 rounded-lg border border-border p-4">
-        <h2 className="mb-3 text-sm font-semibold text-secondary">Add New Banner</h2>
+        <h2 className="mb-3 text-sm font-semibold text-secondary-text">Add New Banner</h2>
 
         <div className="mb-3">
           <ImagePicker value={draftImageUrl} onChange={setDraftImageUrl} folder="banners" label="Image" />
@@ -138,7 +138,7 @@ export default function AdminBannersPage() {
 
         <div className="mb-3 grid grid-cols-2 gap-3">
           <div>
-            <label className="mb-1 block text-sm font-medium text-secondary">Title (optional overlay text)</label>
+            <label className="mb-1 block text-sm font-medium text-secondary-text">Title (optional overlay text)</label>
             <input
               value={draftTitle}
               onChange={(e) => setDraftTitle(e.target.value)}
@@ -147,7 +147,7 @@ export default function AdminBannersPage() {
             />
           </div>
           <div>
-            <label className="mb-1 block text-sm font-medium text-secondary">Link URL (optional)</label>
+            <label className="mb-1 block text-sm font-medium text-secondary-text">Link URL (optional)</label>
             <input
               value={draftLink}
               onChange={(e) => setDraftLink(e.target.value)}

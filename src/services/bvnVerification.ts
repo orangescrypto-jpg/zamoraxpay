@@ -1,10 +1,10 @@
 // src/services/bvnVerification.ts
-// Service abstraction layer — BVN verification for reseller upgrades.
+// Service abstraction layer - BVN verification for reseller upgrades.
 //
 // Ships as a STUB by default (per your instruction: "when I see
 // traffic I will just add" a real provider). The abstraction is built
 // the same way as VTU/payment providers so switching from the stub to
-// a real KYC/BVN API later is a one-file change — nothing in the
+// a real KYC/BVN API later is a one-file change - nothing in the
 // reseller-upgrade route needs to change.
 //
 // IMPORTANT: never store a raw BVN. Only a masked reference is
@@ -32,7 +32,7 @@ async function verifyViaStub(bvn: string): Promise<BvnVerificationResult> {
   if (!/^\d{11}$/.test(bvn)) {
     return { success: false, message: "BVN must be exactly 11 digits" }
   }
-  return { success: true, message: "BVN verified (stub mode — no real provider configured yet)" }
+  return { success: true, message: "BVN verified (stub mode - no real provider configured yet)" }
 }
 
 /**

@@ -64,7 +64,7 @@ export default function AirtimePage() {
   const [result, setResult] = useState<{
     success: boolean
     message: string
-    /** Set when the order is pending — drives the live status poller. */
+    /** Set when the order is pending - drives the live status poller. */
     orderId?: string
     isPending?: boolean
   } | null>(null)
@@ -113,7 +113,7 @@ export default function AirtimePage() {
               orderId: resolved.id,
               message:
                 resolved.status === "success"
-                  ? "Purchase confirmed — your airtime has been delivered."
+                  ? "Purchase confirmed - your airtime has been delivered."
                   : resolved.status === "refunded"
                     ? "This purchase could not be completed and your wallet has been refunded."
                     : (resolved.failureReason ?? "The purchase failed."),
@@ -197,7 +197,7 @@ export default function AirtimePage() {
 
   return (
     <div className="container max-w-md py-8">
-      <h1 className="mb-6 text-2xl font-heading font-bold text-secondary">Buy Airtime</h1>
+      <h1 className="mb-6 text-2xl font-heading font-bold text-secondary-text">Buy Airtime</h1>
 
       {result && (
         <ResultBanner
@@ -215,8 +215,8 @@ export default function AirtimePage() {
           message={
             result.isPending
               ? statusTimedOut
-                ? "This is taking longer than usual. Your order is safe — we'll keep resolving it in the background and it will appear in your history. No need to stay on this page."
-                : "Your order was accepted and is being delivered. This page updates automatically — you don't need to refresh."
+                ? "This is taking longer than usual. Your order is safe - we'll keep resolving it in the background and it will appear in your history. No need to stay on this page."
+                : "Your order was accepted and is being delivered. This page updates automatically - you don't need to refresh."
               : result.message
           }
           onDismiss={() => setResult(null)}
@@ -231,7 +231,7 @@ export default function AirtimePage() {
 
       <form onSubmit={handleSubmit} className={`space-y-4 ${result && !result.success ? "zpx-shake" : ""}`}>
         <div>
-          <label className="mb-1 block text-sm font-medium text-secondary">Network</label>
+          <label className="mb-1 block text-sm font-medium text-secondary-text">Network</label>
           <div className="grid grid-cols-4 gap-2">
             {NETWORKS.map((n) => (
               <button
@@ -239,7 +239,7 @@ export default function AirtimePage() {
                 key={n}
                 onClick={() => selectNetwork(n)}
                 className={`rounded-md border py-2 text-sm font-medium transition active:scale-95 ${
-                  network === n ? "border-primary bg-primary/10 text-primary" : "border-border text-secondary"
+                  network === n ? "border-primary bg-primary/10 text-primary" : "border-border text-secondary-text"
                 }`}
               >
                 {n}
@@ -250,7 +250,7 @@ export default function AirtimePage() {
 
         <div>
           <div className="mb-1 flex items-center justify-between">
-            <label className="text-sm font-medium text-secondary">Phone number</label>
+            <label className="text-sm font-medium text-secondary-text">Phone number</label>
             {user?.phone && phone !== user.phone && (
               <button
                 type="button"
@@ -294,7 +294,7 @@ export default function AirtimePage() {
         </div>
 
         <div>
-          <label className="mb-1 block text-sm font-medium text-secondary">Amount (₦)</label>
+          <label className="mb-1 block text-sm font-medium text-secondary-text">Amount (₦)</label>
           <input
             required
             type="number"
@@ -308,7 +308,7 @@ export default function AirtimePage() {
         </div>
 
         <div>
-          <label className="mb-2 block text-sm font-medium text-secondary">Transaction PIN</label>
+          <label className="mb-2 block text-sm font-medium text-secondary-text">Transaction PIN</label>
           <PinKeypad value={pin} onChange={setPin} disabled={loading} />
         </div>
 
@@ -318,7 +318,7 @@ export default function AirtimePage() {
               This number looks like it's on {networkConfirmNeeded.detected ?? "a different network"}, not {network}.
               Airtime sent to the wrong network cannot be refunded.
             </p>
-            <label className="mt-2 flex items-start gap-2 text-sm text-secondary">
+            <label className="mt-2 flex items-start gap-2 text-sm text-secondary-text">
               <input
                 type="checkbox"
                 checked={ackMismatch}
@@ -332,14 +332,14 @@ export default function AirtimePage() {
 
         <div className="zpx-sticky-pay pt-2">
         <p className="mb-2 text-center text-xs text-muted-foreground">
-          You pay <span className="font-semibold text-secondary dark:text-foreground">{amount && parseFloat(amount) >= 50 ? `₦${parseFloat(amount).toLocaleString("en-NG")}` : "N/A"}</span>
+          You pay <span className="font-semibold text-secondary-text dark:text-foreground">{amount && parseFloat(amount) >= 50 ? `₦${parseFloat(amount).toLocaleString("en-NG")}` : "N/A"}</span>
           {!balanceLoading && (
             <span className="ml-1">· Balance <span className={balanceTooLow ? "font-semibold text-destructive" : "font-semibold"}>{formatNaira(balanceKobo)}</span></span>
           )}
         </p>
         {balanceTooLow && (
           <p className="mb-2 text-center text-xs text-amber-800 dark:text-amber-200">
-            Short by {formatNaira((amountKobo ?? 0) - balanceKobo)} —{" "}
+            Short by {formatNaira((amountKobo ?? 0) - balanceKobo)} -{" "}
             <Link href="/wallet" className="font-semibold text-primary underline underline-offset-2">fund your wallet</Link>
           </p>
         )}

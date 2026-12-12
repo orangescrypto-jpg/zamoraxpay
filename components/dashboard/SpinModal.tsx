@@ -2,9 +2,10 @@
 // The spin dialog used by BOTH the dashboard popup and the inline card.
 "use client"
 
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import Link from "next/link"
 import { X } from "lucide-react"
+import { trapFocus } from "@/lib/focusTrap"
 import { SpinWheel, type WheelSpinResult } from "@/components/dashboard/SpinWheel"
 import { ScratchCard } from "@/components/dashboard/ScratchCard"
 import { MysteryBox } from "@/components/dashboard/MysteryBox"
@@ -29,7 +30,7 @@ export function SpinModal({
   const [now, setNow] = useState(() => Date.now())
   const { status, refresh } = spin
   // The global daily spin cap resets at UTC midnight (see dayKeyOf in
-  // spinConfig.ts) — computed here, in the same 'YYYY-MM-DD HH:MM:SS' shape
+  // spinConfig.ts) - computed here, in the same 'YYYY-MM-DD HH:MM:SS' shape
   // timeLeft()/parseServerTime() expect, so the "come back in X" message is
   // accurate instead of vague, when a user still holds a valid ticket but
   // has hit the sitewide limit for today.
@@ -54,6 +55,30 @@ export function SpinModal({
     if (!open) setResult(null)
   }, [open])
 
+  // Focus trap + Escape-to-close, mirroring PurchaseReviewDialog: focus
+  // the first focusable element when the dialog opens, cycle Tab within
+  // the panel, restore focus to the previously-focused element on
+  // close. status?.enabled is in the deps so the trap still engages
+  // when the panel only renders after the spin status has loaded.
+  const panelRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!open) return
+    const node = panelRef.current
+    if (!node) return
+    const prev = document.activeElement as HTMLElement | null
+    const focusable = node.querySelectorAll<HTMLElement>('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')
+    focusable[0]?.focus()
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose()
+      if (node) trapFocus(node, e)
+    }
+    document.addEventListener("keydown", onKey)
+    return () => {
+      document.removeEventListener("keydown", onKey)
+      prev?.focus?.()
+    }
+  }, [open, onClose, status?.enabled])
+
   if (!open || !status?.enabled) return null
 
   const ticket = sourceKey ? status.tickets.find((t) => t.sourceKey === sourceKey) : status.tickets[0]
@@ -75,7 +100,7 @@ export function SpinModal({
       if (!res.ok || !json.success) return { ok: false, message: json.message ?? "Couldn't spin. Please try again." }
       return { ok: true, outcome: json as SpinOutcome }
     } catch {
-      return { ok: false, message: "Network problem. Your spin is safe — please try again." }
+      return { ok: false, message: "Network problem. Your spin is safe - please try again." }
     }
   }
 
@@ -84,7 +109,7 @@ export function SpinModal({
     // clover/emoji screen) inside the component itself, and reset themselves for
     // the next ticket via resetKey. Showing the modal's OWN result screen on top
     // of that is a redundant extra tap ("Try again") the user has to make
-    // before they can play again — so for these, skip it: just refresh status
+    // before they can play again - so for these, skip it: just refresh status
     // in the background and let the child's own reset effect (see
     // ScratchCard/MysteryBox/PickACard resetKey) bring back a fresh card.
     if (isScratch || isBox || isPickCard) {
@@ -104,6 +129,7 @@ export function SpinModal({
   return (
     <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4" role="dialog" aria-modal="true" onClick={onClose}>
       <div
+        ref={panelRef}
         className="relative w-full max-w-sm overflow-hidden rounded-3xl bg-gradient-to-b from-[#0F1E4D] to-[#1e3a8a] p-6 text-white shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
@@ -176,7 +202,7 @@ export function SpinModal({
               )}
               {resultTicketsLeft > 0 && atGlobalLimit && (
                 <p className="text-center text-xs text-blue-200/80">
-                  {resultTicketsLeft} more waiting — today&apos;s overall limit is reached, resets in {timeLeft(endOfTodayUtc, now)}.
+                  {resultTicketsLeft} more waiting - today&apos;s overall limit is reached, resets in {timeLeft(endOfTodayUtc, now)}.
                 </p>
               )}
               {won && (result.prizeType === "airtime_voucher" || result.prizeType === "data_voucher") && (

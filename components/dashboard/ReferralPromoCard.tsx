@@ -3,17 +3,17 @@
 // Dashboard card combining two competitor-inspired widgets backed by
 // APIs that already exist (no new backend):
 //
-// 1. Referral progress — shows the user's referral code, total invited
+// 1. Referral progress - shows the user's referral code, total invited
 //    friends, and claimable bonus, with a one-tap copy for the invite
 //    link. Reads GET /api/referrals via the shared cached-fetch hook
 //    (30s TTL keeps repeat dashboard mounts free of extra network work).
 //
-// 2. Promo banner — surfaces the active dashboard-announcement banner
+// 2. Promo banner - surfaces the active dashboard-announcement banner
 //    (GET /api/banners?placement=dashboard) so ops promos reach logged-in
 //    users, not just storefront visitors. Rendered only when the API
 //    returns one; degrades to nothing (no empty box) when unset.
 //
-// Both sections fail silent on error — the dashboard must never look
+// Both sections fail silent on error - the dashboard must never look
 // broken because a secondary card couldn't load.
 
 "use client"
@@ -50,7 +50,7 @@ export function ReferralPromoCard() {
 
   const banners = useAuthCachedFetch<Banner[] | null>("/api/banners?placement=dashboard", {
     storageKey: "dashboard-banners",
-    ttlMs: 300_000, // banners rarely change — 5 min is plenty
+    ttlMs: 300_000, // banners rarely change - 5 min is plenty
     fallback: null,
   })
 
@@ -65,12 +65,12 @@ export function ReferralPromoCard() {
       setCopied(true)
       window.setTimeout(() => setCopied(false), 1400)
     } catch {
-      // Clipboard unavailable — the code itself is visible on the card
+      // Clipboard unavailable - the code itself is visible on the card
       // for manual sharing, so fail without noise.
     }
   }
 
-  // Nothing to show yet (first paint, both loading with no cache) —
+  // Nothing to show yet (first paint, both loading with no cache) -
   // render nothing rather than an empty skeleton box. The card pops in
   // once data lands, usually within one frame of the balance card.
   const referralReady = referral?.referralCode
@@ -89,7 +89,7 @@ export function ReferralPromoCard() {
               <Gift className="h-5 w-5" />
             </span>
             <span className="min-w-0">
-              <span className="block truncate text-sm font-semibold text-secondary dark:text-foreground">{promo.title}</span>
+              <span className="block truncate text-sm font-semibold text-secondary-text dark:text-foreground">{promo.title}</span>
               <span className="mt-0.5 block text-xs text-muted-foreground">Tap to learn more</span>
             </span>
           </span>
@@ -101,13 +101,13 @@ export function ReferralPromoCard() {
         <div className="rounded-2xl border border-border/70 bg-card p-4 shadow-sm">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
-              <h2 className="flex items-center gap-1.5 text-sm font-semibold text-secondary dark:text-foreground">
+              <h2 className="flex items-center gap-1.5 text-sm font-semibold text-secondary-text dark:text-foreground">
                 <Users className="h-4 w-4 text-primary" aria-hidden="true" />
                 Invite friends, earn {formatNaira(referral.bonusPerReferralKobo)}
               </h2>
               <p className="mt-1 text-xs text-muted-foreground">
                 {referral.totalReferrals === 0
-                  ? "Share your code — you both earn when they make their first purchase."
+                  ? "Share your code - you both earn when they make their first purchase."
                   : `${referral.totalReferrals} friend${referral.totalReferrals === 1 ? "" : "s"} invited · ${formatNaira(referral.totalEarnedKobo)} earned`}
               </p>
             </div>
@@ -117,7 +117,7 @@ export function ReferralPromoCard() {
           </div>
 
           <div className="mt-3 flex items-center gap-2">
-            <code className="min-w-0 flex-1 truncate rounded-lg border border-border bg-muted/40 px-3 py-2 font-mono text-sm font-semibold tracking-wider text-secondary dark:text-foreground">
+            <code className="min-w-0 flex-1 truncate rounded-lg border border-border bg-muted/40 px-3 py-2 font-mono text-sm font-semibold tracking-wider text-secondary-text dark:text-foreground">
               {referral.referralCode}
             </code>
             <button
@@ -142,7 +142,7 @@ export function ReferralPromoCard() {
 
           {referral.unclaimedKobo > 0 && (
             <p className="mt-2.5 text-xs font-medium text-emerald-700 dark:text-emerald-300">
-              {formatNaira(referral.unclaimedKobo)} in bonuses ready to claim —{" "}
+              {formatNaira(referral.unclaimedKobo)} in bonuses ready to claim -{" "}
               <Link href="/rewards" className="underline underline-offset-2">
                 claim now
               </Link>

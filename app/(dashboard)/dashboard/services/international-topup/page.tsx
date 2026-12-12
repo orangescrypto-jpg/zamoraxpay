@@ -85,7 +85,7 @@ export default function InternationalTopupPage() {
   const selectedCountry = countries.find((c) => c.isoName === countryCode)
 
   // Data bundles have no auto-detect (they're a separate operator set from
-  // airtime) — go straight to the manual picker filtered to type=data.
+  // airtime) - go straight to the manual picker filtered to type=data.
   async function loadDataOperators(cc: string) {
     setLoadingOperators(true)
     setOperators([])
@@ -142,7 +142,7 @@ export default function InternationalTopupPage() {
     if (data.success && data.data) {
       setOperator(data.data)
     } else {
-      // Detection failed — fall back to a manual operator picker rather
+      // Detection failed - fall back to a manual operator picker rather
       // than a dead end.
       setManualPick(true)
       const opRes = await authedFetch(`/api/international-topup/operators?country_code=${countryCode}`)
@@ -198,7 +198,7 @@ export default function InternationalTopupPage() {
 
   return (
     <div className="container max-w-md py-8">
-      <h1 className="mb-1 text-2xl font-heading font-bold text-secondary">International Airtime &amp; Data</h1>
+      <h1 className="mb-1 text-2xl font-heading font-bold text-secondary-text">International Airtime &amp; Data</h1>
       <p className="mb-6 text-sm text-muted-foreground">
         Send airtime or a data bundle to a phone number in another country.
       </p>
@@ -219,7 +219,7 @@ export default function InternationalTopupPage() {
             type="button"
             onClick={() => handleModeChange("airtime")}
             className={`rounded-md border py-2 text-sm font-medium ${
-              mode === "airtime" ? "border-primary bg-primary/10 text-primary" : "border-border text-secondary"
+              mode === "airtime" ? "border-primary bg-primary/10 text-primary" : "border-border text-secondary-text"
             }`}
           >
             Airtime
@@ -228,7 +228,7 @@ export default function InternationalTopupPage() {
             type="button"
             onClick={() => handleModeChange("data")}
             className={`rounded-md border py-2 text-sm font-medium ${
-              mode === "data" ? "border-primary bg-primary/10 text-primary" : "border-border text-secondary"
+              mode === "data" ? "border-primary bg-primary/10 text-primary" : "border-border text-secondary-text"
             }`}
           >
             Data
@@ -236,7 +236,7 @@ export default function InternationalTopupPage() {
         </div>
 
         <div>
-          <label className="mb-1 block text-sm font-medium text-secondary">Country</label>
+          <label className="mb-1 block text-sm font-medium text-secondary-text">Country</label>
           <select
             value={countryCode}
             onChange={(e) => handleCountryChange(e.target.value)}
@@ -254,7 +254,7 @@ export default function InternationalTopupPage() {
 
         {mode === "airtime" && countryCode && (
           <div>
-            <label className="mb-1 block text-sm font-medium text-secondary">Recipient phone number</label>
+            <label className="mb-1 block text-sm font-medium text-secondary-text">Recipient phone number</label>
             <div className="flex gap-2">
               <input
                 type="tel"
@@ -271,7 +271,7 @@ export default function InternationalTopupPage() {
                 type="button"
                 onClick={handleDetect}
                 disabled={!phone || detecting}
-                className="shrink-0 rounded-md border border-border px-3 py-2 text-sm font-medium text-secondary disabled:opacity-50"
+                className="shrink-0 rounded-md border border-border px-3 py-2 text-sm font-medium text-secondary-text disabled:opacity-50"
               >
                 {detecting ? "..." : "Detect"}
               </button>
@@ -284,7 +284,7 @@ export default function InternationalTopupPage() {
 
         {mode === "data" && countryCode && (
           <div>
-            <label className="mb-1 block text-sm font-medium text-secondary">Recipient phone number</label>
+            <label className="mb-1 block text-sm font-medium text-secondary-text">Recipient phone number</label>
             <input
               type="tel"
               value={phone}
@@ -297,8 +297,8 @@ export default function InternationalTopupPage() {
 
         {manualPick && !operator && (
           <div>
-            <label className="mb-1 block text-sm font-medium text-secondary">
-              {mode === "data" ? "Select a data bundle network" : "Couldn't detect the network — pick it manually"}
+            <label className="mb-1 block text-sm font-medium text-secondary-text">
+              {mode === "data" ? "Select a data bundle network" : "Couldn't detect the network - pick it manually"}
             </label>
             <select
               disabled={loadingOperators}
@@ -324,7 +324,7 @@ export default function InternationalTopupPage() {
 
         {operator && (
           <div>
-            <label className="mb-1 block text-sm font-medium text-secondary">
+            <label className="mb-1 block text-sm font-medium text-secondary-text">
               Amount ({operator.destinationCurrencyCode})
             </label>
             {operator.denominationType === "FIXED" && operator.fixedAmounts?.length ? (
@@ -338,7 +338,7 @@ export default function InternationalTopupPage() {
                       setPreview(null)
                     }}
                     className={`rounded-md border py-2 text-sm font-medium ${
-                      amount === String(amt) ? "border-primary bg-primary/10 text-primary" : "border-border text-secondary"
+                      amount === String(amt) ? "border-primary bg-primary/10 text-primary" : "border-border text-secondary-text"
                     }`}
                   >
                     {amt}
@@ -376,9 +376,9 @@ export default function InternationalTopupPage() {
             )}
 
             {preview && (
-              <p className="mt-2 rounded-md bg-muted p-2 text-sm text-secondary">
+              <p className="mt-2 rounded-md bg-muted p-2 text-sm text-secondary-text">
                 You&apos;ll be charged approximately{" "}
-                <span className="font-semibold">{formatNaira(preview.chargedToUserKobo)}</span> — the exact
+                <span className="font-semibold">{formatNaira(preview.chargedToUserKobo)}</span> - the exact
                 amount is confirmed at checkout since rates change.
               </p>
             )}
@@ -388,7 +388,7 @@ export default function InternationalTopupPage() {
         {operator && amount && phone && (
           <form onSubmit={handleSubmit} className="space-y-4">
             <div>
-              <label className="mb-1 block text-sm font-medium text-secondary">Transaction PIN</label>
+              <label className="mb-1 block text-sm font-medium text-secondary-text">Transaction PIN</label>
               <input
                 required
                 type="password"

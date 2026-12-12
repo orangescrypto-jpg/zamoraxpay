@@ -47,7 +47,7 @@ export default function AdminStaffPage() {
     setError(null)
     setAdding(true)
 
-    // Staff must already have a normal ZamoraxPay account — look up
+    // Staff must already have a normal ZamoraxPay account - look up
     // their user id by email via the users search endpoint first.
     const headers = await getAuthHeader()
     const lookupRes = await fetch(`/api/admin/users?search=${encodeURIComponent(lookupEmail)}`, { headers })
@@ -98,13 +98,13 @@ export default function AdminStaffPage() {
     <div className="mx-auto max-w-2xl p-6">
       <h1 className="mb-2 text-2xl font-heading font-bold">Staff Access</h1>
       <p className="mb-6 text-sm text-muted-foreground">
-        <strong>Moderator</strong> — view users, suspend/reactivate accounts, review fraud flags, view transactions.{" "}
-        <strong>Admin</strong> — everything above, plus feature flags, pricing, banners, pages, blog, provider settings.{" "}
-        <strong>Super Admin</strong> — everything above, plus provider credentials, permanent user deletion, and managing staff access.
+        <strong>Moderator</strong> - view users, suspend/reactivate accounts, review fraud flags, view transactions.{" "}
+        <strong>Admin</strong> - everything above, plus feature flags, pricing, banners, pages, blog, provider settings.{" "}
+        <strong>Super Admin</strong> - everything above, plus provider credentials, permanent user deletion, and managing staff access.
       </p>
 
       <div className="mb-8 rounded-lg border border-border bg-white p-4">
-        <h2 className="mb-3 text-sm font-semibold text-secondary">Add Staff Member</h2>
+        <h2 className="mb-3 text-sm font-semibold text-secondary-text">Add Staff Member</h2>
         <p className="mb-3 text-xs text-muted-foreground">
           The person must already have a regular ZamoraxPay account (via normal signup) before you can promote them.
         </p>
@@ -142,7 +142,7 @@ export default function AdminStaffPage() {
           {staff.map((s) => (
             <div key={s.id} className="flex items-center justify-between rounded-lg border border-border bg-white p-3">
               <div>
-                <p className="text-sm font-medium text-secondary">{s.email}</p>
+                <p className="text-sm font-medium text-secondary-text">{s.email}</p>
                 <p className="text-xs text-muted-foreground">Added {formatDate(s.created_at)}</p>
               </div>
               <div className="flex items-center gap-2">

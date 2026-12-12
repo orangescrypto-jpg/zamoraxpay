@@ -2,7 +2,7 @@
 // New page. Admin manual-trigger gap: re-engagement, reconcile-pending-orders,
 // and auto-reload had no admin UI at all (unlike retention, weekend-bonus,
 // and spin, which each have their own page). Rather than three near-identical
-// single-button pages, this combines all three behind one job picker — same
+// single-button pages, this combines all three behind one job picker - same
 // "Run now" interaction as app/(admin)/admin/weekend-bonus/page.tsx, just
 // switched by job. spin, retention, weekend-bonus, and reconcile-orphaned-orders
 // keep their own dedicated pages/buttons since those also carry settings or a
@@ -26,7 +26,7 @@ const JOBS: { key: JobKey; label: string; description: string; runLabel: string 
     key: "reconcile-pending-orders",
     label: "Reconcile Pending Orders",
     description:
-      "Re-queries every VTU order stuck in 'pending' against its own provider and resolves it — refunding on failure, awarding cashback/referral on confirmed success. Normally runs every 5 minutes.",
+      "Re-queries every VTU order stuck in 'pending' against its own provider and resolves it - refunding on failure, awarding cashback/referral on confirmed success. Normally runs every 5 minutes.",
     runLabel: "Run reconciliation now",
   },
   {
@@ -86,7 +86,7 @@ export default function AdminCronJobsPage() {
             key={j.key}
             onClick={() => setJob(j.key)}
             className={`rounded-md px-3 py-1.5 text-sm font-medium ${
-              job === j.key ? "bg-primary text-primary-foreground" : "border border-border bg-white text-secondary hover:bg-muted"
+              job === j.key ? "bg-primary text-primary-foreground" : "border border-border bg-white text-secondary-text hover:bg-muted"
             }`}
           >
             {j.label}
@@ -158,7 +158,7 @@ function JobResultSummary({ job, result }: { job: JobKey; result: RunResult }) {
       <div className="space-y-2">
         <p className="rounded-md bg-accent/10 p-3 text-sm text-accent">Checked {checked ?? 0} pending order(s).</p>
         {Object.entries(byOutcome).map(([outcome, count]) => (
-          <div key={outcome} className="flex items-center justify-between rounded-md bg-muted p-2 text-xs text-secondary">
+          <div key={outcome} className="flex items-center justify-between rounded-md bg-muted p-2 text-xs text-secondary-text">
             <span className="capitalize">{outcome.replace(/_/g, " ")}</span>
             <span>{count}</span>
           </div>
@@ -175,7 +175,7 @@ function JobResultSummary({ job, result }: { job: JobKey; result: RunResult }) {
   return (
     <div className="space-y-2">
       <p className="rounded-md bg-accent/10 p-3 text-sm text-accent">
-        Processed {processed ?? 0} rule(s) — {succeeded} succeeded, {failed} failed.
+        Processed {processed ?? 0} rule(s) - {succeeded} succeeded, {failed} failed.
       </p>
       {ruleResults.length > 0 && (
         <div className="max-h-64 space-y-1 overflow-y-auto">
@@ -184,7 +184,7 @@ function JobResultSummary({ job, result }: { job: JobKey; result: RunResult }) {
               key={r.ruleId}
               className={`rounded-md p-2 text-xs ${r.success ? "bg-accent/5 text-accent" : "bg-amber-50 text-amber-900"}`}
             >
-              <span className="font-mono">{r.ruleId}</span> — {r.message}
+              <span className="font-mono">{r.ruleId}</span> - {r.message}
             </div>
           ))}
         </div>

@@ -1,8 +1,8 @@
 // src/services/siteSettings.ts
-// Service abstraction layer — generic admin-editable key/value
+// Service abstraction layer - generic admin-editable key/value
 // settings (homepage post count, related post count, cashback rules,
 // etc). Booleans are stored as the string "true"/"false"; numbers as
-// numeric strings — callers use the typed getters below rather than
+// numeric strings - callers use the typed getters below rather than
 // reading `.value` directly.
 
 import { d1Query } from "@/lib/d1"
@@ -52,7 +52,7 @@ export async function updateSetting(key: string, value: string, adminUserId: str
   )
 }
 
-// cron_secret is deliberately kept out of getAllSettings/GET /api/admin/settings —
+// cron_secret is deliberately kept out of getAllSettings/GET /api/admin/settings -
 // it's an auth credential, not a displayable setting, and must never be sent
 // back to the browser. Only this getter (used by cron routes) and the
 // dedicated rotate endpoint (write-only) touch it.
@@ -63,7 +63,7 @@ export async function getCronSecret(nativeDB?: any): Promise<string | null> {
 export async function setCronSecret(value: string, adminUserId: string, nativeDB?: any): Promise<void> {
   await d1Query(
     `INSERT INTO site_settings (key, label, description, value, value_type, updated_by, updated_at)
-     VALUES ('cron_secret', 'Cron Secret', 'Bearer token required by scheduled job endpoints. Write-only — never displayed.', ?, 'text', ?, datetime('now'))
+     VALUES ('cron_secret', 'Cron Secret', 'Bearer token required by scheduled job endpoints. Write-only - never displayed.', ?, 'text', ?, datetime('now'))
      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_by = excluded.updated_by, updated_at = datetime('now')`,
     [value, adminUserId],
     nativeDB,

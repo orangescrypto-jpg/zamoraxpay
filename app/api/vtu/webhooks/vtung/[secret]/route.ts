@@ -6,12 +6,12 @@
 // delivered later via webhook while the order sits in
 // "processing-api" (see vtung.ts's docstring on this uncertainty).
 // This route exists so that IF VTU.ng calls back, we don't lose the
-// token — it's the safety net for the case the purchase-time
+// token - it's the safety net for the case the purchase-time
 // extractDeliveredData() in vtung.ts comes back empty.
 //
 // URL / AUTH: same two-layer pattern as the Pairgate webhook.
 //
-// 1) Path secret — VTU.ng's webhook URL (set wherever VTU.ng's
+// 1) Path secret - VTU.ng's webhook URL (set wherever VTU.ng's
 //    dashboard lets you configure a callback URL) should be:
 //
 //      https://<your-domain>/api/vtu/webhooks/vtung/<VTUNG_WEBHOOK_SECRET>
@@ -21,16 +21,16 @@
 //    register a callback URL, this route still works for the future
 //    and is a no-op until they call it.
 //
-// 2) HMAC signature — VTU.ng's public API docs don't document a
+// 2) HMAC signature - VTU.ng's public API docs don't document a
 //    signing scheme the way Pairgate's do. If VTU.ng adds one later
 //    (a header carrying an HMAC of the raw body), set
 //    VTUNG_WEBHOOK_SIGNING_SECRET and VTUNG_WEBHOOK_SIGNATURE_HEADER
-//    and this route will verify it — same HMAC-SHA256(secret, rawBody)
+//    and this route will verify it - same HMAC-SHA256(secret, rawBody)
 //    shape most providers use. Until then, verification is skipped
 //    and the path secret is the only auth layer, same as Pairgate
 //    before its signing secret is configured.
 //
-// PAYLOAD SHAPE: unconfirmed — VTU.ng's docs describe the purchase
+// PAYLOAD SHAPE: unconfirmed - VTU.ng's docs describe the purchase
 // response shape but not a webhook body. Parsing below is defensive:
 // it accepts the same field-name variants vtung.ts's
 // extractDeliveredData() already checks for (data.token /
@@ -46,9 +46,9 @@ import { d1Query } from "@/lib/d1"
 import { getOrderById, attachDeliveredData } from "@/src/services/vtuOrders"
 import type { VtuDeliveredData } from "@/src/services/providers/vtu/types"
 
-const MAX_TIMESTAMP_SKEW_SECONDS = 300 // 5 minutes — same window as the Pairgate webhook
+const MAX_TIMESTAMP_SKEW_SECONDS = 300 // 5 minutes - same window as the Pairgate webhook
 
-// Constant-time comparison for the path secret — a plain `!==` on the
+// Constant-time comparison for the path secret - a plain `!==` on the
 // URL segment leaks timing information about how many leading bytes
 // matched. Same shape as the Pairgate/Inlomax webhook routes.
 function secretsMatch(provided: string, expected: string): boolean {
@@ -69,7 +69,7 @@ function verifyVtungSignature(
   }
 
   // Timestamp is optional here (unlike Pairgate) since VTU.ng hasn't
-  // documented one — only checked/enforced if actually present.
+  // documented one - only checked/enforced if actually present.
   if (timestampHeader) {
     const timestamp = Number(timestampHeader)
     if (!Number.isFinite(timestamp)) {
@@ -96,7 +96,7 @@ function extractOrderId(reference: unknown): string | null {
   if (typeof reference !== "string") return null
   // Our own internal reference format is "ZPORD-<orderId>" (see
   // purchaseFlow.ts's debitReference, and vtung.ts's buildBody which
-  // sends req.internalReference through as request_id) — so we expect
+  // sends req.internalReference through as request_id) - so we expect
   // VTU.ng to echo back the same value it was given.
   const match = reference.match(/^ZPORD-(.+)$/)
   return match ? match[1] : null
@@ -116,9 +116,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ sec
   const { secret } = await params
   const expectedSecret = process.env.VTUNG_WEBHOOK_SECRET
   if (!expectedSecret) {
-    // Misconfiguration, not a client error — fail loudly in logs so
+    // Misconfiguration, not a client error - fail loudly in logs so
     // it gets fixed, but don't leak that detail to the caller.
-    console.error("[vtung webhook] VTUNG_WEBHOOK_SECRET is not set — rejecting all callbacks")
+    console.error("[vtung webhook] VTUNG_WEBHOOK_SECRET is not set - rejecting all callbacks")
     return NextResponse.json({ error: "Not configured" }, { status: 503 })
   }
   if (!secretsMatch(secret, expectedSecret)) {
@@ -127,7 +127,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ sec
 
   const rawBody = await req.text()
 
-  // HMAC verification — only enforced if you've set a signing secret.
+  // HMAC verification - only enforced if you've set a signing secret.
   // See docstring above: VTU.ng doesn't document a signing scheme
   // today, so this is here for if/when they add one.
   const signingSecret = process.env.VTUNG_WEBHOOK_SIGNING_SECRET
@@ -153,7 +153,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ sec
   const reference: string | undefined = data?.request_id ?? payload?.request_id ?? data?.reference ?? payload?.reference
   const eventId: string = reference ?? `vtung-${Date.now()}-${Math.random()}`
 
-  // Idempotency — never double-process the same callback if VTU.ng
+  // Idempotency - never double-process the same callback if VTU.ng
   // retries delivery.
   const existing = await d1Query("SELECT id FROM vtu_webhook_events WHERE id = ?", [eventId])
   if (existing.results?.length) {
@@ -164,10 +164,10 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ sec
   const eventType = data?.status ?? payload?.status ?? "unknown"
 
   // Record the idempotency row only AFTER processing succeeds (or after
-  // we've determined there's genuinely nothing to process — no
+  // we've determined there's genuinely nothing to process - no
   // resolvable order). Recording up front would mark the event
   // "processed" even if attachDeliveredData then threw, and VTU.ng's
-  // retry — the only other chance to capture the token — would be
+  // retry - the only other chance to capture the token - would be
   // silently swallowed by the idempotency check above.
   async function recordEvent() {
     await d1Query(
@@ -191,7 +191,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ sec
 
   const deliveredData = extractDeliveredData(payload)
   if (deliveredData) {
-    // Let this throw on failure — if attaching fails, we must NOT
+    // Let this throw on failure - if attaching fails, we must NOT
     // record the event as processed, or the retry will be dropped by
     // the idempotency check and the token lost for good.
     await attachDeliveredData(orderId, deliveredData)
@@ -199,7 +199,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ sec
     console.error(
       "[vtung webhook] Callback received for order",
       orderId,
-      "but no token/units found in payload — check vtu_webhook_events.payload for the real field names and extend extractDeliveredData().",
+      "but no token/units found in payload - check vtu_webhook_events.payload for the real field names and extend extractDeliveredData().",
     )
   }
 

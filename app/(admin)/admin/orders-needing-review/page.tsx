@@ -68,10 +68,10 @@ export default function OrdersNeedingReviewPage() {
     load()
   }
 
-  // New: "Run sweep now" — distinct from resolving one already-flagged
+  // New: "Run sweep now" - distinct from resolving one already-flagged
   // order above. This re-invokes the whole reconcile-orphaned-orders
-  // cron sweep itself (which is intentionally sequential internally —
-  // see its own file comment re: provider 429s — this button doesn't
+  // cron sweep itself (which is intentionally sequential internally -
+  // see its own file comment re: provider 429s - this button doesn't
   // change that, it only exposes a manual way to trigger it).
   async function runSweep() {
     if (!confirm("Run the orphaned-orders reconciliation sweep now?")) return
@@ -110,16 +110,16 @@ export default function OrdersNeedingReviewPage() {
         <button
           onClick={runSweep}
           disabled={sweeping}
-          className="rounded-md border border-border bg-white px-3 py-1.5 text-xs font-medium text-secondary hover:bg-muted disabled:opacity-50"
+          className="rounded-md border border-border bg-white px-3 py-1.5 text-xs font-medium text-secondary-text hover:bg-muted disabled:opacity-50"
         >
           {sweeping ? "Running..." : "Run sweep now"}
         </button>
       </div>
       <p className="mb-6 text-sm text-muted-foreground">
-        Orders the reconcile cron could not resolve on its own after asking every provider it could — the
+        Orders the reconcile cron could not resolve on its own after asking every provider it could - the
         customer&apos;s wallet is already debited for each of these. Check the provider&apos;s own dashboard using
         the reference shown, then mark the outcome. "Run sweep now" re-runs the whole reconciliation sweep
-        itself (it only checks orders needing a requery — it won't instantly clear this list).
+        itself (it only checks orders needing a requery - it won't instantly clear this list).
       </p>
 
       {loading ? (
@@ -132,14 +132,14 @@ export default function OrdersNeedingReviewPage() {
             <div key={o.id} className="rounded-lg border border-border bg-white p-4">
               <div className="mb-2 flex items-center justify-between">
                 <div>
-                  <p className="text-sm font-medium text-secondary">{o.full_name} · {o.phone}</p>
+                  <p className="text-sm font-medium text-secondary-text">{o.full_name} · {o.phone}</p>
                   <p className="text-xs text-muted-foreground">{o.email} · {formatDate(o.created_at)}</p>
                 </div>
-                <p className="text-lg font-heading font-bold text-secondary">{formatNaira(o.amount_kobo)}</p>
+                <p className="text-lg font-heading font-bold text-secondary-text">{formatNaira(o.amount_kobo)}</p>
               </div>
 
               <div className="mb-3 rounded-md bg-bg p-3 text-sm">
-                <p><strong>Service:</strong> {o.service_type} — {o.network_or_biller}</p>
+                <p><strong>Service:</strong> {o.service_type} - {o.network_or_biller}</p>
                 <p><strong>Recipient:</strong> {o.recipient}</p>
                 <p><strong>Reference:</strong> ZPORD-{o.id}</p>
                 <p><strong>Attempted providers:</strong> {attemptedProviders(o).join(", ") || "none logged"}</p>
@@ -152,14 +152,14 @@ export default function OrdersNeedingReviewPage() {
                   disabled={processing === o.id}
                   className="rounded-md border border-accent px-3 py-1.5 text-xs font-medium text-accent disabled:opacity-50"
                 >
-                  Confirmed delivered — no refund
+                  Confirmed delivered - no refund
                 </button>
                 <button
                   onClick={() => resolve(o.id, "failed_refund")}
                   disabled={processing === o.id}
                   className="rounded-md border border-destructive px-3 py-1.5 text-xs font-medium text-destructive disabled:opacity-50"
                 >
-                  Confirmed not delivered — refund
+                  Confirmed not delivered - refund
                 </button>
               </div>
             </div>

@@ -13,11 +13,11 @@ interface ReceiptButtonProps {
   recipient?: string
 }
 
-// Brand tokens — kept in sync with app/globals.css so the printed
+// Brand tokens - kept in sync with app/globals.css so the printed
 // receipt matches what users see on the site, even though the print
 // iframe can't read Tailwind/CSS variables from the parent document.
 const BRAND = {
-  orange: "#FF6B00",
+  orange: "#CC4B00",
   orangeSoft: "rgba(255, 107, 0, 0.10)",
   navy: "#0F172A",
   navySoft: "#1E293B",
@@ -74,7 +74,7 @@ function receiptText(props: ReceiptButtonProps) {
  * trigger a print dialog. The user can save the printed page as PDF
  * from the browser's print dialog (this is the "Save as PDF" flow
  * shown in the Android Print Spooler). No external PDF library needed
- * — this works offline and stays tiny.
+ * - this works offline and stays tiny.
  *
  * Uses an isolated iframe so the print stylesheet doesn't conflict
  * with the main app's Tailwind CSS. The HTML below is self-contained:
@@ -348,7 +348,7 @@ function printReceiptAsPdf(props: ReceiptButtonProps) {
       <div class="thanks">Thank you for using ZamoraxPay.</div>
       This receipt was electronically generated and is valid without signature.<br />
       Need help? Visit <span class="link">zamoraxpay.com.ng/contact</span>
-      <div class="signature">— The ZamoraxPay Team</div>
+      <div class="signature">- The ZamoraxPay Team</div>
     </div>
 
   </div>
@@ -414,7 +414,7 @@ export function ReceiptButton(props: ReceiptButtonProps) {
   // desktop) with no extra dependencies.
   const download = () => {
     printReceiptAsPdf(props)
-    toast("Opening print dialog — choose \"Save as PDF\" to download", "info")
+    toast("Opening print dialog - choose \"Save as PDF\" to download", "info")
   }
 
   const share = async () => {

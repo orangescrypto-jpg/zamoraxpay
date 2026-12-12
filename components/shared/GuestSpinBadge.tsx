@@ -3,9 +3,9 @@
 // Mirrors the shopfeedme.com pattern: a small floating wheel icon that, while the
 // promo window is open, invites a guest to spin.
 //
-// The wheel shown here is the REAL "anytime" wheel — same segments, same colors,
+// The wheel shown here is the REAL "anytime" wheel - same segments, same colors,
 // same labels as /api/spin/guest-window returns (built with spinEngine's own
-// toSegment(), the exact mapper the authed dashboard wheel uses) — so a guest
+// toSegment(), the exact mapper the authed dashboard wheel uses) - so a guest
 // sees precisely what they'll get on /dashboard a moment after logging in.
 // Tapping SPIN never calls the real /api/spin (that requires a session and
 // would consume a ticket); it immediately surfaces the "log in to spin" prompt.
@@ -24,7 +24,7 @@ import type { WheelSegment } from "@/components/dashboard/useSpinStatus"
 export function GuestSpinBadge() {
   const router = useRouter()
   // Shared app-wide auth store (same one Header / MobileBottomNav read) instead of a
-  // bespoke Supabase listener — a second, disconnected session check was the bug that
+  // bespoke Supabase listener - a second, disconnected session check was the bug that
   // let this badge show up for a signed-in user (it could resolve out of step with the
   // store the rest of the app already trusts). `loading` covers the brief window before
   // the very first auth check resolves anywhere on the page.
@@ -62,10 +62,10 @@ export function GuestSpinBadge() {
             return
           }
         }
-        // No known next change time (or too far out) — fall back to a 5 minute poll.
+        // No known next change time (or too far out) - fall back to a 5 minute poll.
         refreshTimer.current = setTimeout(refresh, 5 * 60_000)
       } catch {
-        // Bonus feature — never surface an error, just stay hidden and retry later.
+        // Bonus feature - never surface an error, just stay hidden and retry later.
         if (!cancelled) refreshTimer.current = setTimeout(refresh, 5 * 60_000)
       }
     }
@@ -80,7 +80,7 @@ export function GuestSpinBadge() {
   if (loggedIn !== false || !windowOpen) return null
 
   // The wheel component expects an async "spin" action. A guest has no ticket and no
-  // session, so this never reaches /api/spin — it just routes straight to the
+  // session, so this never reaches /api/spin - it just routes straight to the
   // login prompt and tells the wheel the spin didn't happen (no fake animation).
   async function guestSpinAttempt(): Promise<WheelSpinResult> {
     setWheelOpen(false)
@@ -123,7 +123,7 @@ export function GuestSpinBadge() {
             </p>
             <h2 className="mt-1 text-center text-xl font-bold">Log in to grab this spin!</h2>
             <p className="mt-1 text-center text-xs text-blue-100">
-              This is the real wheel — log in or create a free account to play it.
+              This is the real wheel - log in or create a free account to play it.
             </p>
             <div className="mt-6">
               {segments.length > 0 ? (
@@ -151,12 +151,12 @@ export function GuestSpinBadge() {
               type="button"
               onClick={() => setPromptOpen(false)}
               aria-label="Close"
-              className="float-right text-muted-foreground hover:text-secondary"
+              className="float-right text-muted-foreground hover:text-secondary-text"
             >
               <X className="h-5 w-5" />
             </button>
             <Disc3 className="mx-auto mb-3 h-10 w-10 text-primary" />
-            <h2 className="text-lg font-semibold text-secondary">Oh no!</h2>
+            <h2 className="text-lg font-semibold text-secondary-text">Oh no!</h2>
             <p className="mt-1 text-sm text-muted-foreground">
               You must be logged in to spin. Log in or create a free account to grab your spin.
             </p>
@@ -171,7 +171,7 @@ export function GuestSpinBadge() {
               <button
                 type="button"
                 onClick={() => router.push("/signup")}
-                className="rounded-md border border-border px-4 py-2.5 text-sm font-semibold text-secondary hover:bg-muted"
+                className="rounded-md border border-border px-4 py-2.5 text-sm font-semibold text-secondary-text hover:bg-muted"
               >
                 Create an account
               </button>

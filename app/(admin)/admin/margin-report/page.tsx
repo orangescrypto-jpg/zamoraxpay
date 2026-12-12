@@ -86,7 +86,7 @@ export default function MarginReportPage() {
   return (
     <div className="mx-auto max-w-6xl space-y-6 p-6">
       <div>
-        <h1 className="font-heading text-xl font-semibold text-secondary">Margin Report</h1>
+        <h1 className="font-heading text-xl font-semibold text-secondary-text">Margin Report</h1>
         <p className="mt-1 text-sm text-muted-foreground">
           Order-level margin is ground truth from actual fulfillment costs. Plan-level margin is forward-looking,
           from the last pricing reconcile.
@@ -108,7 +108,7 @@ export default function MarginReportPage() {
         </select>
         <button
           onClick={load}
-          className="rounded-md border border-border px-3 py-2 text-sm font-medium text-secondary hover:bg-bg"
+          className="rounded-md border border-border px-3 py-2 text-sm font-medium text-secondary-text hover:bg-bg"
         >
           Refresh
         </button>
@@ -120,14 +120,14 @@ export default function MarginReportPage() {
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           <div className="rounded-lg border border-border bg-white p-4">
             <p className="text-xs text-muted-foreground">Orders (recent)</p>
-            <p className="mt-1 font-heading text-lg font-semibold text-secondary">{summary.totalOrders}</p>
+            <p className="mt-1 font-heading text-lg font-semibold text-secondary-text">{summary.totalOrders}</p>
           </div>
           <div className="rounded-lg border border-border bg-white p-4">
             <p className="text-xs text-muted-foreground">Negative-margin orders</p>
             <p
               className={cn(
                 "mt-1 font-heading text-lg font-semibold",
-                summary.negativeMarginOrderCount > 0 ? "text-destructive" : "text-secondary",
+                summary.negativeMarginOrderCount > 0 ? "text-destructive" : "text-secondary-text",
               )}
             >
               {summary.negativeMarginOrderCount}
@@ -138,7 +138,7 @@ export default function MarginReportPage() {
             <p
               className={cn(
                 "mt-1 font-heading text-lg font-semibold",
-                summary.totalMarginKobo < 0 ? "text-destructive" : "text-secondary",
+                summary.totalMarginKobo < 0 ? "text-destructive" : "text-secondary-text",
               )}
             >
               {formatNaira(summary.totalMarginKobo / 100)}
@@ -158,7 +158,7 @@ export default function MarginReportPage() {
           onClick={() => setTab("orders")}
           className={cn(
             "px-4 py-2 text-sm font-medium",
-            tab === "orders" ? "border-b-2 border-primary text-secondary" : "text-muted-foreground",
+            tab === "orders" ? "border-b-2 border-primary text-secondary-text" : "text-muted-foreground",
           )}
         >
           Orders (real)
@@ -167,7 +167,7 @@ export default function MarginReportPage() {
           onClick={() => setTab("plans")}
           className={cn(
             "px-4 py-2 text-sm font-medium",
-            tab === "plans" ? "border-b-2 border-primary text-secondary" : "text-muted-foreground",
+            tab === "plans" ? "border-b-2 border-primary text-secondary-text" : "text-muted-foreground",
           )}
         >
           Plans (forward-looking)
@@ -197,14 +197,14 @@ export default function MarginReportPage() {
                   <td className="px-3 py-2 text-xs text-muted-foreground">{formatDate(o.createdAt)}</td>
                   <td className="px-3 py-2">{o.serviceType}</td>
                   <td className="px-3 py-2">{o.networkOrBiller}</td>
-                  <td className="px-3 py-2">{o.planCode ?? "—"}</td>
-                  <td className="px-3 py-2">{o.providerUsed ?? "—"}</td>
+                  <td className="px-3 py-2">{o.planCode ?? "-"}</td>
+                  <td className="px-3 py-2">{o.providerUsed ?? "-"}</td>
                   <td className="px-3 py-2 text-right">{formatNaira(o.chargedKobo / 100)}</td>
                   <td className="px-3 py-2 text-right">{formatNaira(o.actualCostKobo / 100)}</td>
                   <td
                     className={cn(
                       "px-3 py-2 text-right font-medium",
-                      o.marginKobo < 0 ? "text-destructive" : "text-secondary",
+                      o.marginKobo < 0 ? "text-destructive" : "text-secondary-text",
                     )}
                   >
                     {formatNaira(o.marginKobo / 100)}
@@ -244,31 +244,31 @@ export default function MarginReportPage() {
                 <tr key={`${p.serviceType}-${p.networkOrBiller}-${p.planCode}-${i}`} className="border-t border-border">
                   <td className="px-3 py-2">{p.serviceType}</td>
                   <td className="px-3 py-2">{p.networkOrBiller}</td>
-                  <td className="px-3 py-2">{p.planCode ?? "—"}</td>
+                  <td className="px-3 py-2">{p.planCode ?? "-"}</td>
                   <td className="px-3 py-2 text-right">{formatNaira(p.retailPriceKobo / 100)}</td>
-                  <td className="px-3 py-2">{p.pricingBasisProviderKey ?? "—"}</td>
+                  <td className="px-3 py-2">{p.pricingBasisProviderKey ?? "-"}</td>
                   <td className="px-3 py-2 text-right">
-                    {p.pricingBasisCostKobo != null ? formatNaira(p.pricingBasisCostKobo / 100) : "—"}
+                    {p.pricingBasisCostKobo != null ? formatNaira(p.pricingBasisCostKobo / 100) : "-"}
                   </td>
                   <td className="px-3 py-2 text-right">
-                    {p.cheapestLiveCostKobo != null ? formatNaira(p.cheapestLiveCostKobo / 100) : "—"}
+                    {p.cheapestLiveCostKobo != null ? formatNaira(p.cheapestLiveCostKobo / 100) : "-"}
                   </td>
                   <td className="px-3 py-2 text-right">
-                    {p.worstLiveCostKobo != null ? formatNaira(p.worstLiveCostKobo / 100) : "—"}
+                    {p.worstLiveCostKobo != null ? formatNaira(p.worstLiveCostKobo / 100) : "-"}
                   </td>
-                  <td className={cn("px-3 py-2 text-right font-medium", p.bestCaseMarginKobo < 0 ? "text-destructive" : "text-secondary")}>
+                  <td className={cn("px-3 py-2 text-right font-medium", p.bestCaseMarginKobo < 0 ? "text-destructive" : "text-secondary-text")}>
                     {formatNaira(p.bestCaseMarginKobo / 100)}
                   </td>
-                  <td className={cn("px-3 py-2 text-right font-medium", p.worstCaseMarginKobo < 0 ? "text-destructive" : "text-secondary")}>
+                  <td className={cn("px-3 py-2 text-right font-medium", p.worstCaseMarginKobo < 0 ? "text-destructive" : "text-secondary-text")}>
                     {formatNaira(p.worstCaseMarginKobo / 100)}
                   </td>
-                  <td className="px-3 py-2 text-right">{p.liveProviderCount ?? "—"}</td>
+                  <td className="px-3 py-2 text-right">{p.liveProviderCount ?? "-"}</td>
                 </tr>
               ))}
               {plans.length === 0 && (
                 <tr>
                   <td colSpan={10} className="px-3 py-6 text-center text-sm text-muted-foreground">
-                    No auto-priced plans with a recorded pricing basis yet — run a provider sync first.
+                    No auto-priced plans with a recorded pricing basis yet - run a provider sync first.
                   </td>
                 </tr>
               )}

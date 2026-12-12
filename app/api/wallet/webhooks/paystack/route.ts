@@ -1,5 +1,5 @@
 // app/api/wallet/webhooks/paystack/route.ts
-// Paystack webhook — same signature-verification + idempotency pattern
+// Paystack webhook - same signature-verification + idempotency pattern
 // as the Korapay handler. See src/services/paymentWebhook.ts for why the
 // event is recorded AFTER the credit, not before.
 
@@ -40,7 +40,7 @@ export async function POST(req: NextRequest) {
 
   try {
     // Cheap early exit for retries of events that FULLY processed. This
-    // is an optimisation only — correctness does not depend on it.
+    // is an optimisation only - correctness does not depend on it.
     if (await isWebhookEventProcessed(eventIdStr)) {
       return NextResponse.json({ received: true, note: "Already processed" })
     }
@@ -48,12 +48,12 @@ export async function POST(req: NextRequest) {
     // Since this Paystack account is SHARED with Zamorax Marketplace, the
     // same webhook secret fires for both platforms' transactions. This
     // check is what keeps ZamoraxPay from ever crediting a wallet based on
-    // a Marketplace transaction (or vice versa) — it is not optional.
+    // a Marketplace transaction (or vice versa) - it is not optional.
     const site = payload?.data?.metadata?.site
     const expectedSite = process.env.NEXT_PUBLIC_SITE_TAG || "zamoraxpay.com.ng"
     if (site !== expectedSite) {
       await recordWebhookEvent("paystack", eventIdStr, eventType, rawBody)
-      return NextResponse.json({ received: true, note: "Ignored — belongs to a different site" })
+      return NextResponse.json({ received: true, note: "Ignored - belongs to a different site" })
     }
 
     if (payload?.event === "charge.success" && payload?.data?.status === "success") {

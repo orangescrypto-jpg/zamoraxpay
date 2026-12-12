@@ -547,26 +547,39 @@ export function canonicalPlanKey(
   networkOrBiller: string,
   serviceType: string,
 ): { planCode: string; confident: boolean } {
-  // exam_pin has exactly two valid plan_codes — "registration" and
-  // "result_checker" (see classifyExamPinType in providerPlanSync.ts,
-  // and the fixed set the Buy Exam PIN page/purchase route validate
-  // against). These MUST survive normalization byte-for-byte: the
-  // generic fallback below (cleanToken) treats "_" as a non-
-  // alphanumeric separator and rewrites it to "-", silently turning
-  // "result_checker" into "result-checker" on every write path that
-  // calls this function (upsertPlanMapping AND upsertPricingRule both
-  // do). That mismatch is invisible in the admin UI — the mapping and
-  // the pricing rule both look consistent with each other, both show
-  // a live price — but neither one is the string the customer-facing
-  // page or purchase route ever requests, so the plan is permanently
+  // exam_pin has exactly FOUR valid plan_codes — "registration",
+  // "registration_with_mock", "mock_only", and "result_checker" (see
+  // classifyExamPinType in providerPlanSync.ts, and the fixed set the
+  // Buy Exam PIN page/purchase route validate against — PinType in
+  // app/(dashboard)/dashboard/services/exam-pin/page.tsx and
+  // VALID_PIN_TYPES in app/api/vtu/exam-pin/route.ts). These MUST
+  // survive normalization byte-for-byte: the generic fallback below
+  // (cleanToken) treats "_" as a non-alphanumeric separator and
+  // rewrites it to "-", silently turning "registration_with_mock"
+  // into "registration-with-mock" (and "result_checker" into
+  // "result-checker") on every write path that calls this function
+  // (upsertPlanMapping AND upsertPricingRule both do). That mismatch
+  // is invisible in the admin UI — the mapping and the pricing rule
+  // both look consistent with each other, both show a live price —
+  // but neither one is the string the customer-facing page or
+  // purchase route ever requests, so the plan is permanently
   // unmatchable no matter how many times it's synced or hand-edited.
   // Checking for the exact already-canonical values first (case/
   // whitespace-insensitive) means any caller that already has the
   // right value passes through untouched, before cleanToken gets a
-  // chance to corrupt it.
+  // chance to corrupt it. (Previously only "registration" and
+  // "result_checker" were listed here — "registration_with_mock" and
+  // "mock_only" fell through to cleanToken and got hyphenated, which
+  // is exactly why those two JAMB-only products never showed a price
+  // on the buy page even though the admin pricing rule existed.)
   if (serviceType === "exam_pin") {
     const normalized = rawLabel.trim().toLowerCase()
-    if (normalized === "registration" || normalized === "result_checker") {
+    if (
+      normalized === "registration" ||
+      normalized === "registration_with_mock" ||
+      normalized === "mock_only" ||
+      normalized === "result_checker"
+    ) {
       return { planCode: normalized, confident: true }
     }
   }

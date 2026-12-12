@@ -11,11 +11,37 @@ import { PurchaseReviewDialog } from "@/components/dashboard/PurchaseReviewDialo
 
 const EXAM_BODIES = ["WAEC", "NECO", "JAMB", "NABTEB"]
 
-type PinType = "registration" | "result_checker"
+// JAMB sells four distinct real products where other boards sell two —
+// a bare registration PIN, the same bundled with a mock exam, a
+// registration PIN explicitly without a mock exam, and a mock-exam-only
+// product with no registration. Those extra two ("registration_with_mock",
+// "mock_only") are JAMB-only; every other board only ever offers
+// "registration" / "result_checker" (see classifyExamPinType in
+// providerPlanSync.ts for how these are derived from each provider's
+// catalog).
+type PinType = "registration" | "registration_with_mock" | "mock_only" | "result_checker"
 
 const PIN_TYPE_LABELS: Record<PinType, string> = {
   registration: "Registration PIN",
+  registration_with_mock: "Registration PIN (with mock)",
+  mock_only: "Mock Exam Only",
   result_checker: "Result Checker PIN",
+}
+
+const PIN_TYPE_DESCRIPTIONS: Record<PinType, string> = {
+  registration: "Used to register for the exam, before it's written.",
+  registration_with_mock: "Registers you for the exam and includes a mock exam.",
+  mock_only: "A mock exam only — does not register you for the real exam.",
+  result_checker: "Used to check your result, after it's released.",
+}
+
+// Shown as PIN-type options for the currently selected exam body. JAMB
+// gets its extra mock-related options; every other board keeps the
+// original two.
+function pinTypesFor(examBody: string): PinType[] {
+  return examBody === "JAMB"
+    ? ["registration", "registration_with_mock", "mock_only", "result_checker"]
+    : ["registration", "result_checker"]
 }
 
 interface Plan {
@@ -59,6 +85,16 @@ export default function ExamPinPage() {
   })
   const plans = useMemo(() => plansData.plans, [plansData])
 
+
+  const availablePinTypes = useMemo(() => pinTypesFor(examBody), [examBody])
+
+  // Switching exam body can make the currently-selected pin type
+  // invalid (e.g. leaving JAMB while "mock_only" is selected) — fall
+  // back to "registration" rather than silently submitting a pinType
+  // the new board doesn't support.
+  useEffect(() => {
+    if (!availablePinTypes.includes(pinType)) setPinType("registration")
+  }, [availablePinTypes, pinType])
 
   const selectedPlan = plans.find((p) => p.planCode === pinType)
   const unitPriceKobo = selectedPlan?.priceKobo ?? null
@@ -167,7 +203,7 @@ export default function ExamPinPage() {
         <div>
           <label className="mb-1 block text-sm font-medium text-secondary">PIN type</label>
           <div className="grid grid-cols-2 gap-2">
-            {(Object.keys(PIN_TYPE_LABELS) as PinType[]).map((t) => (
+            {availablePinTypes.map((t) => (
               <button type="button" key={t} onClick={() => setPinType(t)}
                 className={`rounded-md border py-2 text-sm font-medium ${pinType === t ? "border-primary bg-primary/10 text-primary" : "border-border text-secondary"}`}>
                 {PIN_TYPE_LABELS[t]}
@@ -175,9 +211,7 @@ export default function ExamPinPage() {
             ))}
           </div>
           <p className="mt-1 text-xs text-secondary/70">
-            {pinType === "registration"
-              ? "Used to register for the exam, before it's written."
-              : "Used to check your result, after it's released."}
+            {PIN_TYPE_DESCRIPTIONS[pinType]}
           </p>
         </div>
 

@@ -168,11 +168,28 @@ function classifyExamPinType(rawText: string): "registration" | "result_checker"
     return "result_checker"
   }
 
+  // Mock-only products ("UTME (Mock Only)") are a THIRD, distinct
+  // JAMB product — a mock exam only, with no real registration and no
+  // result-checking capability — not a cheaper variant of
+  // "registration". Only two logical codes exist for exam_pin
+  // (registration / result_checker, see comment above), so there is
+  // nowhere correct to file a mock-only product. Previously "mock" was
+  // folded into the registration branch below, which meant
+  // ClubKonnect's "UTME (Mock Only)" (₦3,500) collided with real
+  // "UTME PIN" (₦4,700) and "UTME PIN (without mock)" (₦7,200) as the
+  // same plan_code — and, being the cheapest of the three, silently
+  // won the "cheapest" mapping customers actually get charged against
+  // when they tap "Registration PIN". Reject it outright (counts as
+  // skipped upstream) rather than ever let it match "registration".
+  if (/\bmock\s*(only)?\b/.test(text) && !/registration|reg\s*-?pin|\bde\b|direct\s*entry/.test(text)) {
+    return null
+  }
+
   // Registration / direct-entry wording — used to register for or
   // sit the exam. JAMB's registration-style products are often
   // labeled "DE" (Direct Entry), "UTME", or "Registration" rather
   // than the word "registration" itself.
-  if (/registration|reg\s*-?pin|\bde\b|direct\s*entry|\butme\b|mock/.test(text)) {
+  if (/registration|reg\s*-?pin|\bde\b|direct\s*entry|\butme\b/.test(text)) {
     return "registration"
   }
 

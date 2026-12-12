@@ -156,7 +156,26 @@ function canonicalizedPlanCode(label: string, networkOrBiller: string, serviceTy
 // the provider doesn't give a clean separate field for it.
 const EXAM_BOARDS = ["WAEC", "NECO", "JAMB", "NABTEB"]
 
-function classifyExamPinType(rawText: string): "registration" | "result_checker" | null {
+// JAMB sells FOUR distinct real-world products where other boards only
+// sell two (registration PIN / result-checker PIN): a bare UTME
+// registration PIN, the same PIN bundled with a mock exam, a
+// registration PIN explicitly WITHOUT a mock exam, and a mock-exam-only
+// product with no registration at all. These are genuinely different
+// things a customer buys, not price tiers of the same product, so they
+// get their own logical codes (used only for JAMB; WAEC/NECO/NABTEB
+// still classify as plain "registration"/"result_checker" below) rather
+// than being forced into the single "registration" slot, which
+// previously meant only one of the four could ever be mapped/sold at a
+// time (see history above this function — "mock" used to be folded
+// into "registration" outright, which let the cheapest of the three
+// mock-adjacent products silently win the one "registration" slot).
+export type ExamPinType =
+  | "registration"
+  | "registration_with_mock"
+  | "mock_only"
+  | "result_checker"
+
+function classifyExamPinType(rawText: string): ExamPinType | null {
   const text = rawText.toLowerCase()
 
   // Result-checker / scratch-card wording — used AFTER the exam to
@@ -168,28 +187,44 @@ function classifyExamPinType(rawText: string): "registration" | "result_checker"
     return "result_checker"
   }
 
-  // Mock-only products ("UTME (Mock Only)") are a THIRD, distinct
-  // JAMB product — a mock exam only, with no real registration and no
-  // result-checking capability — not a cheaper variant of
-  // "registration". Only two logical codes exist for exam_pin
-  // (registration / result_checker, see comment above), so there is
-  // nowhere correct to file a mock-only product. Previously "mock" was
-  // folded into the registration branch below, which meant
-  // ClubKonnect's "UTME (Mock Only)" (₦3,500) collided with real
-  // "UTME PIN" (₦4,700) and "UTME PIN (without mock)" (₦7,200) as the
-  // same plan_code — and, being the cheapest of the three, silently
-  // won the "cheapest" mapping customers actually get charged against
-  // when they tap "Registration PIN". Reject it outright (counts as
-  // skipped upstream) rather than ever let it match "registration".
-  if (/\bmock\s*(only)?\b/.test(text) && !/registration|reg\s*-?pin|\bde\b|direct\s*entry/.test(text)) {
+  const hasMock = /\bmock\b/.test(text)
+  const hasWithoutMock = /without\s*mock|no\s*mock|excl(uding|\.)?\s*mock/.test(text)
+  const hasRegistrationWording = /registration|reg\s*-?pin|\bde\b|direct\s*entry|\butme\b/.test(text)
+
+  // "UTME PIN (without mock)" contains the word "mock" but explicitly
+  // excludes it — must be checked first so it doesn't fall into either
+  // mock branch below. It's a plain registration PIN.
+  if (hasWithoutMock && hasRegistrationWording) {
+    return "registration"
+  }
+
+  // Mock-only products ("UTME (Mock Only)") — a mock exam only, no
+  // registration at all. Must be checked before the "with mock" branch
+  // below, since "UTME (Mock Only)" also matches \butme\b.
+  if (hasMock && /\bonly\b/.test(text)) {
+    return "mock_only"
+  }
+
+  // Registration bundled with a mock exam ("UTME PIN (with mock)") —
+  // still a real registration PIN, just bundled, so it's priced/sold
+  // separately from the bare registration PIN below.
+  if (hasMock && hasRegistrationWording) {
+    return "registration_with_mock"
+  }
+
+  // A bare "mock" mention with no registration wording and no "only"
+  // (shouldn't normally occur, but if it does, there's no safe slot
+  // for it — reject rather than guess).
+  if (hasMock) {
     return null
   }
 
   // Registration / direct-entry wording — used to register for or
   // sit the exam. JAMB's registration-style products are often
   // labeled "DE" (Direct Entry), "UTME", or "Registration" rather
-  // than the word "registration" itself.
-  if (/registration|reg\s*-?pin|\bde\b|direct\s*entry|\butme\b/.test(text)) {
+  // than the word "registration" itself. Plain "UTME PIN" (no mock
+  // wording at all) lands here too — the bare registration PIN.
+  if (hasRegistrationWording) {
     return "registration"
   }
 

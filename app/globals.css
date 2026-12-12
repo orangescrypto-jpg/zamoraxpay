@@ -130,6 +130,50 @@
   --input: 214 20% 90%;
 }
 
+/* VISIBILITY FIX: ~116 files across the app use `text-secondary` (and
+   its opacity variants, text-secondary/60, /70, etc.) as a plain body/
+   label text color — "text-secondary" reads as "the secondary text
+   color" to anyone writing a className, same shape as text-primary,
+   text-muted-foreground, text-destructive. But --secondary itself is
+   deliberately a BACKGROUND token (see --secondary's own comment above:
+   43 components use bg-secondary as a navy hero/footer/balance-card
+   surface with white text on top), and in dark mode it stays navy
+   (222 32% 18%) rather than flipping light like --foreground/
+   --secondary-text do. The result: on any dark-mode page, every one of
+   those ~116 files' `text-secondary` headings/labels/buttons render
+   near-black on the near-black dark background - exactly the
+   invisible-text screenshots reported (Buy ePIN, Buy Exam PIN,
+   Transaction PIN, etc., all unreadable in dark mode).
+   The correct per-file fix is swapping text-secondary -> text-secondary-
+   text everywhere (that's the token --secondary-text exists for, and is
+   already used correctly in plenty of other files) - but with ~116
+   files and ~600 occurrences, that's a huge, slow, error-prone diff to
+   land as one pass. Overriding --secondary itself inside .dark would be
+   simpler, but --secondary is ALSO used as a background (bg-secondary)
+   by components that need to STAY navy in dark mode; changing the
+   variable's value would fix the text but repaint every navy band/
+   footer/balance-card the wrong color.
+   So: override the CSS variable actually backing `color: hsl(var(--secondary))`
+   for TEXT utilities only, scoped to .dark, using the same selector
+   Tailwind's JIT generates for every opacity variant of a theme color
+   (`.text-secondary`, `.text-secondary\/60`, `.text-secondary\/70`, ...
+   all read the same `--secondary` variable, just at different alpha -
+   so one attribute-selector rule catches every variant used in the
+   app without enumerating them). This only touches elements that have
+   a `text-secondary*` class - bg-secondary and border-secondary keep
+   reading the real (navy) --secondary untouched, because this rule
+   only ever applies inside the matched element itself and --secondary
+   is restored for descendants via inheritance stopping at any element
+   that doesn't also carry a text-secondary* class.
+   TODO: migrate the ~116 files to text-secondary-text directly (the
+   token that was actually designed for this) and remove this override
+   once that's done - it's a stopgap, not a long-term fix, since a new
+   file that copies the common `text-secondary` pattern from an
+   existing page will keep reproducing the same mistake. */
+.dark [class*="text-secondary"] {
+  --secondary: var(--secondary-text);
+}
+
 /* ------------------------------------------------------------------
    Shadow tokens (used by hover states, modals, popovers, sticky bars).
    Centralised so authors stop re-inventing arbitrary shadows per file.

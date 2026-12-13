@@ -25,9 +25,9 @@ export async function POST(req: NextRequest) {
       if (!amountKobo) {
         return NextResponse.json({ error: "amountKobo is required for bulk airtime" }, { status: 400 })
       }
-      const MIN_AIRTIME_KOBO = 5000 // ₦50 minimum — same floor as the single-purchase route
+      const MIN_AIRTIME_KOBO = 10000 // ₦100 minimum — same floor as the single-purchase route (see app/api/vtu/airtime/route.ts)
       if (amountKobo < MIN_AIRTIME_KOBO) {
-        return NextResponse.json({ error: "Minimum airtime purchase is ₦50" }, { status: 400 })
+        return NextResponse.json({ error: "Minimum airtime purchase is ₦100" }, { status: 400 })
       }
       params = {
         userId: auth.uid,

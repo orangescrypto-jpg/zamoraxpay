@@ -13,9 +13,15 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "network, phone, amountKobo, and transactionPin are required" }, { status: 400 })
     }
 
-    const MIN_AIRTIME_KOBO = 5000 // ₦50 minimum
+    // ₦100 minimum — raised from ₦50 because Inlomax (one of the
+    // fallback providers in the chain) rejects anything below ₦100
+    // with "Minimum airtime topup is NGN100". Keeping a single
+    // app-wide floor above every enabled provider's own minimum is
+    // simpler than per-provider validation before routing, and avoids
+    // a debit-then-refund round trip whenever Inlomax is tried.
+    const MIN_AIRTIME_KOBO = 10000 // ₦100 minimum
     if (amountKobo < MIN_AIRTIME_KOBO) {
-      return NextResponse.json({ error: "Minimum airtime purchase is ₦50" }, { status: 400 })
+      return NextResponse.json({ error: "Minimum airtime purchase is ₦100" }, { status: 400 })
     }
 
     const result = await runPurchaseFlow({

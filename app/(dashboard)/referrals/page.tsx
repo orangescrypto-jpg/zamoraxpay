@@ -1,382 +1,252 @@
-// app/(dashboard)/services/airtime/page.tsx
+// app/(dashboard)/referrals/page.tsx
 "use client"
 
-import { useCallback, useEffect, useState } from "react"
-import Link from "next/link"
-import { useOrderStatusPolling } from "@/hooks/useOrderStatusPolling"
-import { useWalletBalance } from "@/hooks/useWalletBalance"
-import { useSearchParams } from "next/navigation"
+import { useEffect, useState } from "react"
+import { Users, Copy, Check, Gift, Share2 } from "lucide-react"
 import { createClient } from "@/src/services/providers/supabase/client"
 import { formatNaira } from "@/lib/utils"
-import { useAuth } from "@/hooks/useAuth"
-import { detectNetwork, matchesSelectedNetwork, type NetworkName } from "@/lib/networkDetect"
-import { PurchaseReviewDialog } from "@/components/dashboard/PurchaseReviewDialog"
-import { ResultBanner } from "@/components/ui/result-banner"
-import { AmountChips } from "@/components/ui/amount-chips"
-import { PinKeypad } from "@/components/ui/pin-keypad"
-import { normalizeNgPhone } from "@/lib/phoneNormalize"
-import { RecentPhoneChips } from "@/components/ui/recent-phone-chips"
-import { pushRecentPhone } from "@/lib/recentPhones"
 
-const NETWORKS: NetworkName[] = ["MTN", "Airtel", "Glo", "9mobile"]
+interface Referral {
+  id: string
+  bonus_awarded: number
+  bonus_kobo: number
+  awarded_at: string | null
+  claimed: number
+  claimed_at: string | null
+  created_at: string
+}
 
-export default function AirtimePage() {
-  const { user } = useAuth()
-  const searchParams = useSearchParams()
-  const [network, setNetwork] = useState<NetworkName>(() => {
-    if (typeof window === "undefined") return NETWORKS[0]
-    try {
-      const saved = localStorage.getItem("zamoraxpay:last-airtime-network")
-      if (saved && (NETWORKS as string[]).includes(saved)) return saved as NetworkName
-    } catch {}
-    return NETWORKS[0]
-  })
-  const [phone, setPhone] = useState("")
-  // Remember last selected network (local only)
-  function selectNetwork(n: NetworkName) {
-    setNetwork(n)
-    try { localStorage.setItem("zamoraxpay:last-airtime-network", n) } catch {}
-  }
+interface ReferralData {
+  referralCode: string | null
+  bonusPerReferralKobo: number
+  totalReferrals: number
+  totalEarnedKobo: number
+  unclaimedKobo: number
+  referrals: Referral[]
+}
 
-  // Deep-link support: /dashboard/services/airtime?network=MTN&phone=0801...
-  // Pre-fills the form from share links or "Buy again" shortcuts on the
-  // homepage. Lives at the top-level of the component (not inside
-  // selectNetwork) so it runs on mount - the previous version nested this
-  // useEffect inside selectNetwork, which silently broke deep-linking.
-  useEffect(() => {
-    const n = searchParams.get("network")
-    if (n && (NETWORKS as string[]).includes(n)) selectNetwork(n as NetworkName)
-    const ph = searchParams.get("phone")
-    if (ph) setPhone(normalizeNgPhone(ph))
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchParams])
-  // Pre-fill with the user's own registered number for the common case
-  // (buying for self) - still a plain editable input, so switching to
-  // someone else's number just means typing over it.
-  useEffect(() => {
-    if (user?.phone && phone === "") setPhone(user.phone)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user?.phone])
-  const [amount, setAmount] = useState("")
-  const [pin, setPin] = useState("")
-  const [loading, setLoading] = useState(false)
-  const [reviewOpen, setReviewOpen] = useState(false)
-  const [result, setResult] = useState<{
-    success: boolean
-    message: string
-    /** Set when the order is pending - drives the live status poller. */
-    orderId?: string
-    isPending?: boolean
-  } | null>(null)
-  // Set when the server rejects the purchase because the number and
-  // selected network don't match. This is a hard gate, not a dismissible
-  // dialog - the user must explicitly tick a checkbox acknowledging the
-  // mismatch and resubmit before the purchase is retried with
-  // confirmNetworkMismatch: true. Cleared whenever network or phone
-  // changes, so an old confirmation can't silently carry over to a
-  // different number.
-  const [networkConfirmNeeded, setNetworkConfirmNeeded] = useState<{ detected: string | null } | null>(null)
-  const [ackMismatch, setAckMismatch] = useState(false)
+export default function ReferralsPage() {
+  const [data, setData] = useState<ReferralData | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [copied, setCopied] = useState(false)
+  const [claiming, setClaiming] = useState(false)
+  const [claimResult, setClaimResult] = useState<{ success: boolean; message: string } | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [shareError, setShareError] = useState<string | null>(null)
 
-  // BALANCE AWARENESS (audit finding): show the wallet balance on the
-  // sticky bar and warn before the PIN round-trip when the typed amount
-  // exceeds it. 30s client-side cache; refreshed after a purchase.
-  const { balanceKobo, loading: balanceLoading, refresh: refreshBalance } = useWalletBalance()
-  const amountKobo = amount ? Math.round(parseFloat(amount) * 100) : null
-  const balanceTooLow =
-    balanceKobo > 0 && amountKobo != null && amountKobo >= 10000 && amountKobo > balanceKobo
-
-  const networkMismatch = phone.length > 0 && !matchesSelectedNetwork(phone, network)
-  const detected = detectNetwork(phone)
-
-  useEffect(() => {
-    setNetworkConfirmNeeded(null)
-    setAckMismatch(false)
-  }, [network, phone])
-
-  // LIVE STATUS (audit finding: no live purchase status): poll until a
-  // pending order resolves, updating the banner in place.
-  const authHeader = useCallback(async () => {
+  async function getAuthHeader() {
     const supabase = createClient()
     const { data: { session } } = await supabase.auth.getSession()
-    return { Authorization: `Bearer ${session?.access_token ?? ""}` }
-  }, [])
-  const { order: polledOrder, polling: statusPolling, timedOut: statusTimedOut } = useOrderStatusPolling(
-    result?.isPending && result.orderId ? result.orderId : null,
-    authHeader,
-    (resolved) => {
-      setResult((current) =>
-        current && current.orderId === resolved.id
-          ? {
-              success: resolved.status === "success" || resolved.status === "refunded",
-              isPending: false,
-              orderId: resolved.id,
-              message:
-                resolved.status === "success"
-                  ? "Purchase confirmed - your airtime has been delivered."
-                  : resolved.status === "refunded"
-                    ? "This purchase could not be completed and your wallet has been refunded."
-                    : (resolved.failureReason ?? "The purchase failed."),
-            }
-          : current,
-      )
-    },
-  )
+    return { Authorization: `Bearer ${session?.access_token}` }
+  }
 
-  async function submitPurchase(confirmNetworkMismatch: boolean) {
-    if (loading) return
+  async function load() {
     setLoading(true)
-    setResult(null)
+    setLoadError(null)
     try {
-      const supabase = createClient()
-      const { data: { session } } = await supabase.auth.getSession()
-      if (!session?.access_token) throw new Error("Your session has expired. Sign in again to continue.")
-
-      const res = await fetch("/api/vtu/airtime", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.access_token}` },
-        body: JSON.stringify({
-          network,
-          phone: phone.trim(),
-          amountKobo: Math.round(parseFloat(amount) * 100),
-          transactionPin: pin,
-          confirmNetworkMismatch,
-        }),
-      })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok && !data.requiresNetworkConfirmation) {
-        throw new Error(data.message ?? data.error ?? "Airtime purchase could not be completed.")
-      }
-
-      if (data.requiresNetworkConfirmation) {
-        setNetworkConfirmNeeded({ detected: data.detectedNetwork ?? null })
-        return
-      }
-
-      setResult({
-        success: Boolean(data.success),
-        message: data.message ?? data.error ?? "The purchase could not be completed.",
-        orderId: data.orderId,
-        isPending: Boolean(data.isPending),
-      })
-      if (data.success) {
-        pushRecentPhone(phone.trim())
-        setPhone("")
-        setAmount("")
-        setPin("")
-        setNetworkConfirmNeeded(null)
-        setAckMismatch(false)
-        void refreshBalance()
-      }
+      const headers = await getAuthHeader()
+      const res = await fetch("/api/referrals", { headers })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(json.error ?? json.message ?? "Could not load referral details.")
+      setData(json)
     } catch (err) {
-      setResult({ success: false, message: err instanceof Error ? err.message : "Airtime purchase failed. Please try again." })
+      setLoadError(err instanceof Error ? err.message : "Could not load referral details.")
     } finally {
       setLoading(false)
     }
   }
 
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault()
-    setResult(null)
+  useEffect(() => {
+    load()
+  }, [])
 
-    if (parseFloat(amount) < 100) {
-      setResult({ success: false, message: "Minimum airtime purchase is ₦100" })
-      return
+  async function handleClaim() {
+    if (claiming) return
+    setClaiming(true)
+    setClaimResult(null)
+    try {
+      const headers = await getAuthHeader()
+      const res = await fetch("/api/rewards/claim", {
+        method: "POST",
+        headers: { ...headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ source: "referral" }),
+      })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(json.error ?? json.message ?? "Could not claim the referral bonus.")
+      setClaimResult({ success: Boolean(json.success), message: json.message ?? (json.success ? "Bonus claimed successfully." : "The bonus could not be claimed.") })
+      if (json.success) await load()
+    } catch (err) {
+      setClaimResult({ success: false, message: err instanceof Error ? err.message : "Could not claim the referral bonus." })
+    } finally {
+      setClaiming(false)
     }
-
-    // If we already went through the mismatch confirmation for this
-    // exact (network, phone), require the checkbox before showing review.
-    if (networkConfirmNeeded && !ackMismatch) return
-    setReviewOpen(true)
   }
 
-  async function confirmPurchaseReview() {
-    setReviewOpen(false)
-    await submitPurchase(Boolean(networkConfirmNeeded))
+  const referralLink =
+    data?.referralCode && typeof window !== "undefined"
+      ? `${window.location.origin}/signup?ref=${data.referralCode}`
+      : ""
+
+  async function handleCopy() {
+    if (!referralLink) return
+    setShareError(null)
+    try {
+      await navigator.clipboard.writeText(referralLink)
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 2000)
+    } catch {
+      setShareError("Could not copy automatically. Select and copy the referral link above.")
+    }
+  }
+
+  async function handleShare() {
+    if (!referralLink) return
+    setShareError(null)
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: "Join ZamoraxPay", url: referralLink })
+      } catch (err) {
+        if (err instanceof Error && err.name !== "AbortError") setShareError("Sharing is unavailable right now. You can copy the link instead.")
+      }
+    } else {
+      await handleCopy()
+    }
   }
 
   return (
-    <div className="container max-w-md py-8">
-      <h1 className="mb-6 text-2xl font-heading font-bold text-secondary-text">Buy Airtime</h1>
+    <div className="mx-auto max-w-3xl px-4 py-8">
+      <h1 className="text-2xl font-bold text-primary">Refer & earn</h1>
+      <p className="mt-1 text-sm text-secondary">
+        Share your link. You earn a bonus when someone you refer completes their first
+        purchase.
+      </p>
 
-      {result && (
-        <ResultBanner
-          className="mb-4"
-          variant={result.isPending ? "warning" : result.success ? "success" : "error"}
-          title={
-            result.isPending
-              ? statusPolling
-                ? "Processing your purchase…"
-                : "Almost there"
-              : result.success
-                ? "Success"
-                : "Purchase failed"
-          }
-          message={
-            result.isPending
-              ? statusTimedOut
-                ? "This is taking longer than usual. Your order is safe - we'll keep resolving it in the background and it will appear in your history. No need to stay on this page."
-                : "Your order was accepted and is being delivered. This page updates automatically - you don't need to refresh."
-              : result.message
-          }
-          onDismiss={() => setResult(null)}
-        />
-      )}
-      {result?.isPending && polledOrder?.status === "pending" && (
-        <p className="mb-4 flex items-center gap-2 text-xs text-muted-foreground" aria-live="polite">
-          <span className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-border border-t-primary" aria-hidden="true" />
-          Checking delivery status…
+      {loadError && <div role="alert" className="mt-4 rounded-xl border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{loadError} <button type="button" onClick={load} className="ml-2 font-semibold underline">Try again</button></div>}
+
+      <div className="mt-6 overflow-hidden rounded-2xl bg-gradient-to-br from-emerald-600 to-emerald-800 p-6 text-white shadow-lg shadow-emerald-900/10">
+        <div className="flex items-center gap-2 text-sm font-medium text-emerald-100">
+          <Gift className="h-4 w-4" />
+          Bonus per successful referral
+        </div>
+        <p className="mt-2 text-3xl font-bold tracking-tight">
+          {loading ? "…" : formatNaira(data?.bonusPerReferralKobo ?? 0)}
         </p>
-      )}
-
-      <form onSubmit={handleSubmit} className={`space-y-4 ${result && !result.success ? "zpx-shake" : ""}`}>
-        <div>
-          <label className="mb-1 block text-sm font-medium text-secondary-text">Network</label>
-          <div className="grid grid-cols-4 gap-2">
-            {NETWORKS.map((n) => (
-              <button
-                type="button"
-                key={n}
-                onClick={() => selectNetwork(n)}
-                className={`rounded-md border py-2 text-sm font-medium transition active:scale-95 ${
-                  network === n ? "border-primary bg-primary/10 text-primary" : "border-border text-secondary-text"
-                }`}
-              >
-                {n}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div>
-          <div className="mb-1 flex items-center justify-between">
-            <label className="text-sm font-medium text-secondary-text">Phone number</label>
-            {user?.phone && phone !== user.phone && (
-              <button
-                type="button"
-                onClick={() => setPhone(user.phone!)}
-                className="text-xs font-medium text-primary underline"
-              >
-                Use my number
-              </button>
-            )}
-          </div>
-          <input
-            required
-            type="tel"
-            value={phone}
-            onChange={(e) => setPhone(normalizeNgPhone(e.target.value))}
-            onPaste={(e) => {
-              e.preventDefault()
-              const text = e.clipboardData.getData("text")
-              setPhone(normalizeNgPhone(text))
-            }}
-            placeholder="08012345678"
-            className={`w-full rounded-md border px-3 py-2 text-sm ${
-              networkMismatch ? "border-destructive" : "border-border"
-            }`}
-          />
-          {user?.phone && phone === user.phone && (
-            <p className="mt-1 text-xs text-muted-foreground">Buying for yourself. Edit the number above to buy for someone else.</p>
-          )}
-          <RecentPhoneChips onSelect={setPhone} />
-          {networkMismatch ? (
-            <p className="mt-1 text-xs text-destructive">
-              This looks like a {detected} number, but you selected {network}. Double-check before you pay.
-            </p>
-          ) : (
-            phone.length >= 4 && (
-              <p className="mt-1 text-xs text-muted-foreground">
-                {detected ? `Detected network: ${detected}` : "Network not recognized from this prefix. You can still proceed"}
-              </p>
-            )
-          )}
-        </div>
-
-        <div>
-          <label className="mb-1 block text-sm font-medium text-secondary-text">Amount (₦)</label>
-          <input
-            required
-            type="number"
-            min={100}
-            value={amount}
-            onChange={(e) => setAmount(e.target.value)}
-            className="w-full rounded-md border border-border px-3 py-2 text-sm"
-          />
-          <p className="mt-1 text-xs text-muted-foreground">Minimum airtime purchase is ₦100.</p>
-          <AmountChips className="mt-3" value={amount} onSelect={(n) => setAmount(String(n))} />
-        </div>
-
-        <div>
-          <label className="mb-2 block text-sm font-medium text-secondary-text">Transaction PIN</label>
-          <PinKeypad value={pin} onChange={setPin} disabled={loading} />
-        </div>
-
-        {networkConfirmNeeded && (
-          <div className="rounded-md border border-destructive bg-destructive/10 p-3">
-            <p className="text-sm font-medium text-destructive">
-              This number looks like it's on {networkConfirmNeeded.detected ?? "a different network"}, not {network}.
-              Airtime sent to the wrong network cannot be refunded.
-            </p>
-            <label className="mt-2 flex items-start gap-2 text-sm text-secondary-text">
-              <input
-                type="checkbox"
-                checked={ackMismatch}
-                onChange={(e) => setAckMismatch(e.target.checked)}
-                className="mt-0.5"
-              />
-              I've checked the number and want to buy {network} airtime for it anyway.
-            </label>
-          </div>
-        )}
-
-        <div className="zpx-sticky-pay pt-2">
-        <p className="mb-2 text-center text-xs text-muted-foreground">
-          You pay <span className="font-semibold text-secondary-text dark:text-foreground">{amount && parseFloat(amount) >= 50 ? `₦${parseFloat(amount).toLocaleString("en-NG")}` : "N/A"}</span>
-          {!balanceLoading && (
-            <span className="ml-1">· Balance <span className={balanceTooLow ? "font-semibold text-destructive" : "font-semibold"}>{formatNaira(balanceKobo)}</span></span>
-          )}
+        <p className="mt-1 text-xs text-emerald-100/80">
+          Claim it from the Rewards page once earned. Usable for purchases and transfers, it can&apos;t be refunded.
         </p>
-        {balanceTooLow && (
-          <p className="mb-2 text-center text-xs text-amber-800 dark:text-amber-200">
-            Short by {formatNaira((amountKobo ?? 0) - balanceKobo)} -{" "}
-            <Link href="/wallet" className="font-semibold text-primary underline underline-offset-2">fund your wallet</Link>
+
+        <div className="mt-5 rounded-xl bg-white/10 p-3">
+          <p className="text-xs font-medium text-emerald-100">Your referral link</p>
+          <p className="mt-1 break-all text-sm font-medium">
+            {loading ? "…" : referralLink || "Sign in to get your link"}
           </p>
-        )}
-        <button
-          type="submit"
-          disabled={loading || (!!networkConfirmNeeded && !ackMismatch) || phone.length < 11 || !amount || parseFloat(amount) < 50 || pin.length !== 4}
-          className="w-full rounded-md bg-primary py-2.5 text-sm font-medium text-primary-foreground disabled:opacity-50"
-        >
-          {loading ? (
-            // Optimistic processing state: show the amount + recipient
-            // so the user knows exactly what's in flight. Much better
-            // than a generic "Processing..." that could mean anything.
-            <span className="flex items-center justify-center gap-2">
-              <svg className="h-3.5 w-3.5 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                <circle cx="12" cy="12" r="10" stroke="currentColor" strokeOpacity="0.25" strokeWidth="3" />
-                <path d="M22 12a10 10 0 0 1-10 10" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
-              </svg>
-              Sending ₦{parseFloat(amount).toLocaleString("en-NG")} to {phone.slice(-4).padStart(phone.length, "•")}
-            </span>
-          ) : networkConfirmNeeded ? "Confirm and buy anyway" : "Buy airtime"}
-        </button>
         </div>
-      </form>
-      <PurchaseReviewDialog
-        open={reviewOpen}
-        title="Review airtime purchase"
-        description="Confirm the network, phone number, and amount before continuing."
-        rows={[
-          { label: "Network", value: network },
-          { label: "Phone number", value: phone.trim() },
-          { label: "Amount", value: amount.trim() ? formatNaira(Math.round(Number(amount) * 100)) : "Not provided" },
-        ]}
-        confirmLabel="Continue to purchase"
-        loading={loading}
-        onConfirm={confirmPurchaseReview}
-        onCancel={() => setReviewOpen(false)}
-      />
+
+        <div className="mt-4 flex gap-3">
+          <button
+            onClick={handleCopy}
+            disabled={!referralLink}
+            className="inline-flex items-center gap-1.5 rounded-full bg-white px-4 py-2 text-sm font-semibold text-emerald-700 hover:bg-emerald-50 disabled:opacity-50"
+          >
+            {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+            {copied ? "Copied" : "Copy link"}
+          </button>
+          <button
+            onClick={handleShare}
+            disabled={!referralLink}
+            className="inline-flex items-center gap-1.5 rounded-full border border-white/40 px-4 py-2 text-sm font-semibold text-white hover:bg-white/10 disabled:opacity-50"
+          >
+            <Share2 className="h-4 w-4" />
+            Share
+          </button>
+        </div>
+      </div>
+
+      {shareError && <p role="status" className="mt-3 text-sm text-amber-700">{shareError}</p>}
+
+      <div className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div className="rounded-xl border border-border bg-white p-4">
+          <div className="flex items-center gap-2 text-xs font-medium text-secondary">
+            <Users className="h-4 w-4" />
+            Total referrals
+          </div>
+          <p className="mt-1 text-2xl font-bold text-primary">
+            {loading ? "…" : data?.totalReferrals ?? 0}
+          </p>
+        </div>
+        <div className="rounded-xl border border-border bg-white p-4">
+          <div className="flex items-center gap-2 text-xs font-medium text-secondary">
+            <Gift className="h-4 w-4" />
+            Total earned
+          </div>
+          <p className="mt-1 text-2xl font-bold text-primary">
+            {loading ? "…" : formatNaira(data?.totalEarnedKobo ?? 0)}
+          </p>
+        </div>
+      </div>
+
+      <div className="mt-4 flex items-center justify-between rounded-xl border border-border bg-white p-4">
+        <div>
+          <p className="text-xs font-medium text-secondary">Unclaimed referral bonus</p>
+          <p className="mt-1 text-lg font-bold text-primary">
+            {loading ? "…" : formatNaira(data?.unclaimedKobo ?? 0)}
+          </p>
+        </div>
+        <button
+          onClick={handleClaim}
+          disabled={loading || claiming || !data?.unclaimedKobo}
+          className="inline-flex items-center gap-1.5 rounded-full bg-emerald-700 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {claiming ? "Claiming..." : "Claim to wallet"}
+        </button>
+      </div>
+
+      {claimResult && (
+        <p className={`mt-3 text-sm ${claimResult.success ? "text-emerald-700" : "text-amber-800"}`}>
+          {claimResult.message}
+        </p>
+      )}
+
+      <div className="mt-8">
+        <h2 className="text-lg font-semibold text-primary">Referral history</h2>
+        <div className="mt-3 divide-y divide-border rounded-xl border border-border bg-white shadow-sm">
+          {loading ? (
+            <p className="p-4 text-sm text-secondary">Loading…</p>
+          ) : !data?.referrals.length ? (
+            <div className="flex flex-col items-center gap-2 p-8 text-center">
+              <Users className="h-8 w-8 text-gray-300" />
+              <p className="text-sm text-secondary">
+                No referrals yet. Share your link to start earning.
+              </p>
+            </div>
+          ) : (
+            data.referrals.map((r) => (
+              <div key={r.id} className="flex items-center justify-between p-4">
+                <div>
+                  <p className="text-sm font-medium text-primary">
+                    {r.bonus_awarded ? "Bonus earned" : "Pending first purchase"}
+                  </p>
+                  <p className="text-xs text-secondary">
+                    Joined {new Date(r.created_at).toLocaleDateString()}
+                  </p>
+                </div>
+                <div className="text-right">
+                  <p
+                    className={`text-sm font-medium ${
+                      r.bonus_awarded ? "text-emerald-600" : "text-amber-600"
+                    }`}
+                  >
+                    {r.bonus_awarded ? formatNaira(r.bonus_kobo) : "Not yet"}
+                  </p>
+                  {r.bonus_awarded ? (
+                    <p className="text-xs text-secondary">{r.claimed ? "Claimed" : "Unclaimed"}</p>
+                  ) : null}
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      </div>
     </div>
   )
 }

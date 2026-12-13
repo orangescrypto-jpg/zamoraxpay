@@ -11,6 +11,11 @@ export async function POST(req: NextRequest) {
 
   try {
     const credentials = await getVtuProviderCredentials("inlomax")
+    // syncInlomaxPlans also writes credentials.airtimeServiceIds (the
+    // network -> serviceID map the purchase adapter needs for
+    // airtime — see providerPlanSync.ts) as a side effect, so the
+    // "Credentials set" admin toggle doesn't need its own manual
+    // field for this.
     const result = await syncInlomaxPlans(auth.uid, credentials)
     await reconcilePricingFromMappings("data", auth.uid)
     await reconcilePricingFromMappings("cable", auth.uid)

@@ -44,6 +44,7 @@ import {
   type PlanMappingInput,
 } from "@/src/services/providerPlanMappings"
 import { canonicalPlanKey, parsePlanIdentity } from "@/src/services/planNormalization"
+import { updateVtuProviderConfig } from "@/src/services/config"
 
 // Every sync function below calls a provider's HTTP API and expects
 // JSON back. When a provider is down, the base URL is wrong, or the
@@ -292,6 +293,11 @@ export interface PlanSyncResult {
   created: number
   updated: number
   skipped: number
+  // Only set by syncInlomaxPlans — how many network -> serviceID
+  // entries were written to credentials.airtimeServiceIds. Not part
+  // of fetched/created/updated/skipped since those count
+  // provider_plan_mappings rows, and airtime writes no rows there.
+  airtimeServiceIdsSynced?: number
 }
 
 export async function syncClubkonnectDataPlans(
@@ -1303,12 +1309,27 @@ export async function syncPairgateCablePlans(
 // response shape:
 //   { status, message, data: { airtime, dataPlans, cablePlans, electricity, education } }
 //
-// Only dataPlans, cablePlans, and education are synced here — these
-// are genuine per-item catalogs with their own serviceID + price.
-// airtime and electricity are flat percentage discounts off
-// face value (see adapter comment), same non-catalog shape as
-// ClubKonnect/VTUGate's airtime and electricity, so those stay
-// configured manually via pricing_rules rather than synced here.
+// dataPlans, cablePlans, and education are synced here as genuine
+// per-item catalogs with their own serviceID + price. electricity
+// is a flat percentage discount off face value (see adapter
+// comment), same non-catalog shape as ClubKonnect/VTUGate's
+// electricity, so it stays configured manually via pricing_rules
+// rather than synced here.
+//
+// airtime is different: it IS a flat percentage discount off face
+// value like electricity (no per-amount catalog), but unlike
+// electricity, Inlomax's airtime purchase endpoint still requires a
+// per-network serviceID (confirmed live: sending the plain network
+// slug like "mtn" as serviceID fails with "Service ID is
+// incorrect" — Inlomax's airtime serviceIDs are provider-specific
+// codes, not the network name itself). So there's nothing to price
+// here, but the airtime block's { network, serviceID } pairs from
+// this same /services response ARE synced below — not into
+// provider_plan_mappings (airtime has no plan code to key on), but
+// into the inlomax provider's own credentials_json, under
+// airtimeServiceIds, as { "mtn": "<serviceID>", ... }. The adapter
+// (inlomax.ts) reads that map at purchase time instead of sending
+// req.networkOrBiller straight through.
 function parseInlomaxCurrency(raw: unknown): number {
   // Inlomax's amounts are sometimes comma-formatted strings (e.g.
   // "4,000.00" on cablePlans) and sometimes plain numbers/numeric
@@ -1429,5 +1450,42 @@ export async function syncInlomaxPlans(
   created += written.created
   updated += written.updated
 
-  return { fetched, created, updated, skipped }
+  // Airtime — { network, serviceID } per Inlomax's /services response
+  // (field name confirmed live as "network"; serviceID field name has
+  // been seen as both "serviceID" and "serviceId" across Inlomax's
+  // docs revisions, so both are accepted defensively). No price here
+  // (airtime is a flat discount, not a catalog) — only the
+  // network -> serviceID mapping the purchase adapter actually needs.
+  // Keyed lowercase to match req.networkOrBiller as sent by the
+  // frontend ("mtn", "glo", "airtel", "9mobile"), NOT NETWORK_LABEL's
+  // display-case keys (those are for data/cable/exam_pin mappings,
+  // which key by the canonical display label instead).
+  const airtime: any[] = Array.isArray(data.airtime) ? data.airtime : []
+  fetched += airtime.length
+  const airtimeServiceIds: Record<string, string> = {}
+  for (const entry of airtime) {
+    const network = String(entry.network ?? entry.Network ?? "").toLowerCase().trim()
+    const serviceId = String(entry.serviceID ?? entry.serviceId ?? "").trim()
+    if (!network || !serviceId) {
+      skipped++
+      continue
+    }
+    airtimeServiceIds[network] = serviceId
+  }
+
+  const airtimeServiceIdsSynced = Object.keys(airtimeServiceIds).length
+  if (airtimeServiceIdsSynced > 0) {
+    // Stored on the inlomax provider's own credentials_json (merged,
+    // not overwritten — updateVtuProviderConfig merges credential
+    // keys) so inlomax.ts's purchase() can read it straight off the
+    // credentials object it's already passed, same as apiKey/baseUrl.
+    await updateVtuProviderConfig(
+      "inlomax",
+      { credentials: { airtimeServiceIds: JSON.stringify(airtimeServiceIds) } },
+      adminUserId,
+      nativeDB,
+    )
+  }
+
+  return { fetched, created, updated, skipped, airtimeServiceIdsSynced }
 }

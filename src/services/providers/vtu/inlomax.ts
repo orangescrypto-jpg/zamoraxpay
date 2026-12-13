@@ -33,40 +33,72 @@ import type {
   VtuProviderCredentials,
 } from "@/src/services/providers/vtu/types"
 
-function resolveServiceId(req: VtuPurchaseRequest): string {
+// Confirmed live: Inlomax's airtime endpoint rejects the plain
+// network slug ("mtn", "glo", ...) as serviceID with "Service ID is
+// incorrect" — airtime needs Inlomax's own per-network serviceID,
+// same as data/cable plans do, just without a price catalog attached
+// to it. That map is synced from Inlomax's own /services response
+// (see syncInlomaxPlans in providerPlanSync.ts) into this provider's
+// credentials_json under airtimeServiceIds, so it's passed straight
+// through `credentials` to the adapter rather than hardcoded here.
+function resolveAirtimeServiceId(req: VtuPurchaseRequest, credentials: VtuProviderCredentials): string {
+  const raw = credentials.airtimeServiceIds
+  if (raw) {
+    try {
+      const map = JSON.parse(raw) as Record<string, string>
+      const mapped = map[req.networkOrBiller.toLowerCase()]
+      if (mapped) return mapped
+    } catch {
+      // Malformed credentials value — fall through to the raw
+      // network string below rather than failing the purchase.
+    }
+  }
+  // No sync has run yet, or this network is missing from the synced
+  // map — fall back to the raw value (will likely fail with "Service
+  // ID is incorrect" again, same as before this fix, but at least
+  // doesn't throw).
+  return req.networkOrBiller
+}
+
+function resolveServiceId(req: VtuPurchaseRequest, credentials: VtuProviderCredentials): string {
   // Data and cable plans are selected by planCode (the Inlomax serviceID
-  // for that specific plan); airtime/electricity/exam_pin are selected by
+  // for that specific plan); electricity/exam_pin are selected by
   // network/biller (networkOrBiller carries the serviceID for those).
+  // Airtime has its own synced serviceID map — see
+  // resolveAirtimeServiceId above.
   if (req.serviceType === "data" || req.serviceType === "cable") {
     return req.planCode || req.networkOrBiller
+  }
+  if (req.serviceType === "airtime") {
+    return resolveAirtimeServiceId(req, credentials)
   }
   return req.networkOrBiller
 }
 
-function buildPurchaseBody(req: VtuPurchaseRequest): Record<string, unknown> {
+function buildPurchaseBody(req: VtuPurchaseRequest, credentials: VtuProviderCredentials): Record<string, unknown> {
   switch (req.serviceType) {
     case "airtime":
       return {
-        serviceID: resolveServiceId(req),
+        serviceID: resolveServiceId(req, credentials),
         amount: req.amountKobo / 100,
         mobileNumber: req.recipient,
         "request-id": req.internalReference,
       }
     case "data":
       return {
-        serviceID: resolveServiceId(req),
+        serviceID: resolveServiceId(req, credentials),
         mobileNumber: req.recipient,
         "request-id": req.internalReference,
       }
     case "cable":
       return {
-        serviceID: resolveServiceId(req),
+        serviceID: resolveServiceId(req, credentials),
         iucNum: req.recipient,
         "request-id": req.internalReference,
       }
     case "electricity":
       return {
-        serviceID: resolveServiceId(req),
+        serviceID: resolveServiceId(req, credentials),
         meterNum: req.recipient,
         meterType: req.meterType === "postpaid" ? 2 : 1,
         amount: req.amountKobo / 100,
@@ -74,7 +106,7 @@ function buildPurchaseBody(req: VtuPurchaseRequest): Record<string, unknown> {
       }
     case "exam_pin":
       return {
-        serviceID: resolveServiceId(req),
+        serviceID: resolveServiceId(req, credentials),
         quantity: req.quantity && req.quantity > 0 ? req.quantity : 1,
         "request-id": req.internalReference,
       }
@@ -121,7 +153,7 @@ export const inlomaxAdapter: IVtuProviderAdapter = {
             "Content-Type": "application/json",
             Authorization: `Token ${apiKey}`,
           },
-          body: JSON.stringify(buildPurchaseBody(req)),
+          body: JSON.stringify(buildPurchaseBody(req, credentials)),
         },
         { retries: 2, timeoutMs: 15_000, retryUnsafe: false },
       )

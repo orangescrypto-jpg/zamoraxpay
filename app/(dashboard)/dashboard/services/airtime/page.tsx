@@ -84,7 +84,7 @@ export default function AirtimePage() {
   const { balanceKobo, loading: balanceLoading, refresh: refreshBalance } = useWalletBalance()
   const amountKobo = amount ? Math.round(parseFloat(amount) * 100) : null
   const balanceTooLow =
-    balanceKobo > 0 && amountKobo != null && amountKobo >= 5000 && amountKobo > balanceKobo
+    balanceKobo > 0 && amountKobo != null && amountKobo >= 10000 && amountKobo > balanceKobo
 
   const networkMismatch = phone.length > 0 && !matchesSelectedNetwork(phone, network)
   const detected = detectNetwork(phone)
@@ -179,8 +179,8 @@ export default function AirtimePage() {
     e.preventDefault()
     setResult(null)
 
-    if (parseFloat(amount) < 50) {
-      setResult({ success: false, message: "Minimum airtime purchase is ₦50" })
+    if (parseFloat(amount) < 100) {
+      setResult({ success: false, message: "Minimum airtime purchase is ₦100" })
       return
     }
 
@@ -298,12 +298,12 @@ export default function AirtimePage() {
           <input
             required
             type="number"
-            min={50}
+            min={100}
             value={amount}
             onChange={(e) => setAmount(e.target.value)}
             className="w-full rounded-md border border-border px-3 py-2 text-sm"
           />
-          <p className="mt-1 text-xs text-muted-foreground">Minimum airtime purchase is ₦50.</p>
+          <p className="mt-1 text-xs text-muted-foreground">Minimum airtime purchase is ₦100.</p>
           <AmountChips className="mt-3" value={amount} onSelect={(n) => setAmount(String(n))} />
         </div>
 

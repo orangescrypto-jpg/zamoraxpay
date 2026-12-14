@@ -14,30 +14,96 @@
 // NOMBA_WEBHOOK_SIGNATURE_KEY env var) - it is a separate value from the
 // API accountId/clientId/clientSecret triple.
 //
-// KEY ARCHITECTURAL DIFFERENCE from the Korapay/Paystack webhook flow:
-// Nomba Virtual Account transfers do NOT carry a metadata.userId (there
-// was no hosted-checkout initialize() call to attach metadata to - the
-// customer just transfers money into a dedicated NUBAN from their
-// banking app). The paying user is therefore resolved by looking up the
-// RECEIVING virtual account number (data.transaction.aliasAccountNumber)
-// in user_virtual_accounts. Any credit event whose receiving account is
-// not in that table is logged, recorded, and ignored - which also doubles
-// as the shared-account safety check: if this Nomba account is ever
-// shared with another Zamorax property, that property's virtual accounts
-// can never appear in THIS deployment's user_virtual_accounts, so its
-// inflows are ignored here the same way the site-tag check ignores
-// Marketplace transactions in the Korapay/Paystack handlers.
+// CHECKOUT MODEL (the wallet funds via Nomba Checkout, not Virtual
+// Accounts): Nomba fires the SAME `payment_success` event for checkout
+// payments as for every other inflow ("Card transactions, Virtual
+// account payments or PayByTransfer"), signed with the same HMAC scheme
+// - so signature verification below is unchanged. What changed is USER +
+// REFERENCE RESOLUTION. A checkout order was created through
+// nombaAdapter.initialize with our funding reference as orderReference
+// and the user's id/site tag as customerId/orderMetaData (both
+// documented as "returned / echoed in webhooks"). The docs do NOT pin
+// the exact nesting of those echo fields inside the payload, so this
+// route resolves defensively, safest candidate first:
+//
+//   1. Scan the whole payload for our own funding reference (the
+//      ZPWF-<uuid> sent as orderReference) and resolve the user from
+//      pending_wallet_fundings - exact, deployment-owned, and it also
+//      yields the reference needed to mark the funding resolved.
+//   2. A customerId echo whose value matches a real row in OUR users
+//      table (a foreign property sharing this Nomba account sends ITS
+//      user ids, which cannot match ours - same shared-account safety
+//      the old virtual-account lookup gave).
+//   3. The customer's email looked up in OUR users table.
+//
+// Anything unresolvable is recorded and acked (Nomba must NOT keep
+// retrying it), and the payment still gets credited without the webhook
+// by the funding=complete redirect verify and the abandoned-tab
+// reconcile check - the webhook is the primary path, not the only one.
 
 import { NextRequest, NextResponse } from "next/server"
 import { nombaAdapter } from "@/src/services/providers/payment/nomba"
 import { getPaymentProviderCredentials } from "@/src/services/config"
+import { d1Query } from "@/lib/d1"
 import { extractNombaFundingSource } from "@/src/services/fundingSource"
-import { findUserIdByVirtualAccountNumber } from "@/src/services/providers/payment/nomba"
+import { resolvePendingWalletFunding } from "@/src/services/pendingWalletFundings"
 import {
   processFundingWebhook,
   recordWebhookEvent,
   isWebhookEventProcessed,
 } from "@/src/services/paymentWebhook"
+
+// The funding reference the fund route mints: ZPWF-<uuid>, e.g.
+// ZPWF-3f2504e0-4f89-11d3-9a8c-0305e82c3301. Only this exact shape is
+// treated as "our echo" - Nomba's own generated ids never match it, and
+// a broad "starts with ZPWF" match could never false-positive either,
+// but the full shape keeps the scan strict anyway.
+const OUR_REFERENCE_RE = /^ZPWF-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/**
+ * Depth-limited scan for our funding reference echo. The create-order
+ * docs promise orderMetaData is echoed in webhooks but do not document
+ * WHERE it lands (data.orderMetaData? data.transaction.*? inside the
+ * order object?), so instead of hardcoding a handful of guessed paths
+ * this walks the payload looking for the one string only WE could have
+ * put there. First match wins; the payloads are small JSON documents.
+ */
+function findOurFundingReference(node: unknown, depth = 0): string | null {
+  if (depth > 6 || node == null) return null
+  if (typeof node === "string") {
+    const trimmed = node.trim()
+    return OUR_REFERENCE_RE.test(trimmed) ? trimmed : null
+  }
+  if (typeof node !== "object") return null
+  for (const value of Object.values(node as Record<string, unknown>)) {
+    const found = findOurFundingReference(value, depth + 1)
+    if (found) return found
+  }
+  return null
+}
+
+/** All plausible customerId echo paths, most specific first. */
+function customerIdCandidates(payload: any): string[] {
+  const data = payload?.data ?? {}
+  return [
+    data?.order?.customerId,
+    data?.transaction?.customerId,
+    data?.customer?.customerId,
+    data?.orderMetaData?.customerId,
+    data?.order?.orderMetaData?.customerId,
+    data?.transaction?.orderMetaData?.customerId,
+  ]
+    .filter((v) => typeof v === "string" && v.length > 0)
+    .map((v) => String(v))
+}
+
+/** All plausible customer-email echo paths. */
+function customerEmailCandidates(payload: any): string[] {
+  const data = payload?.data ?? {}
+  return [data?.order?.customerEmail, data?.customer?.email, data?.transaction?.customerEmail]
+    .filter((v) => typeof v === "string" && v.length > 0)
+    .map((v) => String(v))
+}
 
 export async function POST(req: NextRequest) {
   const rawBody = await req.text()
@@ -55,10 +121,11 @@ export async function POST(req: NextRequest) {
   // Nomba signs HMAC-SHA256 (base64-encoded) over a colon-joined subset
   // of the payload PLUS the nomba-timestamp header value, keyed with the
   // webhook signature key configured on the Nomba dashboard - see
-  // nomba.ts adapter for the exact algorithm. The neutral interface has
-  // one signature-header slot and Nomba needs two header values, so the
-  // route packs both into it as JSON (the interface doc explicitly
-  // allows provider-specific second-argument shapes).
+  // nomba.ts adapter for the exact algorithm. The scheme is field-position
+  // based and reads whatever the payload carries, so it verifies CHECKOUT
+  // payment_success events with the same code the VA events used. The
+  // neutral interface has one signature-header slot and Nomba needs two
+  // header values, so the route packs both into it as JSON.
   const validSignature = nombaAdapter.verifyWebhookSignature(
     rawBody,
     JSON.stringify({ signature, timestamp }),
@@ -77,17 +144,20 @@ export async function POST(req: NextRequest) {
       signatureHeaderPresent: Boolean(signature),
       timestampHeaderPresent: Boolean(timestamp),
       eventType: payload?.event_type,
-      sessionId: payload?.data?.transaction?.sessionId,
+      requestId: payload?.requestId ?? payload?.request_id,
+      transactionId: payload?.data?.transaction?.transactionId,
     })
     return NextResponse.json({ error: "Invalid signature" }, { status: 401 })
   }
 
-  // The NIP sessionId is unique per bank transfer and is the same id the
-  // verify-by-reference path (nombaAdapter.verify) uses for its wallet
-  // credit reference (ZPWF-NOMBA-<sessionId>), so the webhook and the
-  // verify flow can never double-credit the same transfer. Fall back to
-  // the transactionId when a sessionId is somehow absent.
-  const eventId = payload?.data?.transaction?.sessionId ?? payload?.data?.transaction?.transactionId
+  // Delivery-level idempotency key. Docs: "Every retry of a webhook
+  // carries the same payload as the original attempt" and dedupe must
+  // key on a stable transaction id - sessionId/transactionId are both
+  // payload-stable, requestId is the top-level fallback. This key is
+  // ONLY for skipping re-inspection of fully-processed deliveries; the
+  // wallet CREDIT idempotency key is the funding reference (see below),
+  // so these two never have to be the same value.
+  const eventId = payload?.data?.transaction?.sessionId ?? payload?.data?.transaction?.transactionId ?? payload?.requestId ?? payload?.request_id
   if (!eventId) {
     return NextResponse.json({ error: "Missing event transaction reference" }, { status: 400 })
   }
@@ -102,37 +172,82 @@ export async function POST(req: NextRequest) {
     }
 
     if (eventType === "payment_success") {
-      // Only inflows into one of OUR virtual accounts are wallet fundings.
-      // (payment_success also fires for card/checkout flows on shared
-      // accounts, which ZamoraxPay does not use Nomba for.)
-      const receivingAccountNumber = payload?.data?.transaction?.aliasAccountNumber
-      const userId = receivingAccountNumber
-        ? await findUserIdByVirtualAccountNumber(String(receivingAccountNumber))
-        : null
+      // --- Resolve OUR funding reference + the paying user (see the
+      // header comment for why this is a defensive scan, not fixed paths).
+      const fundingReference = findOurFundingReference(payload)
+      let userId: string | null = null
+
+      if (fundingReference) {
+        // Path 1: exact - the pending-fundings row is deployment-owned.
+        const fundingResult = await d1Query(
+          "SELECT user_id FROM pending_wallet_fundings WHERE reference = ? LIMIT 1",
+          [fundingReference],
+        )
+        userId = (fundingResult.results?.[0]?.user_id as string) ?? null
+      }
 
       if (!userId) {
-        // Not our virtual account (another property's inflow on a shared
-        // Nomba account, or a checkout payment). Record so a retry skips
-        // re-inspection, and ack - Nomba must NOT keep retrying these.
-        console.warn("[nomba webhook] Ignoring credit to unrecognized account", {
+        // Path 2: customerId echo (we sent auth.uid at initialize). Must
+        // match a REAL row in our users table - a foreign property sharing
+        // this Nomba account sends its own user ids, which cannot match.
+        for (const candidate of customerIdCandidates(payload)) {
+          const userResult = await d1Query("SELECT id FROM users WHERE id = ? LIMIT 1", [candidate])
+          if (userResult.results?.length) {
+            userId = candidate
+            break
+          }
+        }
+      }
+
+      if (!userId) {
+        // Path 3: the customer's email (we sent it as customerEmail).
+        for (const candidate of customerEmailCandidates(payload)) {
+          const userResult = await d1Query("SELECT id FROM users WHERE lower(email) = lower(?) LIMIT 1", [candidate])
+          const found = userResult.results?.[0]?.id as string | undefined
+          if (found) {
+            userId = found
+            break
+          }
+        }
+      }
+
+      if (!userId) {
+        // Not ours (another property's checkout payment on a shared
+        // Nomba account). Record so a retry skips re-inspection, and
+        // ack - Nomba must NOT keep retrying these. The funding=complete
+        // redirect verify and the reconcile check credit the payment
+        // without this webhook if it turns out to be ours after all
+        // (e.g. an unexpected echo shape).
+        console.warn("[nomba webhook] Ignoring payment_success with no resolvable user", {
           eventType,
-          sessionId: eventIdStr,
-          receivingAccountNumber,
+          deliveryEventId: eventIdStr,
+          fundingReferenceFound: fundingReference,
+          candidateCustomerIds: customerIdCandidates(payload).length,
+          candidateEmails: customerEmailCandidates(payload).length,
         })
         await recordWebhookEvent("nomba", eventIdStr, eventType, rawBody)
-        return NextResponse.json({ received: true, note: "Ignored - virtual account not recognized" })
+        return NextResponse.json({ received: true, note: "Ignored - user not recognized" })
       }
 
       // Nomba amounts are NAIRA (major units) - convert to our internal
-      // kobo. transactionAmount is the customer's actual transfer amount
-      // (a static VA accepts any amount), which is exactly what we credit.
+      // kobo. transactionAmount is what the customer actually paid; on a
+      // checkout order that equals the order amount (checkout is
+      // fixed-amount, unlike the old static-VA transfers).
       const amountNaira = Number(payload?.data?.transaction?.transactionAmount ?? 0)
       const amountKobo = Math.round(amountNaira * 100)
 
       if (amountKobo > 0) {
+        // The credit reference must MATCH the verify path's:
+        // processFundingWebhook builds ZPWF-NOMBA-<eventId>, and the
+        // verify-and-credit service builds ZPWF-NOMBA-<our reference>.
+        // So when the scan recovered the funding reference, THAT is the
+        // eventId; the sessionId fallback keeps unresolvable-reference
+        // events creditable (worst case it differs from the verify path's
+        // reference, and creditWallet's per-reference idempotency is
+        // still backed by the pending-funding reconcile loop).
         await processFundingWebhook({
           provider: "nomba",
-          eventId: eventIdStr,
+          eventId: fundingReference ?? eventIdStr,
           eventType,
           rawBody,
           userId,
@@ -140,15 +255,16 @@ export async function POST(req: NextRequest) {
           fundingSource: extractNombaFundingSource(payload),
         })
 
-        // NOTE: unlike the Korapay handler, there is no
-        // resolvePendingWalletFunding() call here. A VA transfer does not
-        // echo back the ZPWF-<uuid> reference of any particular funding
-        // attempt (the customer may also transfer with no attempt open at
-        // all), so we cannot map sessionId -> attempt reference. Unresolved
-        // pending_wallet_fundings rows are harmless: they age out of the
-        // reconcile check after 48h, and the fund/verify polling that the
-        // bank-transfer UI runs DOES resolve its own reference when it
-        // credits via nombaAdapter.verify.
+        if (fundingReference) {
+          // Our own ZPWF-<uuid> echo - same as Korapay's
+          // data.reference resolution. Stops this payment from being
+          // re-flagged by the abandoned-tab reconciliation check now
+          // that it's credited.
+          resolvePendingWalletFunding(fundingReference).catch((err) =>
+            console.error("[nomba webhook] Failed to mark pending funding resolved (non-fatal):", fundingReference, err),
+          )
+        }
+
         return NextResponse.json({ received: true })
       }
     }

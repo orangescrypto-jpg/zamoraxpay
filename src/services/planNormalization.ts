@@ -692,7 +692,15 @@ const RAW_SLUG_NOISE_WORDS = /\b(naira|weekly|monthly|daily|dstv|gotv|startimes|
 const BARE_OPAQUE_CODE = /^[a-z]+\d+$/i
 
 export function isCleanPlanCode(planCode: string): boolean {
-  if (RAW_SLUG_NOISE_WORDS.test(planCode)) return false
+  // GOtv's own canonical tier codes are legitimately spelled
+  // "gotv-<tier>" (gotv-easy, gotv-select, gotv-sports, gotv-starter)
+  // — the biller name is part of the real product name, not restated
+  // provider noise. RAW_SLUG_NOISE_WORDS exists to catch a biller name
+  // appearing where it DOESN'T belong (mid/end of a code, or next to
+  // an unrelated biller's codes), so only check it on the segment
+  // after the first "-" rather than the whole code.
+  const afterFirstDash = planCode.slice(planCode.indexOf("-") + 1)
+  if (RAW_SLUG_NOISE_WORDS.test(afterFirstDash)) return false
   if (BARE_OPAQUE_CODE.test(planCode)) return false
   // A digit run of 3+ consecutive digits inside the code is normally
   // a restated provider price ("...-2-800-...", "...-21000-...") —

@@ -27,6 +27,22 @@ interface VirtualAccountFunding {
   reference: string
 }
 
+// Lets the user pick which enabled payment provider to fund with,
+// instead of the backend silently auto-selecting one (previously
+// always Korapay-first per admin priority). Labels are friendlier
+// than the raw provider key for the two currently supported gateways;
+// any other enabled provider falls back to its own label from the API.
+interface FundingProviderOption {
+  providerKey: string
+  label: string
+}
+
+const PROVIDER_DISPLAY_LABEL: Record<string, string> = {
+  korapay: "Card / Bank (Korapay)",
+  paystack: "Card / Bank (Paystack)",
+  nomba: "Bank Transfer (Nomba)",
+}
+
 // Cache-first: wallet balance is the most-visited screen and the most
 // critical for user trust. Render the last-known balance instantly on
 // mount, then refetch fresh in the background. Short TTL because users
@@ -59,6 +75,9 @@ function WalletPageInner() {
   const [confirmFund, setConfirmFund] = useState(false)
   const [vaFunding, setVaFunding] = useState<VirtualAccountFunding | null>(null)
   const [copiedField, setCopiedField] = useState<string | null>(null)
+  const [providerOptions, setProviderOptions] = useState<FundingProviderOption[]>([])
+  const [selectedProvider, setSelectedProvider] = useState<string>("")
+  const [providersError, setProvidersError] = useState<string | null>(null)
   const [balanceVisible, setBalanceVisible] = useState(() => {
     if (typeof window === "undefined") return true
     try { return localStorage.getItem("zamoraxpay:show-balance") !== "0" } catch { return true }
@@ -102,6 +121,41 @@ function WalletPageInner() {
     try { setBalanceVisible(window.localStorage.getItem("zamoraxpay:show-balance") !== "0") } catch {}
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [retryCount])
+
+  // Load the list of currently enabled payment providers so the user
+  // can pick which one to fund with (e.g. Nomba bank transfer vs
+  // Korapay hosted checkout) instead of the backend always picking
+  // automatically.
+  useEffect(() => {
+    let cancelled = false
+
+    async function loadProviders() {
+      try {
+        const headers = await getAuthHeader()
+        const res = await fetch("/api/wallet/fund/providers", { headers })
+        const data = await res.json().catch(() => ({}))
+        if (cancelled) return
+        if (!res.ok || !Array.isArray(data.providers)) {
+          setProvidersError("Could not load payment methods.")
+          return
+        }
+        const options: FundingProviderOption[] = data.providers.map(
+          (p: { providerKey: string; label?: string }) => ({
+            providerKey: p.providerKey,
+            label: PROVIDER_DISPLAY_LABEL[p.providerKey] ?? p.label ?? p.providerKey,
+          }),
+        )
+        setProviderOptions(options)
+        setSelectedProvider((current) => current || options[0]?.providerKey || "")
+      } catch {
+        if (!cancelled) setProvidersError("Could not load payment methods.")
+      }
+    }
+
+    loadProviders()
+    return () => { cancelled = true }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   // Safety net: if the user is redirected back from Korapay before the
   // webhook has landed, actively confirm the payment ourselves instead
@@ -264,7 +318,7 @@ function WalletPageInner() {
       const res = await fetch("/api/wallet/fund", {
         method: "POST",
         headers: { "Content-Type": "application/json", ...headers },
-        body: JSON.stringify({ amountKobo }),
+        body: JSON.stringify({ amountKobo, provider: selectedProvider || undefined }),
       })
       const data = await res.json().catch(() => ({}))
 
@@ -438,6 +492,30 @@ function WalletPageInner() {
       <h2 className="mb-3 font-heading font-semibold text-secondary">Fund your wallet</h2>
 
       {error && <p className="mb-4 rounded-md bg-destructive/10 p-3 text-sm text-destructive">{error}</p>}
+      {providersError && <p className="mb-4 rounded-md bg-amber-50 dark:bg-amber-950/40 p-3 text-sm text-amber-800 dark:text-amber-200">{providersError}</p>}
+
+      {providerOptions.length > 0 && (
+        <div className="mb-4">
+          <p className="mb-2 text-sm font-medium text-secondary dark:text-foreground">Payment method</p>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            {providerOptions.map((option) => (
+              <button
+                key={option.providerKey}
+                type="button"
+                onClick={() => setSelectedProvider(option.providerKey)}
+                aria-pressed={selectedProvider === option.providerKey}
+                className={`rounded-md border px-3 py-2 text-left text-sm font-medium transition-colors ${
+                  selectedProvider === option.providerKey
+                    ? "border-primary bg-primary/5 text-primary"
+                    : "border-border text-secondary hover:border-primary/50 dark:text-foreground"
+                }`}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       <div className="mb-3 grid grid-cols-4 gap-2">
         {QUICK_AMOUNTS.map((kobo) => (

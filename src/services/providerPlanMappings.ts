@@ -354,6 +354,40 @@ export async function deletePlanMapping(id: string, nativeDB?: any): Promise<voi
   await d1Query("DELETE FROM provider_plan_mappings WHERE id = ?", [id], nativeDB)
 }
 
+// Called at the end of a provider's sync pass, once per serviceType synced.
+// Permanently removes any (serviceType, providerKey) mapping whose natural
+// key (networkOrBiller + planCode) was NOT seen in this sync run - i.e. a
+// plan the provider used to offer but no longer returns from its catalog.
+// This is a hard DELETE (not a deactivate): the row disappears from the DB
+// and therefore from every admin/UI list immediately, with no way to
+// recover it other than the next sync re-creating it if the plan comes back.
+// Returns the number of rows removed.
+export async function prunePlanMappings(
+  serviceType: string,
+  providerKey: string,
+  keptNaturalKeys: Set<string>,
+  nativeDB?: any,
+): Promise<number> {
+  const res = await d1Query(
+    `SELECT id, network_or_biller, plan_code FROM provider_plan_mappings
+     WHERE service_type = ? AND provider_key = ?`,
+    [serviceType, providerKey],
+    nativeDB,
+  )
+  const staleIds: string[] = []
+  for (const row of (res.results ?? []) as any[]) {
+    const key = `${row.network_or_biller}\u0000${row.plan_code}`
+    if (!keptNaturalKeys.has(key)) staleIds.push(row.id)
+  }
+  if (staleIds.length === 0) return 0
+  const statements = staleIds.map((id) => ({
+    sql: "DELETE FROM provider_plan_mappings WHERE id = ?",
+    params: [id],
+  }))
+  await d1Batch(statements, nativeDB)
+  return staleIds.length
+}
+
 function rowToMapping(row: any): ProviderPlanMapping {
   return {
     id: row.id,

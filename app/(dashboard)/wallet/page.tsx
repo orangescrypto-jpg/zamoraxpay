@@ -24,10 +24,14 @@ interface FundingProviderOption {
   label: string
 }
 
+// "Bank" means a direct bank transfer (the hosted checkout's transfer
+// option / dedicated account), so the label says "Bank Transfer" -
+// gateway branding stays in parentheses since more than one gateway
+// can be enabled at a time.
 const PROVIDER_DISPLAY_LABEL: Record<string, string> = {
-  korapay: "Card / Bank (Korapay)",
-  paystack: "Card / Bank (Paystack)",
-  nomba: "Card / Bank (Nomba)",
+  korapay: "Card / Bank Transfer (Korapay)",
+  paystack: "Card / Bank Transfer (Paystack)",
+  nomba: "Card / Bank Transfer (Nomba)",
 }
 
 // Cache-first: wallet balance is the most-visited screen and the most

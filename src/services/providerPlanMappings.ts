@@ -368,6 +368,12 @@ export async function prunePlanMappings(
   keptNaturalKeys: Set<string>,
   nativeDB?: any,
 ): Promise<number> {
+  // An empty kept-set means the sync run saw NO plans at all - an API
+  // glitch, an account-gated/empty response, a provider outage that
+  // still returned HTTP 200. Deleting every existing mapping on that
+  // evidence would be wrong, so prune nothing (the next run that
+  // actually sees plans does the pruning).
+  if (keptNaturalKeys.size === 0) return 0
   const res = await d1Query(
     `SELECT id, network_or_biller, plan_code FROM provider_plan_mappings
      WHERE service_type = ? AND provider_key = ?`,
@@ -378,6 +384,43 @@ export async function prunePlanMappings(
   for (const row of (res.results ?? []) as any[]) {
     const key = `${row.network_or_biller}\u0000${row.plan_code}`
     if (!keptNaturalKeys.has(key)) staleIds.push(row.id)
+  }
+  if (staleIds.length === 0) return 0
+  const statements = staleIds.map((id) => ({
+    sql: "DELETE FROM provider_plan_mappings WHERE id = ?",
+    params: [id],
+  }))
+  await d1Batch(statements, nativeDB)
+  return staleIds.length
+}
+
+// Biller-scoped variant of prunePlanMappings, for syncs whose fetch covers
+// ONE network/biller only (e.g. VTUGate cable: one smartcard verification
+// per call returns just that biller's plan list, and syncClubkonnectExamPinPrices
+// fetches WAEC and JAMB from independent endpoints that can fail/gate
+// independently). Deleting every mapping for the whole serviceType based on
+// one biller's fetch would wrongly remove every OTHER biller's rows, so this
+// restricts both the SELECT and the kept-set comparison to a single
+// network_or_biller value, with plan_code as the kept key.
+// Same empty-set guard as prunePlanMappings: a fetch that saw no plans at
+// all prunes nothing.
+export async function prunePlanMappingsForBiller(
+  serviceType: string,
+  providerKey: string,
+  networkOrBiller: string,
+  keptPlanCodes: Set<string>,
+  nativeDB?: any,
+): Promise<number> {
+  if (keptPlanCodes.size === 0) return 0
+  const res = await d1Query(
+    `SELECT id, plan_code FROM provider_plan_mappings
+     WHERE service_type = ? AND provider_key = ? AND network_or_biller = ?`,
+    [serviceType, providerKey, networkOrBiller],
+    nativeDB,
+  )
+  const staleIds: string[] = []
+  for (const row of (res.results ?? []) as any[]) {
+    if (!keptPlanCodes.has(String(row.plan_code))) staleIds.push(row.id)
   }
   if (staleIds.length === 0) return 0
   const statements = staleIds.map((id) => ({

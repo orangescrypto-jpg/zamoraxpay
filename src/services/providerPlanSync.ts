@@ -42,6 +42,7 @@ import {
   findMappingByNaturalKey,
   batchUpsertPlanMappings,
   prunePlanMappings,
+  prunePlanMappingsForBiller,
   type PlanMappingInput,
 } from "@/src/services/providerPlanMappings"
 import { canonicalPlanKey, parsePlanIdentity } from "@/src/services/planNormalization"
@@ -321,6 +322,11 @@ export async function syncClubkonnectDataPlans(
   let created = 0
   let updated = 0
   let skipped = 0
+  // Natural keys (networkOrBiller\0planCode) written by THIS run — what
+  // prunePlanMappings keeps. This endpoint is a single full-catalog fetch
+  // (every network in one response), so anything under ("data",
+  // "clubkonnect") not seen here is a plan ClubKonnect no longer offers.
+  const keptKeys = new Set<string>()
 
   for (const plan of plans) {
     const costKobo = Math.round(plan.priceNaira * 100)
@@ -355,7 +361,12 @@ export async function syncClubkonnectDataPlans(
     )
     if (existing) updated++
     else created++
+    keptKeys.add(`${plan.network}\u0000${planCode}`)
   }
+
+  // Same permanent-delete-of-stale-rows behavior syncNombaDataPlans uses:
+  // plans absent from this full-catalog fetch stop existing in the DB.
+  await prunePlanMappings("data", "clubkonnect", keptKeys, nativeDB)
 
   return { fetched: plans.length, created, updated, skipped }
 }
@@ -432,6 +443,12 @@ export async function syncClubkonnectCablePlans(
   let created = 0
   let updated = 0
   let skipped = 0
+  // APICableTVPackagesV2 returns every biller (DStv/GOtv/Startimes/
+  // Showmax) in one response — a full catalog, so stale mappings across
+  // ALL billers can be pruned in one pass. Showmax entries that are
+  // actually mis-nested StarTimes packages (see correctedCableBiller)
+  // are written under StarTimes, so the kept keys stay correct.
+  const keptKeys = new Set<string>()
 
   for (const [tvKey, wrappers] of Object.entries(tvRoot)) {
     const wrapperList = Array.isArray(wrappers) ? wrappers : [wrappers]
@@ -478,8 +495,13 @@ export async function syncClubkonnectCablePlans(
       )
       if (existing) updated++
       else created++
+      keptKeys.add(`${biller}\u0000${planCode}`)
     }
   }
+
+  // Plans absent from this full-catalog fetch (any biller) are deleted —
+  // same convention as syncNombaCablePlans.
+  await prunePlanMappings("cable", "clubkonnect", keptKeys, nativeDB)
 
   return { fetched, created, updated, skipped }
 }
@@ -530,6 +552,12 @@ export async function syncClubkonnectExamPinPrices(
     )
     const json = await parseJsonOrThrow(res, "ClubKonnect", path)
     const products: any[] = Array.isArray(json?.EXAM_TYPE) ? json.EXAM_TYPE : []
+    // Per-board kept keys: WAEC and JAMB come from independent endpoints
+    // that can fail or be account-gated independently (JAMB has been
+    // observed returning an empty EXAM_TYPE array), so pruning happens
+    // per board below instead of across the whole service type — an
+    // empty response for one board can never delete the other's rows.
+    const boardKeptKeys = new Set<string>()
 
     for (const product of products) {
       fetched++
@@ -568,7 +596,12 @@ export async function syncClubkonnectExamPinPrices(
       )
       if (existing) updated++
       else created++
+      boardKeptKeys.add(`${examBoard}\u0000${examPinType}`)
     }
+
+    // Only THIS board's stale rows are removed; the empty-set guard in
+    // prunePlanMappingsForBiller skips a gated/empty response entirely.
+    await prunePlanMappingsForBiller("exam_pin", "clubkonnect", examBoard, boardKeptKeys, nativeDB)
   }
 
   return { fetched, created, updated, skipped }
@@ -628,6 +661,11 @@ export async function syncCheapdatahubExamPinPrices(
   let created = 0
   let updated = 0
   let skipped = 0
+  // One call returns the entire exam-pin catalog, so anything under
+  // ("exam_pin", "cheapdatahub") not seen here is stale and gets pruned
+  // below (the empty-set guard inside prunePlanMappings keeps a
+  // suspicious empty response from wiping everything).
+  const keptKeys = new Set<string>()
 
   for (const product of products) {
     fetched++
@@ -671,7 +709,12 @@ export async function syncCheapdatahubExamPinPrices(
     )
     if (existing) updated++
     else created++
+    keptKeys.add(`${examBoard}\u0000${examPinType}`)
   }
+
+  // Same permanent-delete-of-stale-rows behavior as the other
+  // full-catalog syncs.
+  await prunePlanMappings("exam_pin", "cheapdatahub", keptKeys, nativeDB)
 
   return { fetched, created, updated, skipped }
 }
@@ -743,6 +786,10 @@ export async function syncVtugateDataPlans(
   let created = 0
   let updated = 0
   let skipped = 0
+  // fetchallservices + per-network fetchdataplans covers every network
+  // VTUGate offers — a full catalog, so stale rows for ALL networks can
+  // be pruned in one pass at the end.
+  const keptKeys = new Set<string>()
 
   for (const [network, serviceId] of Object.entries(serviceIdsByNetwork)) {
     const res = await fetchWithRetry(
@@ -812,8 +859,14 @@ export async function syncVtugateDataPlans(
       )
       if (existing) updated++
       else created++
+      keptKeys.add(`${network}\u0000${planCode}`)
     }
   }
+
+  // Same permanent-delete-of-stale-rows behavior as syncNombaDataPlans:
+  // a network (or individual plan) missing from this full-catalog fetch
+  // is deleted, so it stops showing in the admin UI / cost router.
+  await prunePlanMappings("data", "vtugate", keptKeys, nativeDB)
 
   return { fetched, created, updated, skipped }
 }
@@ -870,6 +923,10 @@ export async function syncVtugateExamPinPrices(
   let created = 0
   let updated = 0
   let skipped = 0
+  // One fetchallservices response lists every education row VTUGate
+  // offers — a full catalog, so exam_pin mappings not seen here are
+  // stale and get pruned at the end.
+  const keptKeys = new Set<string>()
 
   for (const row of eduRows) {
     fetched++
@@ -928,7 +985,12 @@ export async function syncVtugateExamPinPrices(
     )
     if (existing) updated++
     else created++
+    keptKeys.add(`${examBoard}\u0000${examPinType}`)
   }
+
+  // Same permanent-delete-of-stale-rows behavior as the other
+  // full-catalog syncs, scoped to ("exam_pin", "vtugate").
+  await prunePlanMappings("exam_pin", "vtugate", keptKeys, nativeDB)
 
   return { fetched, created, updated, skipped }
 }
@@ -978,6 +1040,12 @@ export async function syncVtugateCablePlans(
   let created = 0
   let updated = 0
   let skipped = 0
+  // PARTIAL-scope sync: one verifycabletv call returns ONE biller's plan
+  // list (whatever smartcard was verified). Pruning must therefore be
+  // scoped to exactly this biller — prunePlanMappingsForBiller below —
+  // never across ("cable", "vtugate"), or every other biller's valid
+  // mappings would be wrongly deleted by each per-biller sync run.
+  const keptCodes = new Set<string>()
 
   for (const plan of plans) {
     fetched++
@@ -1008,7 +1076,13 @@ export async function syncVtugateCablePlans(
     )
     if (existing) updated++
     else created++
+    keptCodes.add(planCode)
   }
+
+  // Delete only THIS biller's stale rows: a plan VTUGate no longer lists
+  // for this biller disappears; every other biller's rows (written by
+  // their own per-biller runs) stay untouched.
+  await prunePlanMappingsForBiller("cable", "vtugate", params.biller, keptCodes, nativeDB)
 
   return { fetched, created, updated, skipped }
 }
@@ -1095,6 +1169,7 @@ async function pairgateUpsertPlans(
   adminUserId: string,
   nativeDB: any,
   counts: { created: number; updated: number; skipped: number },
+  keptKeys: Set<string>,
 ) {
   // Cable: reject an unrecognized provider name outright instead of
   // passing it through as-is. Pairgate's /cable-plans response is
@@ -1183,6 +1258,7 @@ async function pairgateUpsertPlans(
     )
     if (existing) counts.updated++
     else counts.created++
+    keptKeys.add(`${network}\u0000${planCode}`)
   }
 }
 
@@ -1232,6 +1308,10 @@ export async function syncPairgateDataPlans(
 
   let fetched = 0
   const counts = { created: 0, updated: 0, skipped: 0 }
+  // Every (provider, plan_type) category is fetched in one run — a full
+  // catalog — so stale ("data", "pairgate") rows can be pruned at the
+  // end. Kept keys are collected inside pairgateUpsertPlans.
+  const keptKeys = new Set<string>()
 
   // Pace even the first plans call after the categories call — both
   // count against the same per-second limit, and firing the loop's
@@ -1257,11 +1337,15 @@ export async function syncPairgateDataPlans(
 
     for (const [returnedProviderName, entries] of Object.entries(byProvider)) {
       fetched += entries.length
-      await pairgateUpsertPlans("data", returnedProviderName, entries, adminUserId, nativeDB, counts)
+      await pairgateUpsertPlans("data", returnedProviderName, entries, adminUserId, nativeDB, counts, keptKeys)
     }
 
     if (i < categories.length - 1) await pairgateThrottleDelay()
   }
+
+  // Plans absent from this full-catalog run are deleted — the same
+  // permanent-delete convention as the other full-catalog syncs.
+  await prunePlanMappings("data", "pairgate", keptKeys, nativeDB)
 
   return { fetched, ...counts }
 }
@@ -1279,6 +1363,14 @@ export async function syncPairgateCablePlans(
 
   let fetched = 0
   const counts = { created: 0, updated: 0, skipped: 0 }
+  // One run fetches every configured biller slug (DSTV/GOtv/StarTimes)
+  // — full coverage of the configured catalog — so stale ("cable",
+  // "pairgate") rows can be pruned at the end. Entries Pairgate nests
+  // under an unmapped provider name (e.g. a "Showmax" group inside the
+  // StarTimes fetch) are skipped by pairgateUpsertPlans and therefore
+  // NOT in keptKeys, so any such mislabeled rows left over from before
+  // that fix are cleaned up by the prune too.
+  const keptKeys = new Set<string>()
 
   const slugEntries = Object.entries(PAIRGATE_CABLE_PROVIDER_SLUGS)
   for (let i = 0; i < slugEntries.length; i++) {
@@ -1293,11 +1385,15 @@ export async function syncPairgateCablePlans(
 
     for (const [returnedProviderName, entries] of Object.entries(byProvider)) {
       fetched += entries.length
-      await pairgateUpsertPlans("cable", returnedProviderName, entries, adminUserId, nativeDB, counts)
+      await pairgateUpsertPlans("cable", returnedProviderName, entries, adminUserId, nativeDB, counts, keptKeys)
     }
 
     if (i < slugEntries.length - 1) await pairgateThrottleDelay()
   }
+
+  // Same permanent-delete convention as syncPairgateDataPlans, scoped to
+  // the "cable" service type.
+  await prunePlanMappings("cable", "pairgate", keptKeys, nativeDB)
 
   return { fetched, ...counts }
 }
@@ -1448,9 +1544,29 @@ export async function syncInlomaxPlans(
 
   // One SELECT per service type + a few native batch() calls total,
   // instead of 2 D1 calls per plan (the cause of the subrequest-limit error).
+  // Kept keys per service type for the pruning below — data, cable and
+  // exam_pin all arrive in ONE response here, so each type's set must be
+  // pruned separately (pruning "data" with cable's keys would delete
+  // every data row).
+  const keptByType: Record<string, Set<string>> = {
+    data: new Set(),
+    cable: new Set(),
+    exam_pin: new Set(),
+  }
+  for (const row of rows) {
+    keptByType[row.serviceType]?.add(`${row.networkOrBiller}\u0000${row.planCode}`)
+  }
   const written = await batchUpsertPlanMappings(rows, adminUserId, nativeDB)
   created += written.created
   updated += written.updated
+
+  // Plans absent from this catalog response are deleted, per service
+  // type — same permanent-delete convention as the other full-catalog
+  // syncs. Empty sets (a type missing from the response entirely) are
+  // skipped by the empty-set guard inside prunePlanMappings.
+  await prunePlanMappings("data", "inlomax", keptByType.data, nativeDB)
+  await prunePlanMappings("cable", "inlomax", keptByType.cable, nativeDB)
+  await prunePlanMappings("exam_pin", "inlomax", keptByType.exam_pin, nativeDB)
 
   // Airtime — { network, serviceID } per Inlomax's /services response
   // (field name confirmed live as "network"; serviceID field name has

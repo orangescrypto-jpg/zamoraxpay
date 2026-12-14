@@ -38,6 +38,22 @@
 //     margin, whatever), this plan is skipped entirely. Nothing here
 //     ever touches a manually-priced row. Use resetPlanToAutoPricing
 //     to hand a plan back to this system.
+//   - REMOVAL PASS: a pricing_rules row whose plan no longer has ANY
+//     active provider_plan_mappings row (under this service_type) is
+//     DELETED. This is what makes a sync's removals actually disappear
+//     everywhere: syncs hard-DELETE pruned mappings (see
+//     prunePlanMappings in providerPlanMappings.ts), and without this
+//     pass the plan's customer-facing price row would linger with
+//     is_active = 1 forever - still rendering on the buy pages via
+//     listPlans/lookupPrice (both read pricing_rules, not mappings)
+//     and still sitting in the admin pricing list, for a product no
+//     provider can fulfil anymore. Only reconcile-owned rows
+//     (auto_priced = 1) are removed - a manually-priced row is never
+//     touched (the principle above; the admin deletes it by hand if
+//     they want it gone, and listPlans' read-time filter already keeps
+//     unmapped plans off the buy pages). If the plan ever comes back
+//     in a provider's catalog, the next sync's reconcile pass simply
+//     re-creates the pricing row from current costs.
 //
 // Convenience fee is FOLDED into the final retail/wholesale price
 // (per the admin's explicit choice), not stored as a separate
@@ -60,6 +76,8 @@ export interface ReconcileResult {
   updated: number
   skippedManual: number
   skippedNoCost: number
+  /** pricing_rules rows deleted because their plan lost its last active mapping. */
+  removedOrphaned: number
 }
 
 // The provider cost basis a plan's customer price is built from. The
@@ -143,7 +161,7 @@ export async function reconcilePricingFromMappings(
   )
   const distinctPlans: { network_or_biller: string; plan_code: string }[] = distinctPlansResult.results ?? []
 
-  const result: ReconcileResult = { scanned: 0, created: 0, updated: 0, skippedManual: 0, skippedNoCost: 0 }
+  const result: ReconcileResult = { scanned: 0, created: 0, updated: 0, skippedManual: 0, skippedNoCost: 0, removedOrphaned: 0 }
 
   // Everything below used to be 3–4 sequential D1 round-trips PER
   // PLAN (getLivePlanProviderOptions re-querying provider_plan_mappings
@@ -295,6 +313,37 @@ export async function reconcilePricingFromMappings(
           ],
       })
     }
+  }
+
+  // ── REMOVAL PASS ── delete pricing_rules rows whose plan lost its
+  // last active provider mapping (sync prunes mappings, then this runs
+  // right after in the same request - see the file header). Without
+  // this, every "N removed" a sync reports would leave N ghost prices
+  // behind: still active in pricing_rules, still rendered on the buy
+  // pages and still listed in admin pricing for a product nobody can
+  // fulfil. Rows are matched by their natural key against the plans
+  // that still have at least one ACTIVE mapping (all providers, mapped
+  // or not - a plan whose providers are merely all DISABLED keeps its
+  // row and stays visible in admin pricing; the buy pages hide it via
+  // their own live-provider liveness filter). Only reconcile-owned
+  // rows (auto_priced = 1) are removed; manually-priced rows are never
+  // touched here. Re-running is free: the second pass finds no orphans.
+  const keptPlanKeys = new Set(distinctPlans.map((p) => `${p.network_or_biller}\u0000${p.plan_code}`))
+  const orphanedRuleIds: string[] = []
+  for (const row of (existingRulesResult.results ?? []) as any[]) {
+    // plan_code IS NULL rows are flat/flexible-amount prices (airtime,
+    // electricity meter types) - not plan-priced, not sync-prunable.
+    if (row.plan_code == null) continue
+    // A manually-priced row is the admin's data, not this system's
+    // output - never deleted here (see the header's manual-row rule).
+    if (row.auto_priced !== 1) continue
+    if (!keptPlanKeys.has(`${row.network_or_biller}\u0000${row.plan_code}`)) {
+      orphanedRuleIds.push(row.id as string)
+    }
+  }
+  result.removedOrphaned = orphanedRuleIds.length
+  for (const id of orphanedRuleIds) {
+    writes.push({ sql: "DELETE FROM pricing_rules WHERE id = ?", params: [id] })
   }
 
   // Fire all writes concurrently rather than one-at-a-time - there's

@@ -45,7 +45,7 @@ import {
   prunePlanMappingsForBiller,
   type PlanMappingInput,
 } from "@/src/services/providerPlanMappings"
-import { canonicalPlanKey, parsePlanIdentity } from "@/src/services/planNormalization"
+import { canonicalPlanKey, parsePlanIdentity, normalizeNetworkOrBiller } from "@/src/services/planNormalization"
 import { updateVtuProviderConfig } from "@/src/services/config"
 import { buildNombaAuthHeaders } from "@/src/services/providers/nomba-auth"
 
@@ -87,6 +87,28 @@ const NETWORK_LABEL: Record<string, string> = {
   "9mobile": "9mobile",
   t2mobile: "9mobile",
   m_9mobile: "9mobile",
+}
+
+// Provider catalogs spell network names in their OWN casing ("GLO",
+// "AIRTEL", "9MOBILE", "mtn", ...) while mappings/pricing rows must
+// land under OUR canonical labels ("MTN"/"Glo"/"Airtel"/"9mobile") —
+// the exact strings the buy pages request. Writing the provider's raw
+// casing straight through is what produced the "only MTN shows plans"
+// bug: NETWORK_LABEL's exact-case lookup matched "MTN" (already
+// uppercase) but missed "GLO"/"AIRTEL"/"9MOBILE", so those networks'
+// mappings and pricing_rules were filed under mislabeled keys the buy
+// pages never query. Every sync write site must go through this:
+//   1. exact-case alias hit ("t2mobile", "9mobile", ...) first, then
+//   2. the punctuation/case-insensitive normalizer ("GLO"→"Glo",
+//      "AIRTEL"→"Airtel", "9MOBILE"→"9mobile", "mtn"→"MTN",
+//      "etisalat"→"9mobile"), falling back to the raw name only for
+//      genuinely unknown billers (same behavior as before for those).
+// Exported for the admin normalize-networks repair route, which re-labels
+// mappings already stored under a mislabeled network in the live DB.
+export function canonicalNetworkLabel(raw: string): string {
+  const trimmed = String(raw ?? "").trim()
+  if (!trimmed) return trimmed
+  return NETWORK_LABEL[trimmed] ?? normalizeNetworkOrBiller(trimmed)
 }
 
 // A plan_code that is purely numeric (optionally with a decimal, e.g.
@@ -260,7 +282,9 @@ function parsePlansResponse(json: any): ParsedPlan[] {
   const networksRoot = json.MOBILE_NETWORK && typeof json.MOBILE_NETWORK === "object" ? json.MOBILE_NETWORK : json
 
   for (const [networkKey, entries] of Object.entries(networksRoot)) {
-    const network = NETWORK_LABEL[networkKey] ?? networkKey
+    // ClubKonnect keys networks UPPERCASE ("MTN"/"GLO"/"AIRTEL"/"9MOBILE")
+    // — map to the canonical label so only-MTN-visible plans can't happen.
+    const network = canonicalNetworkLabel(networkKey)
     // Each network's value is an array of one object like
     // { "ID": "01", "PRODUCT": [ {...}, {...} ] } — flatten out the
     // PRODUCT arrays rather than treating the wrapper objects
@@ -800,7 +824,14 @@ export async function syncVtugateDataPlans(
   // be pruned in one pass at the end.
   const keptKeys = new Set<string>()
 
-  for (const [network, serviceId] of Object.entries(serviceIdsByNetwork)) {
+  // serviceIdsByNetwork's keys are UPPERCASED network names (see
+  // vtugateFetchAllDataServiceIds above) — "MTN" happens to already be
+  // the canonical label, but "GLO"/"AIRTEL"/"9MOBILE" are not, and
+  // writing them straight through is exactly what filed those networks'
+  // mappings+prices under keys the buy pages never query (the "only
+  // MTN shows plans" bug). Canonicalize before any write.
+  for (const [rawNetwork, serviceId] of Object.entries(serviceIdsByNetwork)) {
+    const network = canonicalNetworkLabel(rawNetwork)
     const res = await fetchWithRetry(
       `${baseUrl}/fetchdataplans`,
       {
@@ -1206,7 +1237,7 @@ async function pairgateUpsertPlans(
     }
   }
   const network =
-    serviceType === "cable" ? PAIRGATE_CABLE_BILLER_LABEL[providerName.toLowerCase()] : NETWORK_LABEL[providerName] ?? providerName
+    serviceType === "cable" ? PAIRGATE_CABLE_BILLER_LABEL[providerName.toLowerCase()] : canonicalNetworkLabel(providerName)
   for (const entry of entries) {
     const planId = String(entry.plan_id ?? "")
     const priceRaw = entry.price
@@ -1485,7 +1516,10 @@ export async function syncInlomaxPlans(
   fetched += dataPlans.length
   for (const plan of dataPlans) {
     const serviceId = String(plan.serviceID ?? "")
-    const network = NETWORK_LABEL[String(plan.network ?? "").toUpperCase()] ?? String(plan.network ?? "")
+    // Inlomax's network casing varies ("MTN"/"Glo"/"GLO"/"9mobile"/...)
+    // — canonicalize so mappings always land on "MTN"/"Glo"/"Airtel"/
+    // "9mobile" instead of the raw provider spelling.
+    const network = canonicalNetworkLabel(String(plan.network ?? ""))
     const costKobo = Math.round(parseInlomaxCurrency(plan.amount) * 100)
     if (!serviceId || !network || Number.isNaN(costKobo) || costKobo <= 0) {
       skipped++
@@ -1651,10 +1685,13 @@ const NOMBA_TELCO_NETWORK_LABEL: Record<string, string> = {
 
 // Same convention as the VTU adapter's resolveCableTvType — Nomba's own
 // cableTvType values, mapped to the biller labels the rest of the
-// platform stores in network_or_biller.
+// platform stores in network_or_biller. GOTV must be "GOtv" (the exact
+// biller string the Buy Cable page and every other sync use) — writing
+// "GOTV" filed Nomba's GOtv plans under a label the buy page never
+// queries, the same mislabeling class as the mobile-network casing bug.
 const NOMBA_CABLE_TYPE_LABEL: Record<string, string> = {
   dstv: "DSTV",
-  gotv: "GOTV",
+  gotv: "GOtv",
   startimes: "StarTimes",
   showmax: "Showmax",
 }

@@ -2,75 +2,83 @@
 // Nomba payment adapter - implements IPaymentProviderAdapter.
 //
 // ============================================================================
-// HOW THIS ADAPTER DIFFERS FROM KORAPAY/PAYSTACK (READ BEFORE EDITING)
+// PRODUCT MODEL: NOMBA CHECKOUT (hosted redirect), NOT Virtual Accounts
 // ============================================================================
-// Korapay and Paystack use the "hosted checkout redirect" model: their
-// initialize() returns an authorizationUrl and the user is redirected
-// away to pay. Nomba's Virtual Account model is FUNDAMENTALLY different:
-// there is NO redirect at all. Instead, Nomba issues a persistent
-// dedicated NUBAN bank account (a "virtual account") that the customer
-// transfers money into from their own banking app, any time, any amount.
-// Nomba then fires a payment_success webhook for every inflow
-// (https://developer.nomba.com/docs/api-basics/webhook).
+// ZamoraxPay's Nomba account has Checkout + Bill Payments + Transfers
+// product access, but NOT Virtual Accounts - Nomba enables each product
+// separately per account (Checkout / Transfers / Virtual accounts / Bill
+// payments are distinct products in the dashboard), and a POST to the
+// virtual-account endpoint without that product enabled is rejected. The
+// earlier Virtual Account build of this adapter (POST /v1/accounts/virtual,
+// dedicated NUBAN per user) is therefore REPLACED by Nomba's Checkout
+// product, which is the same hosted-redirect model korapay.ts/paystack.ts
+// already use: initialize() creates a checkout order and returns Nomba's
+// hosted checkoutLink as authorizationUrl; the user pays on Nomba's hosted
+// page (card and/or bank transfer, whatever methods are enabled on the
+// account) and is redirected back to our callbackUrl. No
+// virtualAccount/raw.virtualAccount branch exists anymore - the fund route
+// and the funding UI treat Nomba exactly like Korapay/Paystack.
 //
-// This adapter implements the "static/reusable VA per user" model
-// (Option 1 in the integration design): the FIRST funding attempt
-// creates ONE permanent virtual account for the user (persisted in the
-// user_virtual_accounts table), and every later funding attempt simply
-// returns that same account. "Fund my wallet" becomes "transfer any
-// amount, any time, to your dedicated account". Option 2's
-// per-transaction dynamic VA flow is intentionally NOT built here  - 
-// Nomba's API supports it (expiryDate/expectedAmount on account
-// creation) but a provider that ONLY supports dynamic VAs would need
-// its own adapter anyway.
+// FIELD NAMES / ENDPOINTS below are verified against Nomba's official API
+// reference (developer.nomba.com, December 2026) - not guessed:
+//   POST /v1/checkout/order                 create a checkout order
+//     headers  { Authorization: Bearer <token>, accountId, Content-Type }
+//     body     { order: { amount, currency, customerEmail (required),
+//                callbackUrl (required), orderReference?, customerId?,
+//                orderMetaData?, allowedPaymentMethods? } }
+//       - amount is in NAIRA major units (e.g. 10000.00 for ₦10,000),
+//         NOT kobo.
+//       - orderReference is our own unique id, up to 50 chars; we send
+//         the fund route's ZPWF-<uuid> reference, so one funding attempt
+//         = one checkout order and verify-by-our-reference works.
+//       - RESPONSE QUIRK (documented): the orderReference in the
+//         RESPONSE is the Nomba-generated order id (the UUID at the end
+//         of the checkoutLink), NOT necessarily the value we sent - we
+//         therefore echo OUR OWN reference back as providerReference
+//         instead of trusting the response field.
+//       - customerId and orderMetaData are "returned / echoed in
+//         webhooks" per the create-order reference; their exact nesting
+//         inside the webhook payload is not documented, so the webhook
+//         route scans for them defensively (see that route).
+//     resp     { code: "00", description: "Success",
+//                data: { checkoutLink, orderReference } }
+//       checkoutLink is the hosted payment page URL to redirect to.
+//       Success is code "00"; anything else is an error
+//       ({ code: "02", description: "amount can not be null", ... }).
+//   GET  /v1/checkout/transaction?idType=ORDER_REFERENCE&id=<our ref>
+//                                           fetch a checkout transaction
+//     idType ORDER_REFERENCE = look up by OUR orderReference (ORDER_ID
+//       would need Nomba's own generated id). Response data:
+//       { success (boolean - "true if the transaction is already
+//         completed and successful", false otherwise),
+//         message,
+//         order: { orderId, orderReference, customerId, accountId,
+//                  callbackUrl, customerEmail, amount (naira),
+//                  currency },
+//         transactionDetails: { status: "PENDING" | "PAYMENT
+//           SUCCESSFUL" | "FAILED PAYMENT"  (spaces, not underscores),
+//           statusCode (empty on non-card rails - the docs explicitly
+//           say it cannot be used to confirm a payment), ... },
+//         transferDetails: { sessionId, originatorAccountName,
+//           originatorAccountNumber, ... }  (transfer rail only),
+//         cardDetails: { ... }              (card rail only) }
+//   POST /v1/transfers/bank                 payout/disbursement
+//     (unchanged from the previous adapter revision - see transfer().)
 //
-// CONSEQUENCES FOR THE CALLERS (both are provider-branching already):
-//   - app/api/wallet/fund/route.ts checks the initialize() result: when
-//     raw.virtualAccount is present there is no authorizationUrl, and
-//     the route responds with { provider, virtualAccount, reference }
-//     instead of { authorizationUrl }.
-//   - The wallet funding UI (app/(dashboard)/wallet/page.tsx) renders a
-//     "Bank Transfer" panel with copyable account details and polls the
-//     fund/verify endpoint until the webhook lands, instead of
-//     redirecting to a checkout page.
-//   - The webhook route (app/api/wallet/webhooks/nomba/route.ts)
-//     resolves the paying user by looking up the RECEIVING virtual
-//     account number in user_virtual_accounts - Nomba VA transfers do
-//     not carry a metadata.userId the way a hosted-checkout
-//     initialize() call does. This is the key architectural difference
-//     from the Korapay/Paystack webhook flow.
-//
-// FIELD NAMES / ENDPOINTS below are verified against Nomba's current
-// official API reference (developer.nomba.com, OpenAPI spec at
-// github.com/kudi-inc/vendor-openapi-spec, December 2026) - not guessed:
-//   POST /v1/accounts/virtual            create a virtual account
-//     body  { accountRef (16-64 chars, our own unique reference),
-//             accountName (8-64 chars, the account holder name) }
-//     resp  data.{ accountRef, accountName, bankAccountNumber,
-//                  bankAccountName, bankName, ... }
-//   GET  /v1/accounts/virtual/{accountRef}   fetch one virtual account
-//   GET  /v1/transactions/virtual?virtual_account=<NUBAN>
-//                                         list a VA's transactions
-//     resp  data.results[].{ id, status (SUCCESS | PENDING_BILLING |
-//                  REFUND | CANCELLED | PAYMENT_FAILED |
-//                  REVERSED_BY_VENDOR), amount (NAIRA string),
-//                  type ("vact_transfer" for inflows), timeCreated,
-//                  sessionId (NIP session id, unique per transfer),
-//                  senderName, bankName, entryType ("CREDIT"), ... }
-//   POST /v1/transfers/bank              payout/disbursement (Transfers
-//     body  { amount (NAIRA), accountNumber, accountName, bankCode,
-//             merchantTxRef, senderName, narration? }
-//     resp  data.{ id, status: NEW | PENDING_PAYMENT |
-//                  PAYMENT_SUCCESSFUL | PAYMENT_FAILED |
-//                  PENDING_BILLING | SUCCESS | REFUND }
 // AMOUNT UNITS: every Nomba amount field is in NAIRA (major units,
 // e.g. 120 = ₦120) - the OPPOSITE of this codebase's internal kobo
 // convention. All conversions kobo<->naira happen in this adapter; the
 // neutral interface stays kobo end to end.
+//
+// WEBHOOK: checkout payments fire the SAME `payment_success` event as
+// every other Nomba inflow ("Card transactions, Virtual account payments
+// or PayByTransfer"), signed with the same HMAC scheme - see
+// verifyWebhookSignature below (field-position based, event-shape
+// agnostic) and app/api/wallet/webhooks/nomba/route.ts for how the
+// checkout event is resolved back to a user + funding reference.
 
-import crypto, { randomUUID } from "crypto"
+import crypto from "crypto"
 import { fetchWithRetry } from "@/lib/fetch-with-retry"
-import { d1Query } from "@/lib/d1"
 import { buildNombaAuthHeaders, NombaCredentialsMissingError } from "@/src/services/providers/nomba-auth"
 import type {
   IPaymentProviderAdapter,
@@ -82,123 +90,21 @@ import type {
   TransferResult,
 } from "@/src/services/providers/payment/types"
 
-// The shape this adapter puts into PaymentInitResult.raw on success.
-// The fund route + funding UI read `virtualAccount` from it to render
-// the bank-transfer panel instead of redirecting.
-export interface NombaVirtualAccountDetails {
-  accountNumber: string
-  accountName: string
-  bankName: string
-  /** Nomba's own accountRef - the reference we assigned at creation. */
-  accountReference: string
-}
-
-// Shape this adapter puts into PaymentVerifyResult.raw, so the shared
-// verify-and-credit service can tell "there is a new transfer to
-// credit" apart from "every transfer for this funding attempt is
-// already credited" (creditWallet is idempotent, but the verify route
-// still needs to know whether to credit or just report the balance).
-export interface NombaVerifyDetails {
-  alreadyCredited: boolean
-  /** NIP session id of the newest relevant inflow, when one exists. */
-  sessionId?: string
-  /** Sender name from Nomba's VA transaction list, when exposed. */
-  senderName?: string
-}
-
-interface UserVaRow {
-  id: string
-  user_id: string
-  account_number: string
-  account_name: string | null
-  bank_name: string | null
-  bank_code: string | null
-  provider_account_reference: string | null
-  is_active: number
-}
-
-/**
- * Finds the user's active Nomba VA row, or null. Exported so the
- * webhook route can reuse the exact same lookup for its
- * account-number-to-user resolution.
- */
-export async function findActiveUserVirtualAccount(
-  userId: string,
-  nativeDB?: any,
-): Promise<UserVaRow | null> {
-  const result = await d1Query(
-    `SELECT id, user_id, account_number, account_name, bank_name, bank_code,
-            provider_account_reference, is_active
-       FROM user_virtual_accounts
-      WHERE user_id = ? AND provider = 'nomba' AND is_active = 1
-      LIMIT 1`,
-    [userId],
-    nativeDB,
-  )
-  return (result.results?.[0] as UserVaRow) ?? null
-}
-
-/** Resolves a receiving VA account number to the owning user id, or null. */
-export async function findUserIdByVirtualAccountNumber(
-  accountNumber: string,
-  nativeDB?: any,
-): Promise<string | null> {
-  const result = await d1Query(
-    "SELECT user_id FROM user_virtual_accounts WHERE account_number = ? AND provider = 'nomba' AND is_active = 1 LIMIT 1",
-    [accountNumber],
-    nativeDB,
-  )
-  return (result.results?.[0]?.user_id as string) ?? null
-}
-
-// Nomba requires the account holder name to be 8-64 characters. We
-// build it deterministically from the user's profile so re-creating a
-// lost account later produces the same name instead of a near-duplicate.
-function buildAccountName(req: PaymentInitRequest): string {
-  const candidates = [
-    typeof req.metadata?.fullName === "string" ? req.metadata.fullName.trim() : "",
-    req.email?.split("@")[0]?.trim() ?? "",
-  ]
-  for (const candidate of candidates) {
-    if (candidate.length >= 8 && candidate.length <= 64) return candidate
-  }
-  // Safe fallback that always satisfies Nomba's minLength: 8.
-  return "ZamoraxPay Customer"
-}
-
-// Nomba requires accountRef to be 16-64 characters and unique per
-// account. "ZPVA-" + a 36-char Supabase user UUID = 41 chars, and being
-// derived from the user id it is deterministic: a retry after a network
-// blip creates the SAME account reference instead of piling up one VA
-// per attempt (Nomba's max of 2 live VAs per business in sandbox mode
-// makes piling up a real hazard during testing).
-function buildAccountRef(userId: string): string {
-  const ref = `ZPVA-${userId}`
-  return ref.length > 64 ? ref.slice(0, 64) : ref
-}
+// Nomba's documented success code for the checkout order response.
+const NOMBA_SUCCESS_CODE = "00"
 
 export const nombaAdapter: IPaymentProviderAdapter = {
   key: "nomba",
   label: "Nomba",
 
   /**
-   * VA-model initialize: returns the user's dedicated account details
-   * in raw.virtualAccount, with authorizationUrl deliberately
-   * undefined. See the file header for how the route and UI branch on
-   * this. The amountKobo in the request is NOT sent to Nomba: a static
-   * VA accepts transfers of any amount, and the actual credited amount
-   * is whatever the customer really transferred (the webhook carries
-   * it). amountKobo is still persisted by the fund route as the
-   * user's *intended* amount for the pending-funding record and UI.
+   * Checkout-model initialize: creates a hosted checkout order and
+   * returns its checkoutLink as authorizationUrl - the exact same shape
+   * the Korapay/Paystack adapters produce, so the fund route and the
+   * funding UI need no Nomba-specific branching. callbackUrl (from the
+   * fund route) is REQUIRED by Nomba and must be valid HTTPS.
    */
   async initialize(req: PaymentInitRequest, credentials: PaymentProviderCredentials): Promise<PaymentInitResult> {
-    const userId = typeof req.metadata?.userId === "string" ? req.metadata.userId : ""
-    if (!userId) {
-      // Without a user id there is nobody to own the VA - refuse rather
-      // than silently creating an orphan account.
-      return { success: false, message: "Nomba funding requires metadata.userId" }
-    }
-
     let auth
     try {
       auth = await buildNombaAuthHeaders(credentials)
@@ -210,100 +116,58 @@ export const nombaAdapter: IPaymentProviderAdapter = {
     }
 
     try {
-      // Happy path: the user already has an active VA - return it
-      // immediately, zero Nomba API calls.
-      const existing = await findActiveUserVirtualAccount(userId)
-      if (existing) {
-        return {
-          success: true,
-          authorizationUrl: undefined, // VA model: no redirect, ever
-          providerReference: existing.provider_account_reference ?? undefined,
-          message: "Transfer to your dedicated ZamoraxPay account to fund your wallet",
-          raw: {
-            virtualAccount: {
-              accountNumber: existing.account_number,
-              accountName: existing.account_name ?? "",
-              bankName: existing.bank_name ?? "",
-              accountReference: existing.provider_account_reference ?? "",
-            } satisfies NombaVirtualAccountDetails,
-          },
-        }
-      }
-
-      // First funding attempt: create the user's dedicated VA.
-      const accountRef = buildAccountRef(userId)
-      const accountName = buildAccountName(req)
+      // The user id and site tag ride along as customerId/orderMetaData
+      // (both documented as echoed in webhooks) so the webhook route can
+      // resolve the paying user the same way Korapay's metadata.userId
+      // does. Neither is required to create an order.
+      const userId = typeof req.metadata?.userId === "string" ? req.metadata.userId : ""
+      const site = typeof req.metadata?.site === "string" ? req.metadata.site : ""
 
       const res = await fetchWithRetry(
-        `${auth.baseUrl}/v1/accounts/virtual`,
+        `${auth.baseUrl}/v1/checkout/order`,
         {
           method: "POST",
-          headers: auth.headers,
+          headers: auth.headers, // already carries Authorization + accountId + Content-Type
           body: JSON.stringify({
-            accountRef,
-            accountName,
-            // callbackUrl is per-ACCOUNT in Nomba (optional): we rely on
-            // the dashboard-configured webhook URL instead, so a VA-level
-            // callback can never drift from the dashboard setting.
+            order: {
+              // NAIRA major units - the adapter converts kobo -> naira.
+              amount: req.amountKobo / 100,
+              currency: "NGN",
+              customerEmail: req.email,
+              callbackUrl: req.callbackUrl,
+              // Our ZPWF-<uuid> reference (41 chars, within Nomba's
+              // 50-char limit). Unique per funding attempt; reuse of a
+              // paid order's reference is rejected by Nomba, and the
+              // fund route mints a fresh UUID per attempt anyway.
+              orderReference: req.reference,
+              ...(userId ? { customerId: userId } : {}),
+              ...(site || userId ? { orderMetaData: { ...(site ? { site } : {}), ...(userId ? { userId } : {}) } } : {}),
+            },
           }),
         },
         { retries: 2, timeoutMs: 15_000, retryUnsafe: false },
       )
       const json = (await res.json().catch(() => null)) as any
 
-      const accountNumber = json?.data?.bankAccountNumber
-      if (!res.ok || !accountNumber) {
-        // A concurrent request may have created the VA between our
-        // SELECT and this POST (same accountRef, so Nomba itself may
-        // also have deduped). Re-check our table before reporting
-        // failure so a harmless race doesn't block the user.
-        const raced = await findActiveUserVirtualAccount(userId)
-        if (raced) {
-          return {
-            success: true,
-            authorizationUrl: undefined,
-            providerReference: raced.provider_account_reference ?? undefined,
-            message: "Transfer to your dedicated ZamoraxPay account to fund your wallet",
-            raw: {
-              virtualAccount: {
-                accountNumber: raced.account_number,
-                accountName: raced.account_name ?? "",
-                bankName: raced.bank_name ?? "",
-                accountReference: raced.provider_account_reference ?? "",
-              } satisfies NombaVirtualAccountDetails,
-            },
-          }
-        }
+      if (res.ok && json?.code === NOMBA_SUCCESS_CODE && json?.data?.checkoutLink) {
         return {
-          success: false,
-          message: json?.description ?? json?.message ?? "Nomba virtual account creation failed",
+          success: true,
+          authorizationUrl: json.data.checkoutLink,
+          // Deliberately OUR reference, not the response's orderReference
+          // field: per the create-order docs that field is Nomba's own
+          // generated order id, not the value we sent. Our reference is
+          // what verify() looks up (idType=ORDER_REFERENCE) and what the
+          // pending_wallet_fundings row is keyed on.
+          providerReference: req.reference,
+          message: "Nomba checkout order created",
           raw: json,
         }
       }
 
-      // Persist. INSERT OR IGNORE + re-select handles the (unlikely)
-      // double-insert race via UNIQUE(user_id, provider).
-      await d1Query(
-        `INSERT OR IGNORE INTO user_virtual_accounts
-           (id, user_id, provider, account_number, account_name, bank_name, bank_code, provider_account_reference)
-         VALUES (?, ?, 'nomba', ?, ?, ?, NULL, ?)`,
-        [randomUUID(), userId, String(accountNumber), json?.data?.bankAccountName ?? accountName, json?.data?.bankName ?? "", json?.data?.accountRef ?? accountRef],
-      )
-      const saved = await findActiveUserVirtualAccount(userId)
-
       return {
-        success: true,
-        authorizationUrl: undefined,
-        providerReference: json?.data?.accountRef ?? accountRef,
-        message: "Transfer to your dedicated ZamoraxPay account to fund your wallet",
-        raw: {
-          virtualAccount: {
-            accountNumber: saved?.account_number ?? String(accountNumber),
-            accountName: saved?.account_name ?? json?.data?.bankAccountName ?? accountName,
-            bankName: saved?.bank_name ?? json?.data?.bankName ?? "",
-            accountReference: saved?.provider_account_reference ?? json?.data?.accountRef ?? accountRef,
-          } satisfies NombaVirtualAccountDetails,
-        },
+        success: false,
+        message: json?.description ?? json?.message ?? `Nomba checkout order failed (HTTP ${res.status})`,
+        raw: json,
       }
     } catch (err) {
       return { success: false, message: err instanceof Error ? err.message : "Nomba request failed" }
@@ -311,18 +175,15 @@ export const nombaAdapter: IPaymentProviderAdapter = {
   },
 
   /**
-   * Verify-by-reference for the VA model. Unlike Korapay/Paystack, our
-   * funding reference (ZPWF-<uuid>) means nothing to Nomba - a VA
-   * transfer carries no merchant reference at all, so verification
-   * means: resolve the reference to its pending_wallet_fundings row,
-   * find the user's VA, and look for SUCCESS inflows on that VA since
-   * the funding attempt was created. The shared
-   * walletFundingVerification service credits what this returns using
-   * ZPWF-NOMBA-<sessionId> as the wallet reference, which is the exact
-   * same reference the webhook path uses for the same transfer (the
-   * webhook eventId IS the sessionId) - so verify and webhook can never
-   * double-credit each other. creditWallet is additionally idempotent
-   * on that reference regardless.
+   * Verify-by-our-reference for the checkout model - the same flow as
+   * Korapay/Paystack now, which is the whole point of the move: the
+   * funding reference (ZPWF-<uuid>) sent as orderReference is looked up
+   * with idType=ORDER_REFERENCE, no virtual-account scan needed. The
+   * shared walletFundingVerification service credits what this returns
+   * using ZPWF-NOMBA-<reference> - the exact same credit reference the
+   * webhook path uses when it recovers our orderReference from the
+   * payload - so verify and webhook can never double-credit each other
+   * (creditWallet is additionally idempotent on that reference anyway).
    */
   async verify(reference: string, credentials: PaymentProviderCredentials): Promise<PaymentVerifyResult> {
     let auth
@@ -336,93 +197,58 @@ export const nombaAdapter: IPaymentProviderAdapter = {
     }
 
     try {
-      const fundingResult = await d1Query(
-        "SELECT user_id, provider, created_at FROM pending_wallet_fundings WHERE reference = ? LIMIT 1",
-        [reference],
-      )
-      const funding = fundingResult.results?.[0]
-      if (!funding || funding.provider !== "nomba") {
-        return { success: false, status: "failed", message: "Unknown or non-Nomba funding reference" }
-      }
-
-      const va = await findActiveUserVirtualAccount(funding.user_id)
-      if (!va) {
-        return { success: false, status: "failed", message: "No Nomba virtual account exists for this funding" }
-      }
-
-      // Nomba's dateFrom is UTC "YYYY-MM-DDTHH:mm:ss". Start the window
-      // slightly before the funding attempt to absorb clock skew between
-      // our clock and Nomba's.
-      const createdMs = Date.parse(String(funding.created_at).replace(" ", "T") + "Z")
-      const windowStart = new Date((Number.isNaN(createdMs) ? Date.now() : createdMs) - 5 * 60_000)
-        .toISOString()
-        .slice(0, 19)
-
       const res = await fetchWithRetry(
-        `${auth.baseUrl}/v1/transactions/virtual?virtual_account=${encodeURIComponent(va.account_number)}&dateFrom=${encodeURIComponent(windowStart)}&limit=50`,
+        `${auth.baseUrl}/v1/checkout/transaction?idType=ORDER_REFERENCE&id=${encodeURIComponent(reference)}`,
         { method: "GET", headers: auth.headers },
         { retries: 2, timeoutMs: 10_000 },
       )
       const json = (await res.json().catch(() => null)) as any
       if (!res.ok) {
+        // Not-yet-propagated orders (a GET racing the order creation) or
+        // transient Nomba errors surface as "pending", keeping the
+        // caller's polling/retry loop alive instead of hard-failing it.
         return {
           success: false,
           status: "pending",
-          message: json?.description ?? `Nomba VA transaction fetch failed (HTTP ${res.status})`,
+          message: json?.description ?? `Nomba checkout transaction fetch failed (HTTP ${res.status})`,
           raw: json,
         }
       }
 
-      const results: any[] = Array.isArray(json?.data?.results) ? json.data.results : []
-      // Only real inflows, only final successes. Status values are
-      // documented case-insensitive (SUCCESS/Success/success)  - 
-      // normalize before comparing, exactly as Nomba's response-codes
-      // guide instructs.
-      const credits = results
-        .filter((t) => String(t?.type ?? "") === "vact_transfer")
-        .filter((t) => String(t?.status ?? "").toUpperCase() === "SUCCESS")
-        .filter((t) => Number(t?.amount ?? 0) > 0)
-        .map((t) => ({
-          sessionId: String(t.sessionId ?? t.id ?? ""),
-          amountKobo: Math.round(Number(t.amount) * 100),
-          senderName: typeof t.senderName === "string" ? t.senderName : undefined,
-          timeCreated: String(t.timeCreated ?? ""),
-        }))
-        .filter((t) => t.sessionId.length > 0)
+      const data = json?.data ?? {}
+      // Docs: transactionDetails.status is the authoritative field
+      // ("statusCode is empty on non-card rails ... cannot be used to
+      // confirm a payment - use status instead"). Values carry SPACES
+      // ("PAYMENT SUCCESSFUL"); normalize spaces/underscores out before
+      // comparing so documentation drift can never break the check.
+      const statusNorm = String(data?.transactionDetails?.status ?? "")
+        .replace(/[\s_]+/g, "")
+        .toUpperCase()
 
-      if (credits.length === 0) {
-        return { success: false, status: "pending", message: "No completed transfer to this account yet", raw: json }
+      if (statusNorm === "FAILEDPAYMENT") {
+        return { success: false, status: "failed", message: "Nomba checkout payment failed", raw: json }
       }
 
-      // Which of these are already credited in wallet_transactions?
-      // One indexed SELECT per candidate (a handful at most - VA inflows
-      // since the funding attempt was created).
-      let newestUncredited: (typeof credits)[number] | null = null
-      for (const credit of credits) {
-        const walletRef = `ZPWF-NOMBA-${credit.sessionId}`
-        const existing = await d1Query(
-          "SELECT 1 AS one FROM wallet_transactions WHERE reference = ? LIMIT 1",
-          [walletRef],
-        )
-        if (!existing.results?.length && !newestUncredited) {
-          newestUncredited = credit
+      if (data?.success !== true && statusNorm !== "PAYMENTSUCCESSFUL") {
+        return {
+          success: false,
+          status: "pending",
+          message: data?.message ?? "Nomba checkout payment not completed yet",
+          raw: json,
         }
       }
 
-      const newest = credits[0]
+      // Nomba amounts are NAIRA major units - convert to kobo.
+      const amountKobo = Math.round(Number(data?.order?.amount ?? 0) * 100)
+
       return {
         success: true,
         status: "success",
-        amountKobo: (newestUncredited ?? newest).amountKobo,
-        providerReference: (newestUncredited ?? newest).sessionId,
-        message: newestUncredited
-          ? "Transfer received and ready to credit"
-          : "Transfer already credited",
-        raw: {
-          alreadyCredited: !newestUncredited,
-          sessionId: (newestUncredited ?? newest).sessionId,
-          senderName: (newestUncredited ?? newest).senderName,
-        } satisfies NombaVerifyDetails,
+        amountKobo: amountKobo > 0 ? amountKobo : undefined,
+        // Our own reference (stable, and the key every other layer uses).
+        providerReference: reference,
+        message: "Nomba checkout payment verified",
+        raw: json,
       }
     } catch (err) {
       return { success: false, status: "failed", message: err instanceof Error ? err.message : "Verification failed" }
@@ -455,7 +281,10 @@ export const nombaAdapter: IPaymentProviderAdapter = {
    * with responseCode "null" normalized to "" (Nomba's own sample code
    * does this), then BASE64-encoded - not hex. Missing payload fields
    * contribute empty strings so events with a trimmed merchant/terminal
-   * section still verify.
+   * section still verify. The scheme is field-position based and reads
+   * whatever values the payload carries, so it verifies CHECKOUT
+   * payment_success events with the exact same code the old Virtual
+   * Account events used - no changes were needed for the Checkout move.
    */
   verifyWebhookSignature(payload: string | unknown, signatureHeader: string, credentials: PaymentProviderCredentials): boolean {
     const signatureKey = credentials.webhookSignatureKey || process.env.NOMBA_WEBHOOK_SIGNATURE_KEY

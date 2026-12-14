@@ -197,6 +197,44 @@ export default function ProviderPlanMappingsPage() {
     return { Authorization: `Bearer ${session?.access_token}` }
   }
 
+  // One-shot repair for mislabeled network rows already in the DB
+  // ("GLO"/"AIRTEL"/"9MOBILE"/"GOTV" → "Glo"/"Airtel"/"9mobile"/"GOtv").
+  // The syncs above now write canonical labels, but rows written before
+  // that fix stay mislabeled — and mislabeled mappings/prices are
+  // exactly why the buy pages showed plans for MTN only. Safe to re-run.
+  const [normalizingNetworks, setNormalizingNetworks] = useState(false)
+  const [normalizeResult, setNormalizeResult] = useState<string | null>(null)
+
+  async function normalizeNetworks() {
+    setNormalizingNetworks(true)
+    setNormalizeResult(null)
+    try {
+      const headers = await getAuthHeader()
+      const res = await fetch("/api/admin/provider-plan-mappings/normalize-networks", { method: "POST", headers })
+      const data = await parseSyncResponse(res)
+      if (!res.ok) {
+        setNormalizeResult(data.error ?? "Repair failed")
+      } else if (!data.relabels?.length) {
+        setNormalizeResult("No mislabeled network rows found - nothing to fix.")
+      } else {
+        setNormalizeResult(
+          `Fixed ${data.relabels.length} mislabeled network label${data.relabels.length === 1 ? "" : "s"} ` +
+            `(${data.relabels.map((r: { from: string; to: string }) => `${r.from} → ${r.to}`).join(", ")}): ` +
+            `${data.mappingsRelabeled} plan mapping${data.mappingsRelabeled === 1 ? "" : "s"} re-labeled, ` +
+            `${data.rulesRelabeled} price row${data.rulesRelabeled === 1 ? "" : "s"} re-labeled` +
+            (data.mappingsDuplicatesDeleted ? `, ${data.mappingsDuplicatesDeleted} duplicate mapping${data.mappingsDuplicatesDeleted === 1 ? "" : "s"} removed` : "") +
+            (data.rulesDuplicatesDeleted ? `, ${data.rulesDuplicatesDeleted} duplicate price row${data.rulesDuplicatesDeleted === 1 ? "" : "s"} removed` : "") +
+            ". Buy pages now read every network.",
+        )
+        load()
+      }
+    } catch (err) {
+      setNormalizeResult(err instanceof Error ? err.message : "Repair failed")
+    } finally {
+      setNormalizingNetworks(false)
+    }
+  }
+
   async function load() {
     setLoading(true)
     const headers = await getAuthHeader()
@@ -613,6 +651,31 @@ export default function ProviderPlanMappingsPage() {
                   ))}
               </ul>
             )}
+          </div>
+        )}
+      </div>
+
+      {/* Repair card: re-labels network rows already stored under a
+          mislabeled name (the "only MTN shows plans" bug). One click,
+          safe to re-run - a second pass finds nothing to fix. */}
+      <div className="mb-8 max-w-4xl rounded-lg border border-amber-400 bg-amber-50 p-4">
+        <h2 className="mb-1 font-heading font-semibold text-secondary-text">Fix network labels (one-time repair)</h2>
+        <p className="mb-3 text-xs text-muted-foreground">
+          Older syncs filed Glo, Airtel, 9mobile (and GOtv) plans and prices under mislabeled names like
+          &quot;GLO&quot;, &quot;AIRTEL&quot;, &quot;9MOBILE&quot;, &quot;GOTV&quot; - which is why the Buy Data /
+          Buy Cable pages only showed MTN. This re-labels those rows to the correct names and re-prices them. The
+          syncs above now write the correct names; this button repairs data already saved. Safe to run again.
+        </p>
+        <button
+          onClick={normalizeNetworks}
+          disabled={normalizingNetworks}
+          className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50"
+        >
+          {normalizingNetworks ? "Fixing..." : "Fix network labels"}
+        </button>
+        {normalizeResult && (
+          <div className="mt-4 rounded-md bg-muted/40 p-3 text-sm">
+            <p className="text-secondary-text">{normalizeResult}</p>
           </div>
         )}
       </div>

@@ -37,11 +37,11 @@ import type { FundingSourceDetails } from "@/src/services/fundingSource"
 import { awardDepositBonusForFunding } from "@/src/services/depositBonus"
 import { applyKorapayChargeForFunding } from "@/src/services/korapayCharge"
 
-// Note: Nomba is part of this union but takes a different ROAD into it  - 
-// its webhook route resolves the userId by looking up the receiving
-// virtual account number in user_virtual_accounts (Nomba VA transfers
-// carry no metadata.userId), then calls this function exactly like the
-// other two. See app/api/wallet/webhooks/nomba/route.ts.
+// Note: Nomba is part of this union and now walks the same road as the
+// other two: wallet funding runs through Nomba Checkout (same
+// hosted-redirect model), so its webhook resolves the user and funding
+// reference from the order's echoed customerId/orderMetaData instead of
+// a virtual-account lookup. See app/api/wallet/webhooks/nomba/route.ts.
 export type PaymentProviderKey = "korapay" | "paystack" | "nomba"
 
 export interface FundingWebhookInput {

@@ -1544,7 +1544,7 @@ export async function syncInlomaxPlans(
   fetched += cablePlans.length
   for (const plan of cablePlans) {
     const serviceId = String(plan.serviceID ?? "")
-    const biller = String(plan.cable ?? "").toUpperCase()
+    const biller = canonicalNetworkLabel(String(plan.cable ?? ""))
     const costKobo = Math.round(parseInlomaxCurrency(plan.amount) * 100)
     if (!serviceId || !biller || Number.isNaN(costKobo) || costKobo <= 0) {
       skipped++

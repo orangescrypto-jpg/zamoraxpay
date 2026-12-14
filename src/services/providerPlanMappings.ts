@@ -1,1829 +1,446 @@
-// src/services/providerPlanSync.ts
-// Pulls ClubKonnect's live, no-auth plan/price list endpoints and
-// upserts them into provider_plan_mappings, so an admin never has to
-// hand-type plan IDs and wholesale costs for this provider — same
-// spirit as VTUGate's international FX-rate live pricing, but for
-// ClubKonnect's regular data bundle catalog.
+// src/services/providerPlanMappings.ts
+// Service abstraction layer — provider plan mappings.
 //
-// These specific ClubKonnect endpoints need only ?UserID= (no APIKey)
-// per their docs, so this can run even before an admin finishes
-// setting up ClubKonnect credentials — useful for previewing the
-// catalog before going live.
-//
-// networkOrBiller is stored as the plain network name ("MTN", "Glo",
-// "Airtel", "9mobile") to match the convention every other provider's
-// mappings already use — NOT ClubKonnect's own 01/02/03/04 codes,
-// which the clubkonnect.ts adapter re-derives at purchase time via its
-// own NETWORK_CODE map.
-//
-// Only Data Bundle sync is implemented here today (the one with a
-// genuine per-plan wholesale price list). Airtime pricing on
-// ClubKonnect is a flat percentage discount off face value, not a
-// per-item plan catalog, so it doesn't fit this same "sync a list of
-// plan rows" shape — that stays configured the normal way
-// (pricing_rules), same as VTUGate's non-plan-based services.
-//
-// Cable TV and exam pins (WAEC/JAMB) DO have genuine, no-auth,
-// per-item catalog endpoints (APICableTVPackagesV2.asp,
-// APIWAECPackagesV2.asp, APIJAMBPackagesV2.asp) — confirmed live
-// against real responses, not assumed from docs — see
-// syncClubkonnectCablePlans and syncClubkonnectExamPinPrices below.
-// Cable TV packages do carry a PRODUCT_DISCOUNT_AMOUNT (their own
-// authoritative charge-to-you price, already net of their flat
-// per-provider discount), so despite that discount existing, the
-// catalog is still a genuine per-package price list worth syncing —
-// unlike electricity, which really has no per-item catalog at all
-// (just a flat percentage off whatever amount the customer requests),
-// so electricity remains configured manually via pricing_rules.
+// This is what makes "I set the same 200MB/1-day plan on both
+// Pairgate and CheapDataHub at different prices — use the cheaper
+// one" work. A pricing_rules row (service_type + network_or_biller +
+// plan_code) is OUR plan as the customer sees it; this table records,
+// for each VTU provider that also offers that exact plan, what THAT
+// provider calls it (their plan_id/variation_id) and what it costs us
+// there. The router (vtuRouter.ts) reads this to try the cheapest
+// enabled provider first for plan-coded purchases, instead of a flat
+// priority order.
 
-import { fetchWithRetry } from "@/lib/fetch-with-retry"
-import {
-  upsertPlanMapping,
-  findMappingByNaturalKey,
-  batchUpsertPlanMappings,
-  prunePlanMappings,
-  prunePlanMappingsForBiller,
-  type PlanMappingInput,
-} from "@/src/services/providerPlanMappings"
-import { canonicalPlanKey, parsePlanIdentity, normalizeNetworkOrBiller } from "@/src/services/planNormalization"
-import { updateVtuProviderConfig } from "@/src/services/config"
-import { buildNombaAuthHeaders } from "@/src/services/providers/nomba-auth"
+import { d1Query, d1Batch } from "@/lib/d1"
+import { randomUUID } from "crypto"
+import type { VtuServiceType, VtuProviderKey } from "@/src/types"
+import { canonicalPlanKey, normalizeNetworkOrBiller } from "@/src/services/planNormalization"
 
-// Every sync function below calls a provider's HTTP API and expects
-// JSON back. When a provider is down, the base URL is wrong, or the
-// API key/auth is rejected, providers commonly respond with an HTML
-// error/login page instead of JSON — calling res.json() directly on
-// that throws a useless "Unexpected token '<', is not valid JSON"
-// with no indication of what actually went wrong. This wrapper reads
-// the body once, tries to parse it as JSON, and if that fails (or the
-// HTTP status wasn't ok) throws a clear error naming the provider,
-// endpoint, and status code instead — every call site below routes
-// through this rather than `res.json()` directly.
-async function parseJsonOrThrow(res: Response, providerLabel: string, endpointLabel: string): Promise<any> {
-  const text = await res.text()
-  let json: any
-  try {
-    json = text ? JSON.parse(text) : {}
-  } catch {
-    const snippet = text.slice(0, 200)
-    throw new Error(
-      `${providerLabel} ${endpointLabel} returned a non-JSON response (HTTP ${res.status}). ` +
-        `This usually means a wrong base URL, an auth failure, or the provider is down. ` +
-        `Response started with: ${snippet}`,
-    )
-  }
-  if (!res.ok) {
-    throw new Error(
-      `${providerLabel} ${endpointLabel} returned HTTP ${res.status}: ${json?.message ?? json?.error ?? text.slice(0, 200)}`,
-    )
-  }
-  return json
+export interface ProviderPlanMapping {
+  id: string
+  serviceType: VtuServiceType
+  networkOrBiller: string
+  planCode: string
+  providerKey: string
+  providerPlanId: string
+  providerCostKobo: number
+  providerPlanLabel: string | null
+  isActive: boolean
 }
 
-const NETWORK_LABEL: Record<string, string> = {
-  MTN: "MTN",
-  Glo: "Glo",
-  Airtel: "Airtel",
-  "9mobile": "9mobile",
-  t2mobile: "9mobile",
-  m_9mobile: "9mobile",
-}
-
-// Provider catalogs spell network names in their OWN casing ("GLO",
-// "AIRTEL", "9MOBILE", "mtn", ...) while mappings/pricing rows must
-// land under OUR canonical labels ("MTN"/"Glo"/"Airtel"/"9mobile") —
-// the exact strings the buy pages request. Writing the provider's raw
-// casing straight through is what produced the "only MTN shows plans"
-// bug: NETWORK_LABEL's exact-case lookup matched "MTN" (already
-// uppercase) but missed "GLO"/"AIRTEL"/"9MOBILE", so those networks'
-// mappings and pricing_rules were filed under mislabeled keys the buy
-// pages never query. Every sync write site must go through this:
-//   1. exact-case alias hit ("t2mobile", "9mobile", ...) first, then
-//   2. the punctuation/case-insensitive normalizer ("GLO"→"Glo",
-//      "AIRTEL"→"Airtel", "9MOBILE"→"9mobile", "mtn"→"MTN",
-//      "etisalat"→"9mobile"), falling back to the raw name only for
-//      genuinely unknown billers (same behavior as before for those).
-// Exported for the admin normalize-networks repair route, which re-labels
-// mappings already stored under a mislabeled network in the live DB.
-export function canonicalNetworkLabel(raw: string): string {
-  const trimmed = String(raw ?? "").trim()
-  if (!trimmed) return trimmed
-  return NETWORK_LABEL[trimmed] ?? normalizeNetworkOrBiller(trimmed)
-}
-
-// A plan_code that is purely numeric (optionally with a decimal, e.g.
-// "100", "750.01", "90000.03") is never a legitimate identifier — it's
-// either a raw provider price or a raw numeric package ID that got
-// written to the wrong field. Real plan_codes are slugs like
-// "1gb-7day-cg" or "ck-100". Every sync function below must reject
-// plan codes matching this shape rather than writing them, so this
-// specific failure mode (junk rows breaking the Buy Data dropdown)
-// can't recur even if a future provider has the same bad habit.
-function isNumericJunkPlanCode(code: string): boolean {
-  return /^\d+(\.\d+)?$/.test(code.trim())
-}
-
-// Turns a provider's human-readable plan name/label (e.g.
-// "1GB - 7 Days (Awoof Data)") into a stable, URL-safe plan_code
-// (e.g. "1gb-7-days-awoof-data"). Used whenever a provider's API
-// exposes a name/label field alongside a raw numeric ID, so plan_code
-// stores something meaningful instead of that raw ID or a price.
-function slugifyPlanLabel(label: string): string {
-  return label
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-}
-
-// Turns a provider's raw plan label into OUR canonical plan_code via
-// canonicalPlanKey() (see planNormalization.ts) — so "75mb-1day-gifting",
-// "MTN/110MB/1Day", and "110mb-daily-plan-1-day-awoof-data" from
-// different providers land on the same string when they're genuinely
-// the same size+validity+category, instead of each provider's own
-// phrasing creating an invisible-to-each-other duplicate plan. Falls
-// back to the plain slugified label (never a canonical recomposition)
-// when the label couldn't be confidently parsed, so an odd label never
-// gets silently merged into the wrong plan — see planNormalization.ts's
-// `confident` flag.
-function canonicalizedPlanCode(label: string, networkOrBiller: string, serviceType: string): string {
-  const { planCode } = canonicalPlanKey(label, networkOrBiller, serviceType)
-  return planCode
-}
-
-// exam_pin's ONLY two valid logical plan codes — the exact strings the
-// customer-facing Buy Exam PIN page hardcodes and filters on
-// (app/(dashboard)/services/exam-pin/page.tsx), and the exact strings
-// the purchase route validates (app/api/vtu/exam-pin/route.ts) and
-// passes through as planCode. pricing_rules / provider_plan_mappings
-// MUST be keyed on one of these two values for a synced exam_pin plan
-// to ever be visible or purchasable — nothing else the customer page
-// requests will ever match.
-//
-// Every provider names these two products differently in their own
-// catalog text ("WAEC Registration PIN" vs "WAEC Result Checker PIN",
-// "Result Checker" vs "Scratch Card", "DE"/"Direct Entry" for JAMB
-// registration-style products, etc.) — this classifies a provider's
-// raw label/description into our two canonical codes instead of
-// storing the provider's own wording or numeric ID as plan_code (the
-// previous bug: ClubKonnect stored PRODUCT_CODE, VTUGate stored
-// product_code, neither of which is ever "registration" or
-// "result_checker", so no synced row could ever match what the buy
-// page asks for, no matter how many times reconcile ran).
-//
-// providerPlanId (stored separately) still carries the provider's own
-// raw code/id and is what's actually sent at purchase time — see
-// vtuRouter.ts's planCodeOverride / networkOrBillerOverride, which
-// substitute providerPlanId back in right before calling the adapter.
-// Remapping plan_code here to our logical value never touches that.
-// The only exam boards the customer-facing Buy Exam PIN page offers
-// (see EXAM_BODIES in app/(dashboard)/services/exam-pin/page.tsx).
-// Used to detect which board a provider's row/label refers to when
-// the provider doesn't give a clean separate field for it.
-const EXAM_BOARDS = ["WAEC", "NECO", "JAMB", "NABTEB"]
-
-// JAMB sells FOUR distinct real-world products where other boards only
-// sell two (registration PIN / result-checker PIN): a bare UTME
-// registration PIN, the same PIN bundled with a mock exam, a
-// registration PIN explicitly WITHOUT a mock exam, and a mock-exam-only
-// product with no registration at all. These are genuinely different
-// things a customer buys, not price tiers of the same product, so they
-// get their own logical codes (used only for JAMB; WAEC/NECO/NABTEB
-// still classify as plain "registration"/"result_checker" below) rather
-// than being forced into the single "registration" slot, which
-// previously meant only one of the four could ever be mapped/sold at a
-// time (see history above this function — "mock" used to be folded
-// into "registration" outright, which let the cheapest of the three
-// mock-adjacent products silently win the one "registration" slot).
-export type ExamPinType =
-  | "registration"
-  | "registration_with_mock"
-  | "mock_only"
-  | "result_checker"
-
-function classifyExamPinType(rawText: string): ExamPinType | null {
-  const text = rawText.toLowerCase()
-
-  // Result-checker / scratch-card wording — used AFTER the exam to
-  // check results. Check this first: some labels contain both
-  // "result" and "registration"-adjacent words (e.g. "WAEC Result
-  // Checker (for registered candidates)"), and "result checker" is
-  // the more specific, unambiguous signal.
-  if (/result\s*-?checker|scratch\s*-?card|checker\s*pin|check\s*(your\s*)?result/.test(text)) {
-    return "result_checker"
-  }
-
-  const hasMock = /\bmock\b/.test(text)
-  const hasWithoutMock = /without\s*mock|no\s*mock|excl(uding|\.)?\s*mock/.test(text)
-  const hasRegistrationWording = /registration|reg\s*-?pin|\bde\b|direct\s*entry|\butme\b/.test(text)
-
-  // "UTME PIN (without mock)" contains the word "mock" but explicitly
-  // excludes it — must be checked first so it doesn't fall into either
-  // mock branch below. It's a plain registration PIN.
-  if (hasWithoutMock && hasRegistrationWording) {
-    return "registration"
-  }
-
-  // Mock-only products ("UTME (Mock Only)") — a mock exam only, no
-  // registration at all. Must be checked before the "with mock" branch
-  // below, since "UTME (Mock Only)" also matches \butme\b.
-  if (hasMock && /\bonly\b/.test(text)) {
-    return "mock_only"
-  }
-
-  // Registration bundled with a mock exam ("UTME PIN (with mock)") —
-  // still a real registration PIN, just bundled, so it's priced/sold
-  // separately from the bare registration PIN below.
-  if (hasMock && hasRegistrationWording) {
-    return "registration_with_mock"
-  }
-
-  // A bare "mock" mention with no registration wording and no "only"
-  // (shouldn't normally occur, but if it does, there's no safe slot
-  // for it — reject rather than guess).
-  if (hasMock) {
-    return null
-  }
-
-  // Registration / direct-entry wording — used to register for or
-  // sit the exam. JAMB's registration-style products are often
-  // labeled "DE" (Direct Entry), "UTME", or "Registration" rather
-  // than the word "registration" itself. Plain "UTME PIN" (no mock
-  // wording at all) lands here too — the bare registration PIN.
-  if (hasRegistrationWording) {
-    return "registration"
-  }
-
-  return null
-}
-
-interface ParsedPlan {
-  network: string
-  planId: string
-  label: string
-  priceNaira: number
-}
-
-// ClubKonnect's APIDatabundlePlansV2 returns a nested JSON object keyed
-// by network name, each value an object/array of plan entries. Exact
-// field names have varied across their doc revisions (DataPlan vs
-// dataplan vs plan_id; Plan vs PackageName), so this reads several
-// plausible aliases rather than assuming one fixed shape.
-function parsePlansResponse(json: any): ParsedPlan[] {
-  const out: ParsedPlan[] = []
-  if (!json || typeof json !== "object") return out
-
-  // ClubKonnect's real APIDatabundlePlansV2.asp response wraps every
-  // network under a top-level "MOBILE_NETWORK" key, e.g.
-  // { "MOBILE_NETWORK": { "MTN": [ { "ID":"01","PRODUCT":[...] } ], ... } }
-  // — descend into it when present rather than treating MOBILE_NETWORK
-  // itself as a network (which previously matched nothing and made
-  // every sync silently return 0 plans regardless of credentials).
-  const networksRoot = json.MOBILE_NETWORK && typeof json.MOBILE_NETWORK === "object" ? json.MOBILE_NETWORK : json
-
-  for (const [networkKey, entries] of Object.entries(networksRoot)) {
-    // ClubKonnect keys networks UPPERCASE ("MTN"/"GLO"/"AIRTEL"/"9MOBILE")
-    // — map to the canonical label so only-MTN-visible plans can't happen.
-    const network = canonicalNetworkLabel(networkKey)
-    // Each network's value is an array of one object like
-    // { "ID": "01", "PRODUCT": [ {...}, {...} ] } — flatten out the
-    // PRODUCT arrays rather than treating the wrapper objects
-    // themselves as plan entries.
-    const wrappers = Array.isArray(entries) ? entries : Object.values(entries ?? {})
-    const list = (wrappers as any[]).flatMap((w) =>
-      w && typeof w === "object" && Array.isArray(w.PRODUCT) ? w.PRODUCT : Array.isArray(w) ? w : [w],
-    )
-    for (const entry of list as any[]) {
-      if (!entry || typeof entry !== "object") continue
-      // Real field names are PRODUCT_ID / PRODUCT_NAME / PRODUCT_AMOUNT
-      // (see APIDatabundlePlansV2.asp sample response); the older
-      // DataPlan/Plan/Price aliases are kept as fallbacks in case a
-      // different ClubKonnect endpoint/version uses them.
-      const planId = String(
-        entry.PRODUCT_ID ?? entry.DataPlan ?? entry.dataplan ?? entry.plan_id ?? entry.PlanId ?? entry.id ?? "",
-      )
-      const label = String(
-        entry.PRODUCT_NAME ?? entry.Plan ?? entry.PackageName ?? entry.plan ?? entry.name ?? entry.Description ?? "",
-      )
-      const priceRaw = entry.PRODUCT_AMOUNT ?? entry.Price ?? entry.price ?? entry.Amount ?? entry.amount
-      const priceNaira = typeof priceRaw === "string" ? parseFloat(priceRaw.replace(/[^0-9.]/g, "")) : Number(priceRaw)
-      if (planId && !Number.isNaN(priceNaira)) {
-        out.push({ network, planId, label, priceNaira })
-      }
-    }
-  }
-  return out
-}
-
-export interface PlanSyncResult {
-  fetched: number
-  created: number
-  updated: number
-  skipped: number
-  // How many stale provider_plan_mappings rows this run permanently
-  // deleted (plans the provider's catalog no longer lists). Every sync
-  // reports it, so the admin UI can show "N removed" immediately after
-  // a sync completes.
-  deleted: number
-  // Only set by syncInlomaxPlans — how many network -> serviceID
-  // entries were written to credentials.airtimeServiceIds. Not part
-  // of fetched/created/updated/skipped since those count
-  // provider_plan_mappings rows, and airtime writes no rows there.
-  airtimeServiceIdsSynced?: number
-}
-
-export async function syncClubkonnectDataPlans(
-  adminUserId: string,
-  credentials: { userId?: string; baseUrl?: string } = {},
+// All provider-side options for one of our plans, cheapest first.
+// Used by the router at purchase time.
+export async function getPlanProviderOptions(
+  serviceType: VtuServiceType,
+  networkOrBiller: string,
+  planCode: string,
   nativeDB?: any,
-): Promise<PlanSyncResult> {
-  const baseUrl = credentials.baseUrl || process.env.CLUBKONNECT_BASE_URL || "https://www.nellobytesystems.com"
-  const userId = credentials.userId || process.env.CLUBKONNECT_USERID || ""
-
-  const res = await fetchWithRetry(
-    `${baseUrl}/APIDatabundlePlansV2.asp?UserID=${encodeURIComponent(userId)}`,
-    { method: "GET" },
-    { retries: 2, timeoutMs: 15_000, retryUnsafe: false },
+): Promise<ProviderPlanMapping[]> {
+  // Normalize the lookup key the same way writes are normalized, so a
+  // caller passing through an old un-normalized plan_code (e.g. from a
+  // stale pricing_rules row not yet migrated, or a caller built before
+  // this normalization existed) still matches what sync/admin writes
+  // actually stored, instead of silently finding zero options and
+  // falling through to the priority-order fallback.
+  const normalizedNetwork = normalizeNetworkOrBiller(networkOrBiller)
+  const normalizedPlanCode = canonicalPlanKey(planCode, normalizedNetwork, serviceType).planCode
+  const result = await d1Query(
+    `SELECT * FROM provider_plan_mappings
+     WHERE service_type = ? AND network_or_biller = ? AND plan_code = ? AND is_active = 1
+     ORDER BY provider_cost_kobo ASC`,
+    [serviceType, normalizedNetwork, normalizedPlanCode],
+    nativeDB,
   )
-  const json = await parseJsonOrThrow(res, "ClubKonnect", "APIDatabundlePlansV2")
-  const plans = parsePlansResponse(json)
-
-  let created = 0
-  let updated = 0
-  let skipped = 0
-  // Natural keys (networkOrBiller\0planCode) written by THIS run — what
-  // prunePlanMappings keeps. This endpoint is a single full-catalog fetch
-  // (every network in one response), so anything under ("data",
-  // "clubkonnect") not seen here is a plan ClubKonnect no longer offers.
-  const keptKeys = new Set<string>()
-
-  for (const plan of plans) {
-    const costKobo = Math.round(plan.priceNaira * 100)
-    if (costKobo <= 0) {
-      skipped++
-      continue
-    }
-    // Prefer a slug derived from the plan's real name/label
-    // (PRODUCT_NAME etc, already parsed above) so plan_code is a
-    // stable human-readable identifier. Only fall back to the raw
-    // numeric PRODUCT_ID — prefixed so it's visually distinguishable
-    // from a price — when ClubKonnect genuinely sent no usable label.
-    const planCode = plan.label ? canonicalizedPlanCode(plan.label, plan.network, "data") : `ck-${plan.planId}`
-    if (isNumericJunkPlanCode(planCode)) {
-      skipped++
-      continue
-    }
-    const existing = await findMappingByNaturalKey("data", plan.network, planCode, "clubkonnect", nativeDB)
-    await upsertPlanMapping(
-      {
-        id: existing?.id,
-        serviceType: "data",
-        networkOrBiller: plan.network,
-        planCode,
-        providerKey: "clubkonnect",
-        providerPlanId: plan.planId,
-        providerCostKobo: costKobo,
-        providerPlanLabel: plan.label || null,
-      },
-      adminUserId,
-      nativeDB,
-    )
-    if (existing) updated++
-    else created++
-    keptKeys.add(`${plan.network}\u0000${planCode}`)
-  }
-
-  // Same permanent-delete-of-stale-rows behavior syncNombaDataPlans uses:
-  // plans absent from this full-catalog fetch stop existing in the DB.
-  const deleted = await prunePlanMappings("data", "clubkonnect", keptKeys, nativeDB)
-
-  return { fetched: plans.length, created, updated, skipped, deleted }
+  return (result.results ?? []).map(rowToMapping)
 }
 
-// ClubKonnect Cable TV plan sync. APICableTVPackagesV2.asp is a
-// genuine no-auth, list-everything catalog (confirmed live) shaped
-// like { TV_ID: { DStv: [ { ID, PRODUCT: [ { PACKAGE_ID,
-// PACKAGE_NAME, PACKAGE_AMOUNT, PRODUCT_DISCOUNT_AMOUNT, ... } ] } ],
-// GOtv: [...], Startimes: [...], Showmax: [...] } }. Each package's
-// PRODUCT_DISCOUNT_AMOUNT is ClubKonnect's own authoritative
-// charge-to-you price (face value less their fixed provider-wide
-// discount), so that — not PACKAGE_AMOUNT (the customer-facing face
-// value) — is what gets stored as provider_cost_kobo, same convention
-// every other provider's sync uses (the wholesale cost, not the
-// retail price the platform will charge).
-//
-// TV_ID's top-level keys (DStv/GOtv/Startimes/Showmax) are normalized
-// to the biller labels this codebase already uses elsewhere (DSTV,
-// GOtv, StarTimes) via CABLE_BILLER_LABEL below — Showmax has no
-// existing biller convention in this codebase (clubkonnect.ts's
-// purchase() only handles cable via req.networkOrBiller.toLowerCase()
-// as CableTV, so "Showmax" would work fine as a biller value too) and
-// is passed through as-is; add it to the admin page's biller picker if
-// you want it selectable there.
-const CABLE_BILLER_LABEL: Record<string, string> = {
-  DStv: "DSTV",
-  GOtv: "GOtv",
-  Startimes: "StarTimes",
-  Showmax: "Showmax",
-}
-
-// ClubKonnect's TV_ID.Showmax group has been observed live carrying
-// StarTimes packages under StarTimes-only vocabulary — e.g.
-// "Basic (Antenna) - 4,000 Naira - 1 Month", "Nova (Dish) - 2100
-// Naira - 1 Month". "(Dish)"/"(Antenna)" delivery tags and StarTimes
-// tier names (Basic/Classic/Nova/Smart/Super/Uni-1/Uni-2/Special/
-// Global/Chinese — see CABLE_TIER_PATTERNS.StarTimes in
-// planNormalization.ts) never appear in a genuine Showmax label
-// (Mobile/Standard/Pro, no receiver-hardware distinction), so a
-// PACKAGE_NAME that confidently parses as a StarTimes tier under the
-// "Showmax" key is almost certainly mis-nested by ClubKonnect's own
-// catalog, not a real Showmax product — reroute it to StarTimes
-// rather than filing it where it can never merge with the real
-// StarTimes rows synced from the same catalog. Only fires for the
-// Showmax key specifically; DStv/GOtv/Startimes groups are trusted
-// as-is since no equivalent mislabeling has been observed for them.
-function correctedCableBiller(tvKey: string, packageName: string): string {
-  const biller = CABLE_BILLER_LABEL[tvKey] ?? tvKey
-  if (biller !== "Showmax") return biller
-  const parsed = parsePlanIdentity(packageName, "StarTimes", "cable")
-  if (parsed.confident && (parsed.cableTier !== null || parsed.cableDelivery !== null)) {
-    return "StarTimes"
-  }
-  return biller
-}
-
-export async function syncClubkonnectCablePlans(
-  adminUserId: string,
-  credentials: { userId?: string; baseUrl?: string } = {},
+// True if this exact plan_code has at least one provider mapping that
+// is both is_active AND currently enabled in vtu_provider_configs —
+// i.e. the router would actually have something to try for it right
+// now. Used pre-debit by purchaseFlow to detect a dead plan BEFORE
+// charging the customer, not after a failed router attempt — so a
+// cross-variant fallback offer can be made without ever needing to
+// debit-then-refund-then-redebit.
+export async function hasLiveRoute(
+  serviceType: VtuServiceType,
+  networkOrBiller: string,
+  planCode: string,
   nativeDB?: any,
-): Promise<PlanSyncResult> {
-  const baseUrl = credentials.baseUrl || process.env.CLUBKONNECT_BASE_URL || "https://www.nellobytesystems.com"
-  const userId = credentials.userId || process.env.CLUBKONNECT_USERID || ""
+): Promise<boolean> {
+  const options = await getPlanProviderOptions(serviceType, networkOrBiller, planCode, nativeDB)
+  if (options.length === 0) return true // unmapped plan — no liveness signal, same "nothing to check" treatment as listPlans
+  const { getActiveVtuProviders } = await import("@/src/services/config")
+  const activeProviders = await getActiveVtuProviders(serviceType, nativeDB)
+  const activeKeys = new Set<string>(activeProviders.map((p) => p.providerKey))
+  return options.some((o) => activeKeys.has(o.providerKey as VtuProviderKey))
+}
 
-  const res = await fetchWithRetry(
-    `${baseUrl}/APICableTVPackagesV2.asp?UserID=${encodeURIComponent(userId)}`,
-    { method: "GET" },
-    { retries: 2, timeoutMs: 15_000, retryUnsafe: false },
+// Same as getPlanProviderOptions, but filtered to only mappings whose
+// provider is currently enabled in vtu_provider_configs — i.e. the
+// exact candidate list the router would actually try right now, cheapest
+// first. This is the shared source pricingReconcile.ts prices from and
+// vtuRouter.ts routes with, so toggling a provider off changes price and
+// routing together, never one without the other.
+export async function getLivePlanProviderOptions(
+  serviceType: VtuServiceType,
+  networkOrBiller: string,
+  planCode: string,
+  nativeDB?: any,
+): Promise<ProviderPlanMapping[]> {
+  const options = await getPlanProviderOptions(serviceType, networkOrBiller, planCode, nativeDB)
+  if (options.length === 0) return []
+  const { getActiveVtuProviders } = await import("@/src/services/config")
+  const activeProviders = await getActiveVtuProviders(serviceType, nativeDB)
+  const activeKeys = new Set<string>(activeProviders.map((p) => p.providerKey))
+  // options already arrives cheapest-first from getPlanProviderOptions;
+  // filtering preserves that order.
+  return options.filter((o) => activeKeys.has(o.providerKey as VtuProviderKey))
+}
+
+// Full admin listing (optionally filtered), including inactive rows,
+// for the admin plan-mapping management screen.
+export async function listPlanMappings(
+  filters: { serviceType?: VtuServiceType; networkOrBiller?: string; planCode?: string } = {},
+  nativeDB?: any,
+): Promise<ProviderPlanMapping[]> {
+  const clauses: string[] = []
+  const params: unknown[] = []
+
+  if (filters.serviceType) {
+    clauses.push("service_type = ?")
+    params.push(filters.serviceType)
+  }
+  if (filters.networkOrBiller) {
+    clauses.push("network_or_biller = ?")
+    params.push(filters.networkOrBiller)
+  }
+  if (filters.planCode) {
+    clauses.push("plan_code = ?")
+    params.push(filters.planCode)
+  }
+
+  const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : ""
+  const result = await d1Query(
+    `SELECT * FROM provider_plan_mappings ${where}
+     ORDER BY service_type, network_or_biller, plan_code, provider_cost_kobo ASC`,
+    params,
+    nativeDB,
   )
-  const json = await parseJsonOrThrow(res, "ClubKonnect", "APICableTVPackagesV2")
-  const tvRoot = json?.TV_ID && typeof json.TV_ID === "object" ? json.TV_ID : {}
+  return (result.results ?? []).map(rowToMapping)
+}
 
-  let fetched = 0
-  let created = 0
-  let updated = 0
-  let skipped = 0
-  // APICableTVPackagesV2 returns every biller (DStv/GOtv/Startimes/
-  // Showmax) in one response — a full catalog, so stale mappings across
-  // ALL billers can be pruned in one pass. Showmax entries that are
-  // actually mis-nested StarTimes packages (see correctedCableBiller)
-  // are written under StarTimes, so the kept keys stay correct.
-  const keptKeys = new Set<string>()
+// Look up a mapping by its natural key (the same 4 columns the
+// UNIQUE constraint covers) — used to detect, before writing, whether
+// a save/upload is about to overwrite an existing row rather than
+// create a new one, so the UI can tell the admin which happened.
+export async function findMappingByNaturalKey(
+  serviceType: VtuServiceType,
+  networkOrBiller: string,
+  planCode: string,
+  providerKey: string,
+  nativeDB?: any,
+): Promise<ProviderPlanMapping | null> {
+  // Callers (all sync functions) now pass an already-canonicalized
+  // planCode from canonicalizedPlanCode(), but normalize again here
+  // too — cheap, and guards any caller that isn't updated yet.
+  const normalizedNetwork = normalizeNetworkOrBiller(networkOrBiller)
+  const normalizedPlanCode = canonicalPlanKey(planCode, normalizedNetwork, serviceType).planCode
+  const result = await d1Query(
+    `SELECT * FROM provider_plan_mappings
+     WHERE service_type = ? AND network_or_biller = ? AND plan_code = ? AND provider_key = ?`,
+    [serviceType, normalizedNetwork, normalizedPlanCode, providerKey],
+    nativeDB,
+  )
+  const row = (result.results ?? [])[0]
+  return row ? rowToMapping(row) : null
+}
 
-  for (const [tvKey, wrappers] of Object.entries(tvRoot)) {
-    const wrapperList = Array.isArray(wrappers) ? wrappers : [wrappers]
-    const products = (wrapperList as any[]).flatMap((w) =>
-      w && typeof w === "object" && Array.isArray(w.PRODUCT) ? w.PRODUCT : [],
-    )
+// Look up a mapping by the PROVIDER's own stable identifier instead
+// of our plan_code. Needed because plan_code is derived text that can
+// legitimately change under a sync fix (e.g. the same Pairgate plan
+// re-canonicalizing from "110mb" to "110mb-1d" once validity parsing
+// improved) — findMappingByNaturalKey alone would never find that old
+// row (different plan_code = no UNIQUE-constraint match = no ON
+// CONFLICT), so a normalizer improvement silently creates a second,
+// orphaned row instead of updating the first. Matching on
+// (service_type, network_or_biller, provider_key, provider_plan_id)
+// survives a plan_code change because the provider's own ID for that
+// plan doesn't change just because our label of it got better.
+export async function findMappingByProviderPlanId(
+  serviceType: VtuServiceType,
+  networkOrBiller: string,
+  providerKey: string,
+  providerPlanId: string,
+  nativeDB?: any,
+): Promise<ProviderPlanMapping | null> {
+  const normalizedNetwork = normalizeNetworkOrBiller(networkOrBiller)
+  const result = await d1Query(
+    `SELECT * FROM provider_plan_mappings
+     WHERE service_type = ? AND network_or_biller = ? AND provider_key = ? AND provider_plan_id = ?`,
+    [serviceType, normalizedNetwork, providerKey, providerPlanId],
+    nativeDB,
+  )
+  const row = (result.results ?? [])[0]
+  return row ? rowToMapping(row) : null
+}
 
-    for (const pkg of products) {
-      fetched++
-      const planId = String(pkg?.PACKAGE_ID ?? "")
-      const costNaira = Number(pkg?.PRODUCT_DISCOUNT_AMOUNT ?? pkg?.PACKAGE_AMOUNT)
-      const costKobo = Math.round(costNaira * 100)
-      if (!planId || Number.isNaN(costKobo) || costKobo <= 0) {
-        skipped++
-        continue
-      }
-      // Resolved per-package, not per-group: ClubKonnect's "Showmax"
-      // key has been observed mixing genuine Showmax packages with
-      // mis-nested StarTimes ones (see correctedCableBiller above),
-      // so every package name is checked individually rather than
-      // trusting the tvKey for the whole group.
-      const biller = correctedCableBiller(tvKey, String(pkg?.PACKAGE_NAME ?? ""))
-      const planCode = pkg?.PACKAGE_NAME
-        ? canonicalizedPlanCode(String(pkg.PACKAGE_NAME), biller, "cable")
-        : `ck-${planId}`
-      if (isNumericJunkPlanCode(planCode)) {
-        skipped++
-        continue
-      }
-      const existing = await findMappingByNaturalKey("cable", biller, planCode, "clubkonnect", nativeDB)
-      await upsertPlanMapping(
-        {
-          id: existing?.id,
-          serviceType: "cable",
-          networkOrBiller: biller,
-          planCode,
-          providerKey: "clubkonnect",
-          providerPlanId: planId,
-          providerCostKobo: costKobo,
-          providerPlanLabel: pkg?.PACKAGE_NAME ?? null,
-        },
+export async function upsertPlanMapping(
+  params: {
+    id?: string
+    serviceType: VtuServiceType
+    networkOrBiller: string
+    planCode: string
+    providerKey: string
+    providerPlanId: string
+    providerCostKobo: number
+    providerPlanLabel?: string | null
+  },
+  adminUserId: string,
+  nativeDB?: any,
+): Promise<void> {
+  // Normalize on every write path — not just sync. A human typing a
+  // plan code by hand in the admin UI or a bulk CSV upload is just as
+  // likely to write "MTN 230MB 1 Day" as a sync job is to receive it
+  // from a provider, so both must land on the same canonical code or
+  // the manual entry becomes its own invisible duplicate plan.
+  // providerPlanLabel (the original as-given text) is preserved
+  // unchanged for admin display — only plan_code and network_or_biller
+  // get canonicalized.
+  params = {
+    ...params,
+    networkOrBiller: normalizeNetworkOrBiller(params.networkOrBiller),
+    planCode: canonicalPlanKey(params.planCode, params.networkOrBiller, params.serviceType).planCode,
+  }
+
+  if (params.id) {
+    await d1Query(
+      `UPDATE provider_plan_mappings SET
+        service_type = ?, network_or_biller = ?, plan_code = ?,
+        provider_key = ?, provider_plan_id = ?, provider_cost_kobo = ?,
+        provider_plan_label = ?, updated_by = ?, updated_at = datetime('now')
+       WHERE id = ?`,
+      [
+        params.serviceType,
+        params.networkOrBiller,
+        params.planCode,
+        params.providerKey,
+        params.providerPlanId,
+        params.providerCostKobo,
+        params.providerPlanLabel ?? null,
         adminUserId,
-        nativeDB,
-      )
-      if (existing) updated++
-      else created++
-      keptKeys.add(`${biller}\u0000${planCode}`)
-    }
-  }
-
-  // Plans absent from this full-catalog fetch (any biller) are deleted —
-  // same convention as syncNombaCablePlans.
-  const deleted = await prunePlanMappings("cable", "clubkonnect", keptKeys, nativeDB)
-
-  return { fetched, created, updated, skipped, deleted }
-}
-
-// ClubKonnect exam pin (WAEC/JAMB) price sync. APIWAECPackagesV2.asp
-// and APIJAMBPackagesV2.asp are genuine no-auth catalog endpoints —
-// confirmed live — shaped identically: { EXAM_TYPE: [ { PRODUCT_CODE,
-// PRODUCT_DESCRIPTION, PRODUCT_AMOUNT } ] }. PRODUCT_AMOUNT is
-// ClubKonnect's own price in naira (no separate discount field the
-// way cable has — exam pins are sold at face value), so it maps
-// straight to provider_cost_kobo like data bundle prices do.
-//
-// networkOrBiller is stored as "WAEC" / "JAMB" to match
-// clubkonnect.ts's own convention (req.networkOrBiller selects which
-// of the two underlying .asp endpoints purchase() calls), and
-// planCode carries the PRODUCT_CODE (ExamType) value the adapter
-// sends straight through as req.planCode.
-//
-// Note observed live: WAEC's packages endpoint returned real data
-// even with a placeholder UserID; JAMB's returned an empty EXAM_TYPE
-// array under the same placeholder — JAMB's catalog may be
-// account-gated, so a real ClubKonnect UserID/APIKey configured on
-// the Providers page is worth trying if this reports 0 fetched for
-// JAMB specifically. The parsing logic is identical either way.
-export async function syncClubkonnectExamPinPrices(
-  adminUserId: string,
-  credentials: { userId?: string; baseUrl?: string } = {},
-  nativeDB?: any,
-): Promise<PlanSyncResult> {
-  const baseUrl = credentials.baseUrl || process.env.CLUBKONNECT_BASE_URL || "https://www.nellobytesystems.com"
-  const userId = credentials.userId || process.env.CLUBKONNECT_USERID || ""
-
-  let fetched = 0
-  let created = 0
-  let updated = 0
-  let skipped = 0
-  // Total stale rows removed across BOTH boards (WAEC + JAMB) — the
-  // per-board prunes below each add their count here so the caller
-  // sees one number.
-  let deleted = 0
-
-  const examEndpoints: { examBoard: string; path: string }[] = [
-    { examBoard: "WAEC", path: "/APIWAECPackagesV2.asp" },
-    { examBoard: "JAMB", path: "/APIJAMBPackagesV2.asp" },
-  ]
-
-  for (const { examBoard, path } of examEndpoints) {
-    const res = await fetchWithRetry(
-      `${baseUrl}${path}?UserID=${encodeURIComponent(userId)}`,
-      { method: "GET" },
-      { retries: 2, timeoutMs: 15_000, retryUnsafe: false },
-    )
-    const json = await parseJsonOrThrow(res, "ClubKonnect", path)
-    const products: any[] = Array.isArray(json?.EXAM_TYPE) ? json.EXAM_TYPE : []
-    // Per-board kept keys: WAEC and JAMB come from independent endpoints
-    // that can fail or be account-gated independently (JAMB has been
-    // observed returning an empty EXAM_TYPE array), so pruning happens
-    // per board below instead of across the whole service type — an
-    // empty response for one board can never delete the other's rows.
-    const boardKeptKeys = new Set<string>()
-
-    for (const product of products) {
-      fetched++
-      const examType = String(product?.PRODUCT_CODE ?? "")
-      const costNaira = Number(product?.PRODUCT_AMOUNT)
-      const costKobo = Math.round(costNaira * 100)
-      if (!examType || Number.isNaN(costKobo) || costKobo <= 0 || isNumericJunkPlanCode(examType)) {
-        skipped++
-        continue
-      }
-      // plan_code must be OUR logical pin type ("registration" /
-      // "result_checker"), not ClubKonnect's own PRODUCT_CODE — see
-      // classifyExamPinType. Classify from PRODUCT_DESCRIPTION (falls
-      // back to the code itself if description is missing); an
-      // unrecognized product is skipped rather than stored under a
-      // plan_code the buy page can never request.
-      const examPinType = classifyExamPinType(String(product?.PRODUCT_DESCRIPTION ?? examType))
-      if (!examPinType) {
-        skipped++
-        continue
-      }
-      const existing = await findMappingByNaturalKey("exam_pin", examBoard, examPinType, "clubkonnect", nativeDB)
-      await upsertPlanMapping(
-        {
-          id: existing?.id,
-          serviceType: "exam_pin",
-          networkOrBiller: examBoard,
-          planCode: examPinType,
-          providerKey: "clubkonnect",
-          providerPlanId: examType,
-          providerCostKobo: costKobo,
-          providerPlanLabel: product?.PRODUCT_DESCRIPTION ?? null,
-        },
-        adminUserId,
-        nativeDB,
-      )
-      if (existing) updated++
-      else created++
-      boardKeptKeys.add(`${examBoard}\u0000${examPinType}`)
-    }
-
-    // Only THIS board's stale rows are removed; the empty-set guard in
-    // prunePlanMappingsForBiller skips a gated/empty response entirely.
-    deleted += await prunePlanMappingsForBiller("exam_pin", "clubkonnect", examBoard, boardKeptKeys, nativeDB)
-  }
-
-  return { fetched, created, updated, skipped, deleted }
-}
-
-// --- CheapDataHub ---------------------------------------------------
-//
-// Verified against live docs: https://www.cheapdatahub.ng/api_documentation/
-//
-// Only exam pins have a genuine JSON catalog endpoint —
-// GET /api/v1/resellers/exam-pin/products/, authenticated with the
-// same Bearer key cheapdatahub.ts uses for purchases. Confirmed from
-// the docs page directly (not assumed): "GET
-// /api/v1/resellers/exam-pin/products/ returns active exam PIN
-// products and pricing."
-//
-// Data bundle and cable TV plan IDs are NOT behind a JSON API at all —
-// CheapDataHub's own docs point integrators to a human-facing HTML
-// page (https://www.cheapdatahub.ng/api/plan-ids/) with a searchable
-// table (Network / Service / Plan Name / Plan ID / Price columns) and
-// client-side filter dropdowns, not a REST endpoint. There is no
-// documented GET that returns that table as JSON. Scraping the HTML
-// table would work today but is fragile (breaks silently the moment
-// their markup changes, with no contract to catch it) and isn't the
-// pattern any other sync in this file uses, so — same as VTUGate
-// cable and ClubKonnect electricity — data and cable plan IDs for
-// CheapDataHub stay manually entered in Provider Plan Mappings for
-// now. If CheapDataHub later publishes a real JSON endpoint for
-// these, add syncCheapdatahubDataPlans / syncCheapdatahubCablePlans
-// here following the same shape as syncCheapdatahubExamPinPrices
-// below.
-export async function syncCheapdatahubExamPinPrices(
-  adminUserId: string,
-  credentials: { apiKey?: string; baseUrl?: string } = {},
-  nativeDB?: any,
-): Promise<PlanSyncResult> {
-  const baseUrl =
-    credentials.baseUrl || process.env.CHEAPDATAHUB_BASE_URL || "https://www.cheapdatahub.ng/api/v1/resellers"
-  const apiKey = credentials.apiKey || process.env.CHEAPDATAHUB_API_KEY
-  if (!apiKey) throw new Error("CheapDataHub API key not configured")
-
-  const res = await fetchWithRetry(
-    `${baseUrl}/exam-pin/products/`,
-    { method: "GET", headers: { Authorization: `Bearer ${apiKey}` } },
-    { retries: 2, timeoutMs: 15_000, retryUnsafe: false },
-  )
-  const json = await parseJsonOrThrow(res, "CheapDataHub", "exam-pin/products")
-  // Exact field names aren't pinned down by the public docs sample
-  // (only the purchase response shape is shown there), so this reads
-  // several plausible aliases per field — same defensive approach
-  // cheapdatahub.ts's own extractDeliveredData already uses for this
-  // provider, since its response field names generally aren't fixed
-  // by public docs the way VTpass's are.
-  const products: any[] = Array.isArray(json?.data) ? json.data : Array.isArray(json) ? json : []
-
-  let fetched = 0
-  let created = 0
-  let updated = 0
-  let skipped = 0
-  // One call returns the entire exam-pin catalog, so anything under
-  // ("exam_pin", "cheapdatahub") not seen here is stale and gets pruned
-  // below (the empty-set guard inside prunePlanMappings keeps a
-  // suspicious empty response from wiping everything).
-  const keptKeys = new Set<string>()
-
-  for (const product of products) {
-    fetched++
-    const productId = String(product?.id ?? product?.product_id ?? "")
-    const examBoard = String(product?.exam_name ?? product?.exam_type ?? product?.name ?? "").toUpperCase()
-    const costNaira = Number(product?.price ?? product?.amount ?? product?.cost)
-    const costKobo = Math.round(costNaira * 100)
-    if (!productId || !examBoard || Number.isNaN(costKobo) || costKobo <= 0) {
-      skipped++
-      continue
-    }
-    const rawLabel = product?.description ?? product?.product_name ?? ""
-    // plan_code must be OUR logical pin type ("registration" /
-    // "result_checker") — see classifyExamPinType. Previously ran
-    // through canonicalizedPlanCode (a size/validity-aware slugifier
-    // meant for data/cable), which for exam_pin just falls through to
-    // a cleaned slug of the raw label — never matching what the buy
-    // page requests. Classify from whatever label text is available;
-    // an unrecognized product is skipped rather than stored under a
-    // plan_code that can never be looked up.
-    const labelForClassification = String(rawLabel || examBoard)
-    const examPinType = classifyExamPinType(labelForClassification)
-    if (!examPinType) {
-      skipped++
-      continue
-    }
-    const existing = await findMappingByNaturalKey("exam_pin", examBoard, examPinType, "cheapdatahub", nativeDB)
-    await upsertPlanMapping(
-      {
-        id: existing?.id,
-        serviceType: "exam_pin",
-        networkOrBiller: examBoard,
-        planCode: examPinType,
-        providerKey: "cheapdatahub",
-        providerPlanId: productId,
-        providerCostKobo: costKobo,
-        providerPlanLabel: rawLabel || null,
-      },
-      adminUserId,
+        params.id,
+      ],
       nativeDB,
     )
-    if (existing) updated++
-    else created++
-    keptKeys.add(`${examBoard}\u0000${examPinType}`)
+    return
   }
 
-  // Same permanent-delete-of-stale-rows behavior as the other
-  // full-catalog syncs.
-  const deleted = await prunePlanMappings("exam_pin", "cheapdatahub", keptKeys, nativeDB)
-
-  return { fetched, created, updated, skipped, deleted }
-}
-
-// --- VTUGate ------------------------------------------------------
-//
-// VTUGate has a genuine, authenticated JSON equivalent of the same
-// idea: POST /api/v1/fetchdataplans returns { code, name, price,
-// network_name, service_id, size_mb, validity_days } per plan — but
-// unlike ClubKonnect's flat "?UserID=" no-auth lookup, this needs (1)
-// a Bearer API key and (2) a service_id per network, which VTUGate
-// only exposes via POST /api/v1/fetchallservices (service_type:
-// "data") — so this is a two-step sync: discover each network's
-// service_id, then fetch that network's plan catalog.
-//
-// "price" in fetchdataplans is already VTUGate's own charge to this
-// account (their wholesale + your configured commission if any) in
-// naira, same unit as ClubKonnect's Price field — so it maps to
-// provider_cost_kobo the same way.
-//
-// code (not service_id) is what Buy Data actually needs alongside
-// service_id per VTUGate's docs — both are stored: providerPlanId
-// carries `${service_id}:${code}` so the purchase-time lookup has
-// everything it needs from one mapping row without a second table.
-
-async function vtugateFetchAllDataServiceIds(
-  baseUrl: string,
-  apiKey: string,
-): Promise<Record<string, number>> {
-  const res = await fetchWithRetry(
-    `${baseUrl}/fetchallservices`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded",
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: new URLSearchParams(),
-    },
-    { retries: 2, timeoutMs: 15_000, retryUnsafe: false },
-  )
-  const json = await parseJsonOrThrow(res, "VTUGate", "fetchallservices")
-  const rows: any[] = Array.isArray(json?.data) ? json.data : []
-  const byNetwork: Record<string, number> = {}
-  for (const row of rows) {
-    if (row?.service_type === "data" && row?.network_name && row?.service_id) {
-      // Prefer the first service_id seen per network — later duplicate
-      // rows (e.g. a second provider's mapping for the same network)
-      // are skipped rather than overwriting the first.
-      const key = String(row.network_name).toUpperCase()
-      if (!(key in byNetwork)) byNetwork[key] = Number(row.service_id)
-    }
-  }
-  return byNetwork
-}
-
-export async function syncVtugateDataPlans(
-  adminUserId: string,
-  credentials: { apiKey?: string; baseUrl?: string } = {},
-  nativeDB?: any,
-): Promise<PlanSyncResult> {
-  const baseUrl = credentials.baseUrl || process.env.VTUGATE_BASE_URL || "https://api.vtugate.com/api/v1"
-  const apiKey = credentials.apiKey || process.env.VTUGATE_API_KEY
-  if (!apiKey) throw new Error("VTUGate API key not configured")
-
-  const serviceIdsByNetwork = await vtugateFetchAllDataServiceIds(baseUrl, apiKey)
-
-  let fetched = 0
-  let created = 0
-  let updated = 0
-  let skipped = 0
-  // fetchallservices + per-network fetchdataplans covers every network
-  // VTUGate offers — a full catalog, so stale rows for ALL networks can
-  // be pruned in one pass at the end.
-  const keptKeys = new Set<string>()
-
-  // serviceIdsByNetwork's keys are UPPERCASED network names (see
-  // vtugateFetchAllDataServiceIds above) — "MTN" happens to already be
-  // the canonical label, but "GLO"/"AIRTEL"/"9MOBILE" are not, and
-  // writing them straight through is exactly what filed those networks'
-  // mappings+prices under keys the buy pages never query (the "only
-  // MTN shows plans" bug). Canonicalize before any write.
-  for (const [rawNetwork, serviceId] of Object.entries(serviceIdsByNetwork)) {
-    const network = canonicalNetworkLabel(rawNetwork)
-    const res = await fetchWithRetry(
-      `${baseUrl}/fetchdataplans`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/x-www-form-urlencoded",
-          Authorization: `Bearer ${apiKey}`,
-        },
-        body: new URLSearchParams({ service_id: String(serviceId) }),
-      },
-      { retries: 2, timeoutMs: 15_000, retryUnsafe: false },
-    )
-    const json = await parseJsonOrThrow(res, "VTUGate", "fetchdataplans")
-    const plans: any[] = Array.isArray(json?.data?.data_plans) ? json.data.data_plans : []
-    fetched += plans.length
-
-    for (const plan of plans) {
-      const code = String(plan.code ?? "")
-      const planServiceId = plan.service_id ? String(plan.service_id) : String(serviceId)
-      const priceNaira = Number(plan.price)
-      const costKobo = Math.round(priceNaira * 100)
-      if (!code || Number.isNaN(costKobo) || costKobo <= 0) {
-        skipped++
-        continue
-      }
-      // VTUGate's fetchdataplans response returns a genuine plan_code
-      // for most plans (e.g. "1gb-7day-cg"), but for some rows "code"
-      // is actually just the plan's own price re-echoed as a string
-      // (e.g. "1499.91", "20000.01") — not a stable identifier at all.
-      // Storing that as plan_code creates a distinct (and meaningless)
-      // pricing_rules row every time the price changes, floods the
-      // buy-data plan picker with duplicate-looking numeric entries,
-      // and can never be reliably re-matched across syncs. A plan_code
-      // that parses as a plain number (optionally with a decimal) is
-      // never legitimate — every real VTUGate code seen in practice is
-      // alphanumeric with letters/dashes — so reject it here rather
-      // than downstream, before it ever reaches provider_plan_mappings.
-      if (isNumericJunkPlanCode(code)) {
-        skipped++
-        continue
-      }
-      const providerPlanId = `${planServiceId}:${code}`
-      // VTUGate's own "code" (e.g. "1gb-7day-cg") is already slug-like,
-      // but is still just THEIR wording — run it through the same
-      // canonicalizer as every other provider so "1gb-7day-cg" from
-      // VTUGate and "1GB/7Days/CG" from another provider land on the
-      // same plan_code, instead of VTUGate's raw code becoming its own
-      // permanent one-provider-only plan entry. Prefer plan.name when
-      // present (fuller text to parse from); fall back to code itself.
-      const planCode = canonicalizedPlanCode(plan.name || code, network, "data")
-      const existing = await findMappingByNaturalKey("data", network, planCode, "vtugate", nativeDB)
-      await upsertPlanMapping(
-        {
-          id: existing?.id,
-          serviceType: "data",
-          networkOrBiller: network,
-          planCode,
-          providerKey: "vtugate",
-          providerPlanId,
-          providerCostKobo: costKobo,
-          providerPlanLabel: plan.name ?? null,
-        },
-        adminUserId,
-        nativeDB,
-      )
-      if (existing) updated++
-      else created++
-      keptKeys.add(`${network}\u0000${planCode}`)
-    }
-  }
-
-  // Same permanent-delete-of-stale-rows behavior as syncNombaDataPlans:
-  // a network (or individual plan) missing from this full-catalog fetch
-  // is deleted, so it stops showing in the admin UI / cost router.
-  const deleted = await prunePlanMappings("data", "vtugate", keptKeys, nativeDB)
-
-  return { fetched, created, updated, skipped, deleted }
-}
-
-// VTUGate exam pin price sync — uses fetchallservices to discover
-// every education row (service_id, product_code, edu_type), then
-// geteducationtypeprice per row for the authoritative per-pin price
-// (already includes this account's configured markup, per VTUGate's
-// docs). No smartcard/customer input needed — this is a genuine
-// list-everything sync, unlike cable below.
-//
-// networkOrBiller must be the real exam board ("WAEC"/"NECO"/"JAMB"/
-// "NABTEB") — that's what the customer-facing Buy Exam PIN page sends
-// as examBody and what getLivePlanProviderOptions matches on — and
-// planCode must be OUR logical pin type ("registration" /
-// "result_checker") — see classifyExamPinType. Previously this stored
-// VTUGate's raw product_code in BOTH fields, which meant a synced row
-// could never match what the buy page actually requests, regardless
-// of how many times reconcile ran.
-//
-// providerPlanId still carries VTUGate's numeric service_id, which is
-// what vtuRouter.ts's EXAM_PIN_NETWORK_OVERRIDE_PROVIDERS swaps back
-// into req.networkOrBiller right before calling the adapter (VTUGate's
-// exam_pin purchase path has no separate plan-id field — it reads the
-// product/service identifier off networkOrBiller instead of planCode).
-// That override is unaffected by fixing planCode/networkOrBiller here.
-export async function syncVtugateExamPinPrices(
-  adminUserId: string,
-  credentials: { apiKey?: string; baseUrl?: string } = {},
-  nativeDB?: any,
-): Promise<PlanSyncResult> {
-  const baseUrl = credentials.baseUrl || process.env.VTUGATE_BASE_URL || "https://api.vtugate.com/api/v1"
-  const apiKey = credentials.apiKey || process.env.VTUGATE_API_KEY
-  if (!apiKey) throw new Error("VTUGate API key not configured")
-
-  const allServicesRes = await fetchWithRetry(
-    `${baseUrl}/fetchallservices`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded",
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: new URLSearchParams(),
-    },
-    { retries: 2, timeoutMs: 15_000, retryUnsafe: false },
-  )
-  const allServicesJson = await parseJsonOrThrow(allServicesRes, "VTUGate", "fetchallservices")
-  const eduRows: any[] = Array.isArray(allServicesJson?.data)
-    ? allServicesJson.data.filter((row: any) => row?.service_type === "education" && row?.product_code && row?.service_id)
-    : []
-
-  let fetched = 0
-  let created = 0
-  let updated = 0
-  let skipped = 0
-  // One fetchallservices response lists every education row VTUGate
-  // offers — a full catalog, so exam_pin mappings not seen here are
-  // stale and get pruned at the end.
-  const keptKeys = new Set<string>()
-
-  for (const row of eduRows) {
-    fetched++
-    const productCode = String(row.product_code)
-    const serviceId = row.service_id
-
-    const priceRes = await fetchWithRetry(
-      `${baseUrl}/geteducationtypeprice`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/x-www-form-urlencoded",
-          Authorization: `Bearer ${apiKey}`,
-        },
-        body: new URLSearchParams({ service_id: String(serviceId) }),
-      },
-      { retries: 2, timeoutMs: 15_000, retryUnsafe: false },
-    )
-    const priceJson = await parseJsonOrThrow(priceRes, "VTUGate", "geteducationtypeprice")
-    const priceNaira = Number(priceJson?.data?.price)
-    const costKobo = Math.round(priceNaira * 100)
-    if (!productCode || Number.isNaN(costKobo) || costKobo <= 0) {
-      skipped++
-      continue
-    }
-
-    // Derive the real exam board and pin type from whatever text this
-    // row gives us — product_code itself (e.g. "waec-de",
-    // "neco-result-checker") plus service_name/edu_type as fallbacks.
-    // Both must resolve or this row can never be looked up by the buy
-    // page, so an unrecognized row is skipped rather than stored under
-    // a networkOrBiller/planCode combination nothing will ever request.
-    const classificationText = `${productCode} ${row.service_name ?? ""} ${row.edu_type ?? ""}`
-    const examBoard = EXAM_BOARDS.find((board) => classificationText.toUpperCase().includes(board))
-    const examPinType = classifyExamPinType(classificationText)
-    if (!examBoard || !examPinType) {
-      skipped++
-      continue
-    }
-
-    const providerPlanId = String(serviceId)
-    const existing = await findMappingByNaturalKey("exam_pin", examBoard, examPinType, "vtugate", nativeDB)
-    await upsertPlanMapping(
-      {
-        id: existing?.id,
-        serviceType: "exam_pin",
-        networkOrBiller: examBoard,
-        planCode: examPinType,
-        providerKey: "vtugate",
-        providerPlanId,
-        providerCostKobo: costKobo,
-        providerPlanLabel: row.service_name ?? row.edu_type ?? null,
-      },
+  // UNIQUE(service_type, network_or_biller, plan_code, provider_key)
+  // means re-mapping the same plan+provider is an upsert, not a
+  // duplicate row — e.g. re-syncing provider plan IDs after they
+  // change theirs.
+  await d1Query(
+    `INSERT INTO provider_plan_mappings
+      (id, service_type, network_or_biller, plan_code, provider_key, provider_plan_id, provider_cost_kobo, provider_plan_label, updated_by)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(service_type, network_or_biller, plan_code, provider_key)
+     DO UPDATE SET
+       provider_plan_id = excluded.provider_plan_id,
+       provider_cost_kobo = excluded.provider_cost_kobo,
+       provider_plan_label = excluded.provider_plan_label,
+       is_active = 1,
+       updated_by = excluded.updated_by,
+       updated_at = datetime('now')`,
+    [
+      randomUUID(),
+      params.serviceType,
+      params.networkOrBiller,
+      params.planCode,
+      params.providerKey,
+      params.providerPlanId,
+      params.providerCostKobo,
+      params.providerPlanLabel ?? null,
       adminUserId,
-      nativeDB,
-    )
-    if (existing) updated++
-    else created++
-    keptKeys.add(`${examBoard}\u0000${examPinType}`)
-  }
-
-  // Same permanent-delete-of-stale-rows behavior as the other
-  // full-catalog syncs, scoped to ("exam_pin", "vtugate").
-  const deleted = await prunePlanMappings("exam_pin", "vtugate", keptKeys, nativeDB)
-
-  return { fetched, created, updated, skipped, deleted }
-}
-
-// VTUGate cable plan sync — admin-triggered, per-smartcard. Unlike data
-// and exam_pin, VTUGate has no list-all-cable-plans endpoint; the only
-// way to see a biller's plan catalog is to Verify a real smartcard
-// number against it (per /verifycabletv docs). This is deliberately
-// NOT auto-run against a fake/placeholder smartcard — that would be a
-// live verify call against nothing real, and could misbehave or get
-// flagged by VTUGate. Instead the admin supplies one real smartcard
-// they own/trust per biller, and this captures that biller's full
-// plan list + prices (already including markup) in one call.
-export async function syncVtugateCablePlans(
-  adminUserId: string,
-  params: { serviceId: number | string; smartcardNumber: string; biller: string; phone: string },
-  credentials: { apiKey?: string; baseUrl?: string } = {},
-  nativeDB?: any,
-): Promise<PlanSyncResult> {
-  const baseUrl = credentials.baseUrl || process.env.VTUGATE_BASE_URL || "https://api.vtugate.com/api/v1"
-  const apiKey = credentials.apiKey || process.env.VTUGATE_API_KEY
-  if (!apiKey) throw new Error("VTUGate API key not configured")
-
-  const res = await fetchWithRetry(
-    `${baseUrl}/verifycabletv`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded",
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: new URLSearchParams({
-        service_id: String(params.serviceId),
-        phone: params.phone,
-        smartcard_number: params.smartcardNumber,
-      }),
-    },
-    { retries: 2, timeoutMs: 15_000, retryUnsafe: false },
+    ],
+    nativeDB,
   )
-  const json = await parseJsonOrThrow(res, "VTUGate", "verifycabletv")
-  if (!json?.status || !json?.data?.provider_status) {
-    throw new Error(json?.message ?? "VTUGate smartcard verification failed")
-  }
-  const plans: any[] = Array.isArray(json?.data?.cable_plans) ? json.data.cable_plans : []
-
-  let fetched = 0
-  let created = 0
-  let updated = 0
-  let skipped = 0
-  // PARTIAL-scope sync: one verifycabletv call returns ONE biller's plan
-  // list (whatever smartcard was verified). Pruning must therefore be
-  // scoped to exactly this biller — prunePlanMappingsForBiller below —
-  // never across ("cable", "vtugate"), or every other biller's valid
-  // mappings would be wrongly deleted by each per-biller sync run.
-  const keptCodes = new Set<string>()
-
-  for (const plan of plans) {
-    fetched++
-    const code = String(plan.code ?? "")
-    const priceNaira = Number(plan.price)
-    const costKobo = Math.round(priceNaira * 100)
-    if (!code || Number.isNaN(costKobo) || costKobo <= 0 || isNumericJunkPlanCode(code)) {
-      skipped++
-      continue
-    }
-    const planServiceId = plan.service_id ? String(plan.service_id) : String(params.serviceId)
-    const providerPlanId = `${planServiceId}:${code}`
-    const planCode = canonicalizedPlanCode(plan.name || code, params.biller, "cable")
-    const existing = await findMappingByNaturalKey("cable", params.biller, planCode, "vtugate", nativeDB)
-    await upsertPlanMapping(
-      {
-        id: existing?.id,
-        serviceType: "cable",
-        networkOrBiller: params.biller,
-        planCode,
-        providerKey: "vtugate",
-        providerPlanId,
-        providerCostKobo: costKobo,
-        providerPlanLabel: plan.name ?? null,
-      },
-      adminUserId,
-      nativeDB,
-    )
-    if (existing) updated++
-    else created++
-    keptCodes.add(planCode)
-  }
-
-  // Delete only THIS biller's stale rows: a plan VTUGate no longer lists
-  // for this biller disappears; every other biller's rows (written by
-  // their own per-biller runs) stay untouched.
-  const deleted = await prunePlanMappingsForBiller("cable", "vtugate", params.biller, keptCodes, nativeDB)
-
-  return { fetched, created, updated, skipped, deleted }
 }
 
-// --- PairGate -------------------------------------------------------
-//
-// Verified against live docs: https://pairgate.com/developers/data-plans
-// and https://pairgate.com/developers/cable-plans (both require the
-// Bearer API key already stored on the Providers page).
-//
-// Data plans: PairGate requires BOTH provider_id (network slug) and
-// plan_type (a category label — CG, CG_LITE, SME, GIFTING, AWOOF) as
-// query params on GET /data-plans, and doesn't expose a single
-// "everything" endpoint — so this is a two-step sync, same shape as
-// VTUGate's: first call GET /data-plans/categories to discover every
-// (provider, plan_type) combination that actually exists, then fetch
-// each one in turn. Response is { data: { "<ProviderName>": [
-// { plan_id, name, price, duration } ] } } — grouped by provider
-// display name (e.g. "MTN"), not slug, so NETWORK_LABEL normalizes
-// that against the same "MTN"/"Glo"/"Airtel"/"9mobile" convention
-// every other provider's mappings use.
-//
-// Cable plans: simpler — one GET /cable-plans?provider_id=<slug> per
-// billers, response shaped the same way: { data: { "DSTV": [
-// { plan_id, name, price } ] } }.
-//
-// Both endpoints return `price` already in naira (not kobo), same
-// unit ClubKonnect/VTUGate use, so the *100 conversion below matches.
-
-const PAIRGATE_CABLE_PROVIDER_SLUGS: Record<string, string> = {
-  DSTV: "dstv",
-  GOtv: "gotv",
-  StarTimes: "startimes",
+export interface PlanMappingInput {
+  serviceType: VtuServiceType
+  networkOrBiller: string
+  planCode: string
+  providerKey: string
+  providerPlanId: string
+  providerCostKobo: number
+  providerPlanLabel?: string | null
 }
 
-// Both Pairgate sync loops below fire one HTTP call per category/slug
-// in a tight loop with zero pacing between iterations. fetchWithRetry
-// already backs off *within* a single call on a 429, but that doesn't
-// help here — Pairgate's limit is per-second across ALL calls, so a
-// data sync with a dozen-plus categories can trip it repeatedly before
-// any individual call's own retry logic matters, as seen live ("Please
-// wait 1 seconds before retrying" firing on both Data and Cable syncs
-// back to back). A small fixed delay between iterations keeps every
-// request loop comfortably under a 1-request-per-second ceiling
-// without needing to know Pairgate's exact limit.
-function pairgateThrottleDelay() {
-  return new Promise((resolve) => setTimeout(resolve, 1500))
-}
-
-// Cable billers as PairGate might return their provider_name (casing
-// varies by doc example — "DSTV" in the docs, but treat this as
-// case-insensitive-ish by normalizing both sides at lookup time)
-// against our own NETWORKS_OR_BILLERS convention ("DSTV", "GOtv",
-// "StarTimes"). Separate from NETWORK_LABEL, which is mobile-network
-// only (MTN/Glo/Airtel/9mobile) and would silently pass cable billers
-// through unmapped/mis-cased if reused here.
-const PAIRGATE_CABLE_BILLER_LABEL: Record<string, string> = {
-  dstv: "DSTV",
-  gotv: "GOtv",
-  startimes: "StarTimes",
-}
-
-interface PairgatePlanEntry {
-  plan_id?: string | number
-  name?: string
-  price?: number | string
-  duration?: number | string
-}
-
-function parsePairgatePlansByProvider(json: any): Record<string, PairgatePlanEntry[]> {
-  const data = json?.data
-  if (!data || typeof data !== "object") return {}
-  const out: Record<string, PairgatePlanEntry[]> = {}
-  for (const [providerName, entries] of Object.entries(data)) {
-    out[providerName] = Array.isArray(entries) ? (entries as PairgatePlanEntry[]) : []
-  }
-  return out
-}
-
-async function pairgateUpsertPlans(
-  serviceType: "data" | "cable",
-  providerName: string,
-  entries: PairgatePlanEntry[],
+// Bulk version of findMappingByNaturalKey + upsertPlanMapping for sync jobs.
+// Cost: 1 SELECT per (serviceType, providerKey) group + ceil(N/50) native
+// batch() calls, instead of 2 D1 calls per plan. Like the per-row sync path
+// (which passed the existing row's id), it does NOT re-activate a mapping an
+// admin switched off.
+export async function batchUpsertPlanMappings(
+  rows: PlanMappingInput[],
   adminUserId: string,
-  nativeDB: any,
-  counts: { created: number; updated: number; skipped: number },
-  keptKeys: Set<string>,
-) {
-  // Cable: reject an unrecognized provider name outright instead of
-  // passing it through as-is. Pairgate's /cable-plans response is
-  // fetched per-slug (dstv/gotv/startimes), but its JSON can group
-  // entries under whatever provider key IT uses for that response —
-  // seen live returning a "Showmax" group nested inside the startimes
-  // fetch (StarTimes decoders commonly bundle Showmax in Nigeria, so
-  // Pairgate's own catalog apparently reflects that). The old
-  // `?? providerName` fallback silently stored that raw, unmapped
-  // string as network_or_biller — which filed StarTimes's own
-  // basic/nova/etc. plans under a literal "Showmax" row. Once a
-  // correctly-labeled StarTimes sync later tried to write the same
-  // plan_code under "StarTimes", it collided with the mislabeled
-  // "Showmax" duplicate on the UNIQUE(service_type, network_or_biller,
-  // plan_code, provider_key) constraint — exactly the crash seen live.
-  // Skipping (not guessing) an unmapped cable provider name keeps a
-  // future new Pairgate grouping from repeating this corruption; add
-  // it to PAIRGATE_CABLE_BILLER_LABEL once confirmed which real biller
-  // it should map to.
-  if (serviceType === "cable") {
-    const mapped = PAIRGATE_CABLE_BILLER_LABEL[providerName.toLowerCase()]
-    if (!mapped) {
-      counts.skipped += entries.length
-      return
-    }
-  }
-  const network =
-    serviceType === "cable" ? PAIRGATE_CABLE_BILLER_LABEL[providerName.toLowerCase()] : canonicalNetworkLabel(providerName)
-  for (const entry of entries) {
-    const planId = String(entry.plan_id ?? "")
-    const priceRaw = entry.price
-    const priceNaira = typeof priceRaw === "string" ? parseFloat(priceRaw.replace(/[^0-9.]/g, "")) : Number(priceRaw)
-    const costKobo = Math.round(priceNaira * 100)
-    if (!planId || Number.isNaN(costKobo) || costKobo <= 0) {
-      counts.skipped++
-      continue
-    }
-    // Prefer a slug derived from entry.name (Pairgate's real plan
-    // label, previously only stored cosmetically as
-    // providerPlanLabel) so plan_code is a stable human-readable
-    // identifier instead of the raw numeric plan_id or price. Only
-    // fall back to the prefixed numeric ID if Pairgate sent no name.
-    //
-    // Pairgate's /data-plans response carries validity as a SEPARATE
-    // `duration` field (see docs excerpt above the interface) — it is
-    // NOT embedded in `entry.name` for many plans (e.g. "110MB",
-    // "150MB (AWOOF)", "1GB Social Plan Platforms" all omit it). The
-    // canonical-key parser only reads the text it's given, so passing
-    // entry.name alone silently drops validity for every such plan —
-    // these then fail confident parsing downstream (no validity found)
-    // and can never merge with the same real plan synced from another
-    // provider that does spell out the day count. Appending "<N>days"
-    // when Pairgate supplies a duration (and only then — never invent
-    // one) lets the existing parser pick it up exactly as if the
-    // provider had written it inline, with no change needed to
-    // planNormalization.ts itself.
-    const durationNum =
-      typeof entry.duration === "string" ? parseFloat(entry.duration) : entry.duration
-    const nameWithDuration =
-      entry.name && typeof durationNum === "number" && !Number.isNaN(durationNum) && durationNum > 0
-        ? `${entry.name} ${durationNum}days`
-        : entry.name
-    const planCode = nameWithDuration ? canonicalizedPlanCode(nameWithDuration, network, serviceType) : `pg-${planId}`
-    if (isNumericJunkPlanCode(planCode)) {
-      counts.skipped++
-      continue
-    }
-    const existing = await findMappingByNaturalKey(serviceType, network, planCode, "pairgate", nativeDB)
-    await upsertPlanMapping(
-      {
-        id: existing?.id,
-        serviceType,
-        networkOrBiller: network,
-        planCode,
-        providerKey: "pairgate",
-        providerPlanId: planId,
-        providerCostKobo: costKobo,
-        // Store the duration-augmented label, not just entry.name, so
-        // provider_plan_label stays a faithful record of what actually
-        // produced planCode — useful for debugging/re-running the
-        // migration later without needing to re-fetch from Pairgate.
-        providerPlanLabel: nameWithDuration ?? null,
-      },
-      adminUserId,
-      nativeDB,
-    )
-    if (existing) counts.updated++
-    else counts.created++
-    keptKeys.add(`${network}\u0000${planCode}`)
-  }
-}
-
-export async function syncPairgateDataPlans(
-  adminUserId: string,
-  credentials: { apiKey?: string; baseUrl?: string } = {},
   nativeDB?: any,
-): Promise<PlanSyncResult> {
-  const baseUrl = credentials.baseUrl || process.env.PAIRGATE_BASE_URL || "https://pairgate.com/api/v1"
-  const apiKey = credentials.apiKey || process.env.PAIRGATE_API_KEY
-  if (!apiKey) throw new Error("Pairgate API key not configured")
-
-  const headers = { Authorization: `Bearer ${apiKey}`, "Cache-Control": "no-cache" }
-
-  // Pace this sync's very first request too. Pairgate's limit is
-  // per-second across ALL calls on the account, not per-sync-run — if
-  // this Data sync fires right after a prior Pairgate call (e.g. the
-  // Cable sync run moments earlier from the same admin screen), the
-  // /data-plans/categories call below can land inside that same
-  // 1-second window and get rejected with a 429 (seen live as a raw
-  // "Too Many Requests" HTML page, not JSON, since Pairgate's rate
-  // limiter responds before reaching its own API/JSON layer).
-  // fetchWithRetry's own backoff doesn't fully cover this: Retry-After
-  // is per-attempt, and without an upfront gap several retries can
-  // still each land in an already-occupied window. Previously the
-  // throttle only ran *after* categories succeeded (before the loop),
-  // leaving this first call unpaced.
-  await pairgateThrottleDelay()
-
-  // Discover every (provider_id, plan_type) pair that actually exists,
-  // rather than hardcoding the plan_type list — categories vary per
-  // network and PairGate may add new ones without notice.
-  const categoriesRes = await fetchWithRetry(
-    `${baseUrl}/data-plans/categories`,
-    { method: "GET", headers },
-    // retries bumped to 4 for Pairgate specifically: fetchWithRetry
-    // now honors their Retry-After header when present, but that only
-    // helps if there's attempt budget left to use it — 2 retries left
-    // almost no room after a 429, which is exactly what kept failing
-    // live even with inter-request pacing in place.
-    { retries: 4, timeoutMs: 15_000, retryUnsafe: false },
-  )
-  const categoriesJson = await parseJsonOrThrow(categoriesRes, "Pairgate", "data-plans/categories")
-  const categories: { provider_name?: string; plan_type?: string }[] = Array.isArray(categoriesJson?.data)
-    ? categoriesJson.data
-    : []
-
-  let fetched = 0
-  const counts = { created: 0, updated: 0, skipped: 0, deleted: 0 }
-  // Every (provider, plan_type) category is fetched in one run — a full
-  // catalog — so stale ("data", "pairgate") rows can be pruned at the
-  // end. Kept keys are collected inside pairgateUpsertPlans.
-  const keptKeys = new Set<string>()
-
-  // Pace even the first plans call after the categories call — both
-  // count against the same per-second limit, and firing the loop's
-  // first request immediately after categories returns is exactly how
-  // a 429 can happen before any inter-iteration delay gets a chance to
-  // matter.
-  await pairgateThrottleDelay()
-
-  for (let i = 0; i < categories.length; i++) {
-    const cat = categories[i]
-    const providerName = cat.provider_name
-    const planType = cat.plan_type
-    if (!providerName || !planType) continue
-    const providerSlug = providerName.toLowerCase()
-
-    const plansRes = await fetchWithRetry(
-      `${baseUrl}/data-plans?provider_id=${encodeURIComponent(providerSlug)}&plan_type=${encodeURIComponent(planType)}`,
-      { method: "GET", headers },
-      { retries: 4, timeoutMs: 15_000, retryUnsafe: false },
-    )
-    const plansJson = await parseJsonOrThrow(plansRes, "Pairgate", "data-plans")
-    const byProvider = parsePairgatePlansByProvider(plansJson)
-
-    for (const [returnedProviderName, entries] of Object.entries(byProvider)) {
-      fetched += entries.length
-      await pairgateUpsertPlans("data", returnedProviderName, entries, adminUserId, nativeDB, counts, keptKeys)
-    }
-
-    if (i < categories.length - 1) await pairgateThrottleDelay()
-  }
-
-  // Plans absent from this full-catalog run are deleted — the same
-  // permanent-delete convention as the other full-catalog syncs.
-  counts.deleted = await prunePlanMappings("data", "pairgate", keptKeys, nativeDB)
-
-  return { fetched, ...counts }
-}
-
-export async function syncPairgateCablePlans(
-  adminUserId: string,
-  credentials: { apiKey?: string; baseUrl?: string } = {},
-  nativeDB?: any,
-): Promise<PlanSyncResult> {
-  const baseUrl = credentials.baseUrl || process.env.PAIRGATE_BASE_URL || "https://pairgate.com/api/v1"
-  const apiKey = credentials.apiKey || process.env.PAIRGATE_API_KEY
-  if (!apiKey) throw new Error("Pairgate API key not configured")
-
-  const headers = { Authorization: `Bearer ${apiKey}`, "Cache-Control": "no-cache" }
-
-  let fetched = 0
-  const counts = { created: 0, updated: 0, skipped: 0, deleted: 0 }
-  // One run fetches every configured biller slug (DSTV/GOtv/StarTimes)
-  // — full coverage of the configured catalog — so stale ("cable",
-  // "pairgate") rows can be pruned at the end. Entries Pairgate nests
-  // under an unmapped provider name (e.g. a "Showmax" group inside the
-  // StarTimes fetch) are skipped by pairgateUpsertPlans and therefore
-  // NOT in keptKeys, so any such mislabeled rows left over from before
-  // that fix are cleaned up by the prune too.
-  const keptKeys = new Set<string>()
-
-  const slugEntries = Object.entries(PAIRGATE_CABLE_PROVIDER_SLUGS)
-  for (let i = 0; i < slugEntries.length; i++) {
-    const [, slug] = slugEntries[i]
-    const res = await fetchWithRetry(
-      `${baseUrl}/cable-plans?provider_id=${encodeURIComponent(slug)}`,
-      { method: "GET", headers },
-      { retries: 4, timeoutMs: 15_000, retryUnsafe: false },
-    )
-    const json = await parseJsonOrThrow(res, "Pairgate", "cable-plans")
-    const byProvider = parsePairgatePlansByProvider(json)
-
-    for (const [returnedProviderName, entries] of Object.entries(byProvider)) {
-      fetched += entries.length
-      await pairgateUpsertPlans("cable", returnedProviderName, entries, adminUserId, nativeDB, counts, keptKeys)
-    }
-
-    if (i < slugEntries.length - 1) await pairgateThrottleDelay()
-  }
-
-  // Same permanent-delete convention as syncPairgateDataPlans, scoped to
-  // the "cable" service type.
-  counts.deleted = await prunePlanMappings("cable", "pairgate", keptKeys, nativeDB)
-
-  return { fetched, ...counts }
-}
-
-// Inlomax — single GET /api/services call returns its entire live
-// catalog (data plans, cable plans, exam pins, airtime discounts,
-// electricity discos) in one response, unlike every other provider
-// above which needs one call per network/biller. See
-// src/services/providers/vtu/inlomax.ts for the purchase-side
-// adapter and https://inlomax.com/docs/services for the confirmed
-// response shape:
-//   { status, message, data: { airtime, dataPlans, cablePlans, electricity, education } }
-//
-// dataPlans, cablePlans, and education are synced here as genuine
-// per-item catalogs with their own serviceID + price. electricity
-// is a flat percentage discount off face value (see adapter
-// comment), same non-catalog shape as ClubKonnect/VTUGate's
-// electricity, so it stays configured manually via pricing_rules
-// rather than synced here.
-//
-// airtime is different: it IS a flat percentage discount off face
-// value like electricity (no per-amount catalog), but unlike
-// electricity, Inlomax's airtime purchase endpoint still requires a
-// per-network serviceID (confirmed live: sending the plain network
-// slug like "mtn" as serviceID fails with "Service ID is
-// incorrect" — Inlomax's airtime serviceIDs are provider-specific
-// codes, not the network name itself). So there's nothing to price
-// here, but the airtime block's { network, serviceID } pairs from
-// this same /services response ARE synced below — not into
-// provider_plan_mappings (airtime has no plan code to key on), but
-// into the inlomax provider's own credentials_json, under
-// airtimeServiceIds, as { "mtn": "<serviceID>", ... }. The adapter
-// (inlomax.ts) reads that map at purchase time instead of sending
-// req.networkOrBiller straight through.
-function parseInlomaxCurrency(raw: unknown): number {
-  // Inlomax's amounts are sometimes comma-formatted strings (e.g.
-  // "4,000.00" on cablePlans) and sometimes plain numbers/numeric
-  // strings (dataPlans' "amount"). Strip everything but digits and
-  // the decimal point before parsing either way.
-  if (typeof raw === "number") return raw
-  return parseFloat(String(raw ?? "").replace(/[^0-9.]/g, ""))
-}
-
-export async function syncInlomaxPlans(
-  adminUserId: string,
-  credentials: { apiKey?: string; baseUrl?: string; testMode?: string } = {},
-  nativeDB?: any,
-): Promise<PlanSyncResult> {
-  const testMode = credentials.testMode === "true" || credentials.testMode === "1"
-  const baseUrl =
-    credentials.baseUrl ||
-    process.env.INLOMAX_BASE_URL ||
-    (testMode ? "https://inlomax.com/sandbox" : "https://inlomax.com/api")
-  const apiKey = credentials.apiKey || process.env.INLOMAX_API_KEY
-  if (!apiKey) throw new Error("Inlomax API key not configured")
-
-  const res = await fetchWithRetry(
-    `${baseUrl}/services`,
-    {
-      method: "GET",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Token ${apiKey}`,
-      },
-    },
-    { retries: 2, timeoutMs: 15_000, retryUnsafe: false },
-  )
-  const json = await parseJsonOrThrow(res, "Inlomax", "services")
-  const data = json?.data ?? {}
-
-  let fetched = 0
-  let created = 0
-  let updated = 0
-  let skipped = 0
-
-  const rows: PlanMappingInput[] = []
-
-  // Data plans — { serviceID, network, dataPlan, amount, dataType, validity }
-  const dataPlans: any[] = Array.isArray(data.dataPlans) ? data.dataPlans : []
-  fetched += dataPlans.length
-  for (const plan of dataPlans) {
-    const serviceId = String(plan.serviceID ?? "")
-    // Inlomax's network casing varies ("MTN"/"Glo"/"GLO"/"9mobile"/...)
-    // — canonicalize so mappings always land on "MTN"/"Glo"/"Airtel"/
-    // "9mobile" instead of the raw provider spelling.
-    const network = canonicalNetworkLabel(String(plan.network ?? ""))
-    const costKobo = Math.round(parseInlomaxCurrency(plan.amount) * 100)
-    if (!serviceId || !network || Number.isNaN(costKobo) || costKobo <= 0) {
-      skipped++
-      continue
-    }
-    // dataType (e.g. "CORPORATE GIFTING", "SME", "AWOOF") disambiguates
-    // otherwise-identical-looking plans on the same network.
-    const label = [plan.dataPlan, plan.validity, plan.dataType].filter(Boolean).join(" ")
-    rows.push({
-      serviceType: "data",
-      networkOrBiller: network,
-      planCode: canonicalizedPlanCode(label || String(plan.dataPlan ?? ""), network, "data"),
-      providerKey: "inlomax",
-      providerPlanId: serviceId,
-      providerCostKobo: costKobo,
-      providerPlanLabel: label || null,
+): Promise<{ created: number; updated: number }> {
+  const byKey = new Map<string, PlanMappingInput>()
+  for (const r of rows) {
+    const networkOrBiller = normalizeNetworkOrBiller(r.networkOrBiller)
+    const planCode = canonicalPlanKey(r.planCode, r.networkOrBiller, r.serviceType).planCode
+    // Duplicate natural keys inside one sync: last one wins, as sequential upserts did.
+    byKey.set([r.serviceType, networkOrBiller, planCode, r.providerKey].join("\u0000"), {
+      ...r,
+      networkOrBiller,
+      planCode,
     })
   }
+  if (byKey.size === 0) return { created: 0, updated: 0 }
 
-  // Cable plans — { serviceID, cablePlan, cable, amount, discount }
-  const cablePlans: any[] = Array.isArray(data.cablePlans) ? data.cablePlans : []
-  fetched += cablePlans.length
-  for (const plan of cablePlans) {
-    const serviceId = String(plan.serviceID ?? "")
-    const biller = String(plan.cable ?? "").toUpperCase()
-    const costKobo = Math.round(parseInlomaxCurrency(plan.amount) * 100)
-    if (!serviceId || !biller || Number.isNaN(costKobo) || costKobo <= 0) {
-      skipped++
-      continue
-    }
-    rows.push({
-      serviceType: "cable",
-      networkOrBiller: biller,
-      planCode: canonicalizedPlanCode(String(plan.cablePlan ?? ""), biller, "cable"),
-      providerKey: "inlomax",
-      providerPlanId: serviceId,
-      providerCostKobo: costKobo,
-      providerPlanLabel: plan.cablePlan ?? null,
-    })
-  }
-
-  // Exam pins — { serviceID, type, amount }. Skip (rather than guess)
-  // when classifyExamPinType can't tell the pin kind.
-  const education: any[] = Array.isArray(data.education) ? data.education : []
-  fetched += education.length
-  for (const plan of education) {
-    const serviceId = String(plan.serviceID ?? "")
-    const board = String(plan.type ?? "").toUpperCase()
-    const costKobo = Math.round(parseInlomaxCurrency(plan.amount) * 100)
-    const pinType = classifyExamPinType(`${plan.type ?? ""} ${plan.label ?? ""}`)
-    if (!serviceId || !board || !pinType || Number.isNaN(costKobo) || costKobo <= 0) {
-      skipped++
-      continue
-    }
-    rows.push({
-      serviceType: "exam_pin",
-      networkOrBiller: board,
-      planCode: pinType,
-      providerKey: "inlomax",
-      providerPlanId: serviceId,
-      providerCostKobo: costKobo,
-      providerPlanLabel: String(plan.type ?? "") || null,
-    })
-  }
-
-  // One SELECT per service type + a few native batch() calls total,
-  // instead of 2 D1 calls per plan (the cause of the subrequest-limit error).
-  // Kept keys per service type for the pruning below — data, cable and
-  // exam_pin all arrive in ONE response here, so each type's set must be
-  // pruned separately (pruning "data" with cable's keys would delete
-  // every data row).
-  const keptByType: Record<string, Set<string>> = {
-    data: new Set(),
-    cable: new Set(),
-    exam_pin: new Set(),
-  }
-  for (const row of rows) {
-    keptByType[row.serviceType]?.add(`${row.networkOrBiller}\u0000${row.planCode}`)
-  }
-  const written = await batchUpsertPlanMappings(rows, adminUserId, nativeDB)
-  created += written.created
-  updated += written.updated
-
-  // Plans absent from this catalog response are deleted, per service
-  // type — same permanent-delete convention as the other full-catalog
-  // syncs. Empty sets (a type missing from the response entirely) are
-  // skipped by the empty-set guard inside prunePlanMappings.
-  let deleted = 0
-  deleted += await prunePlanMappings("data", "inlomax", keptByType.data, nativeDB)
-  deleted += await prunePlanMappings("cable", "inlomax", keptByType.cable, nativeDB)
-  deleted += await prunePlanMappings("exam_pin", "inlomax", keptByType.exam_pin, nativeDB)
-
-  // Airtime — { network, serviceID } per Inlomax's /services response
-  // (field name confirmed live as "network"; serviceID field name has
-  // been seen as both "serviceID" and "serviceId" across Inlomax's
-  // docs revisions, so both are accepted defensively). No price here
-  // (airtime is a flat discount, not a catalog) — only the
-  // network -> serviceID mapping the purchase adapter actually needs.
-  // Keyed lowercase to match req.networkOrBiller as sent by the
-  // frontend ("mtn", "glo", "airtel", "9mobile"), NOT NETWORK_LABEL's
-  // display-case keys (those are for data/cable/exam_pin mappings,
-  // which key by the canonical display label instead).
-  const airtime: any[] = Array.isArray(data.airtime) ? data.airtime : []
-  fetched += airtime.length
-  const airtimeServiceIds: Record<string, string> = {}
-  for (const entry of airtime) {
-    const network = String(entry.network ?? entry.Network ?? "").toLowerCase().trim()
-    const serviceId = String(entry.serviceID ?? entry.serviceId ?? "").trim()
-    if (!network || !serviceId) {
-      skipped++
-      continue
-    }
-    airtimeServiceIds[network] = serviceId
-  }
-
-  const airtimeServiceIdsSynced = Object.keys(airtimeServiceIds).length
-  if (airtimeServiceIdsSynced > 0) {
-    // Stored on the inlomax provider's own credentials_json (merged,
-    // not overwritten — updateVtuProviderConfig merges credential
-    // keys) so inlomax.ts's purchase() can read it straight off the
-    // credentials object it's already passed, same as apiKey/baseUrl.
-    await updateVtuProviderConfig(
-      "inlomax",
-      { credentials: { airtimeServiceIds: JSON.stringify(airtimeServiceIds) } },
-      adminUserId,
+  const groups = new Set<string>()
+  for (const r of byKey.values()) groups.add(`${r.serviceType}\u0000${r.providerKey}`)
+  const existingKeys = new Set<string>()
+  for (const g of groups) {
+    const [serviceType, providerKey] = g.split("\u0000")
+    const res = await d1Query(
+      `SELECT network_or_biller, plan_code FROM provider_plan_mappings
+       WHERE service_type = ? AND provider_key = ?`,
+      [serviceType, providerKey],
       nativeDB,
     )
-  }
-
-  return { fetched, created, updated, skipped, deleted, airtimeServiceIdsSynced }
-}
-
-// ============================================================================
-// Nomba (December 2026)
-// ============================================================================
-// Nomba's data bundles and cable TV packages are genuine per-item
-// catalogs, so they sync into provider_plan_mappings the same way as
-// every other plan-coded provider — that mapping table is what lets the
-// cost-based router consider Nomba when picking the cheapest provider
-// per plan (see the provider_plan_mappings comment in schema.sql).
-// Verified endpoint shapes (developer.nomba.com, December 2026):
-//   GET /v1/bill/data-plan/{telco}    -> data: [{ plan, amount (NAIRA), productId }]
-//     telco is lowercase mtn | glo | airtel | 9mobile. The docs warn the
-//     catalog changes at any time — sync live, never hardcode.
-//   GET /v2/bill/cableTvProduct?cableTvType={dstv|gotv|startimes|showmax}
-//                                     -> data: [{ productId, subScriptionType, amount (NAIRA) }]
-//     productId is what the /v2/bill/cabletv purchase call wants.
-// Electricity is NOT synced: Nomba's electricity endpoint has no plan
-// catalog (just disco lookup + pay-per-amount), same non-catalog shape
-// as every other provider's electricity — it stays configured via
-// pricing_rules. Betting likewise has no plan catalog.
-// Auth is the shared Nomba OAuth2 client-credentials helper
-// (src/services/providers/nomba-auth.ts) reading the VTU provider's
-// credentials_json (accountId/clientId/clientSecret) exactly like the
-// vtu/nomba.ts adapter does.
-
-const NOMBA_TELCO_NETWORK_LABEL: Record<string, string> = {
-  mtn: "MTN",
-  glo: "Glo",
-  airtel: "Airtel",
-  "9mobile": "9mobile",
-}
-
-// Same convention as the VTU adapter's resolveCableTvType — Nomba's own
-// cableTvType values, mapped to the biller labels the rest of the
-// platform stores in network_or_biller. GOTV must be "GOtv" (the exact
-// biller string the Buy Cable page and every other sync use) — writing
-// "GOTV" filed Nomba's GOtv plans under a label the buy page never
-// queries, the same mislabeling class as the mobile-network casing bug.
-const NOMBA_CABLE_TYPE_LABEL: Record<string, string> = {
-  dstv: "DSTV",
-  gotv: "GOtv",
-  startimes: "StarTimes",
-  showmax: "Showmax",
-}
-
-export async function syncNombaDataPlans(
-  adminUserId: string,
-  credentials: Record<string, string | undefined> = {},
-  nativeDB?: any,
-): Promise<PlanSyncResult> {
-  const auth = await buildNombaAuthHeaders(credentials)
-
-  let fetched = 0
-  const counts = { created: 0, updated: 0, skipped: 0, deleted: 0 }
-  const keptKeys = new Set<string>()
-
-  for (const telco of Object.keys(NOMBA_TELCO_NETWORK_LABEL)) {
-    const res = await fetchWithRetry(
-      `${auth.baseUrl}/v1/bill/data-plan/${telco}`,
-      { method: "GET", headers: auth.headers },
-      { retries: 3, timeoutMs: 15_000, retryUnsafe: false },
-    )
-    const json = await parseJsonOrThrow(res, "Nomba", `data-plan/${telco}`)
-    const plans: any[] = Array.isArray(json?.data) ? json.data : []
-    const network = NOMBA_TELCO_NETWORK_LABEL[telco]
-
-    for (const entry of plans) {
-      fetched++
-      const productId = String(entry?.productId ?? "")
-      const priceNaira = Number(entry?.amount)
-      const label = typeof entry?.plan === "string" ? entry.plan : ""
-      const costKobo = Math.round(priceNaira * 100)
-      if (!productId || Number.isNaN(costKobo) || costKobo <= 0 || !label) {
-        counts.skipped++
-        continue
-      }
-      // plan label (e.g. "20MB -> 1Day (N50)") -> our canonical plan
-      // code, so the same real-world plan synced from another provider
-      // can merge on the same pricing_rules row.
-      const planCode = canonicalizedPlanCode(label, network, "data")
-      if (isNumericJunkPlanCode(planCode)) {
-        counts.skipped++
-        continue
-      }
-      const existing = await findMappingByNaturalKey("data", network, planCode, "nomba", nativeDB)
-      await upsertPlanMapping(
-        {
-          id: existing?.id,
-          serviceType: "data",
-          networkOrBiller: network,
-          planCode,
-          providerKey: "nomba",
-          providerPlanId: productId,
-          providerCostKobo: costKobo,
-          providerPlanLabel: label,
-        },
-        adminUserId,
-        nativeDB,
-      )
-      if (existing) counts.updated++
-      else counts.created++
-      keptKeys.add(`${network}\u0000${planCode}`)
+    for (const row of (res.results ?? []) as any[]) {
+      existingKeys.add([serviceType, row.network_or_biller, row.plan_code, providerKey].join("\u0000"))
     }
   }
 
-  // Any existing nomba "data" mapping not returned by this sync is a plan
-  // Nomba no longer offers - permanently delete it so it stops showing
-  // anywhere in the admin UI / cost router.
-  counts.deleted = await prunePlanMappings("data", "nomba", keptKeys, nativeDB)
-
-  return { fetched, ...counts }
+  let created = 0
+  let updated = 0
+  const statements: { sql: string; params: unknown[] }[] = []
+  for (const [key, r] of byKey) {
+    if (existingKeys.has(key)) updated++
+    else created++
+    statements.push({
+      sql: `INSERT INTO provider_plan_mappings
+        (id, service_type, network_or_biller, plan_code, provider_key, provider_plan_id, provider_cost_kobo, provider_plan_label, updated_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(service_type, network_or_biller, plan_code, provider_key)
+       DO UPDATE SET
+         provider_plan_id = excluded.provider_plan_id,
+         provider_cost_kobo = excluded.provider_cost_kobo,
+         provider_plan_label = excluded.provider_plan_label,
+         updated_by = excluded.updated_by,
+         updated_at = datetime('now')`,
+      params: [
+        randomUUID(), r.serviceType, r.networkOrBiller, r.planCode, r.providerKey,
+        r.providerPlanId, r.providerCostKobo, r.providerPlanLabel ?? null, adminUserId,
+      ],
+    })
+  }
+  await d1Batch(statements, nativeDB)
+  return { created, updated }
 }
 
-export async function syncNombaCablePlans(
-  adminUserId: string,
-  credentials: Record<string, string | undefined> = {},
+export async function setPlanMappingActive(id: string, isActive: boolean, nativeDB?: any): Promise<void> {
+  await d1Query(
+    "UPDATE provider_plan_mappings SET is_active = ?, updated_at = datetime('now') WHERE id = ?",
+    [isActive ? 1 : 0, id],
+    nativeDB,
+  )
+}
+
+export async function deletePlanMapping(id: string, nativeDB?: any): Promise<void> {
+  await d1Query("DELETE FROM provider_plan_mappings WHERE id = ?", [id], nativeDB)
+}
+
+// Called at the end of a provider's sync pass, once per serviceType synced.
+// Permanently removes any (serviceType, providerKey) mapping whose natural
+// key (networkOrBiller + planCode) was NOT seen in this sync run - i.e. a
+// plan the provider used to offer but no longer returns from its catalog.
+// This is a hard DELETE (not a deactivate): the row disappears from the DB
+// and therefore from every admin/UI list immediately, with no way to
+// recover it other than the next sync re-creating it if the plan comes back.
+// Returns the number of rows removed.
+export async function prunePlanMappings(
+  serviceType: string,
+  providerKey: string,
+  keptNaturalKeys: Set<string>,
   nativeDB?: any,
-): Promise<PlanSyncResult> {
-  const auth = await buildNombaAuthHeaders(credentials)
-
-  let fetched = 0
-  const counts = { created: 0, updated: 0, skipped: 0, deleted: 0 }
-  const keptKeys = new Set<string>()
-
-  for (const [cableTvType, network] of Object.entries(NOMBA_CABLE_TYPE_LABEL)) {
-    const res = await fetchWithRetry(
-      `${auth.baseUrl}/v2/bill/cableTvProduct?cableTvType=${encodeURIComponent(cableTvType)}`,
-      { method: "GET", headers: auth.headers },
-      { retries: 3, timeoutMs: 15_000, retryUnsafe: false },
-    )
-    const json = await parseJsonOrThrow(res, "Nomba", `cableTvProduct?cableTvType=${cableTvType}`)
-    const plans: any[] = Array.isArray(json?.data) ? json.data : []
-
-    for (const entry of plans) {
-      fetched++
-      const productId = String(entry?.productId ?? "")
-      const priceNaira = Number(entry?.amount)
-      // subScriptionType is Nomba's plan label (e.g. "DSTV_STARTER_E36").
-      const label = typeof entry?.subScriptionType === "string" ? entry.subScriptionType : ""
-      const costKobo = Math.round(priceNaira * 100)
-      if (!productId || Number.isNaN(costKobo) || costKobo <= 0 || !label) {
-        counts.skipped++
-        continue
-      }
-      const planCode = canonicalizedPlanCode(label, network, "cable")
-      if (isNumericJunkPlanCode(planCode)) {
-        counts.skipped++
-        continue
-      }
-      const existing = await findMappingByNaturalKey("cable", network, planCode, "nomba", nativeDB)
-      await upsertPlanMapping(
-        {
-          id: existing?.id,
-          serviceType: "cable",
-          networkOrBiller: network,
-          planCode,
-          providerKey: "nomba",
-          providerPlanId: productId,
-          providerCostKobo: costKobo,
-          providerPlanLabel: label,
-        },
-        adminUserId,
-        nativeDB,
-      )
-      if (existing) counts.updated++
-      else counts.created++
-      keptKeys.add(`${network}\u0000${planCode}`)
-    }
+): Promise<number> {
+  // An empty kept-set means the sync run saw NO plans at all - an API
+  // glitch, an account-gated/empty response, a provider outage that
+  // still returned HTTP 200. Deleting every existing mapping on that
+  // evidence would be wrong, so prune nothing (the next run that
+  // actually sees plans does the pruning).
+  if (keptNaturalKeys.size === 0) return 0
+  const res = await d1Query(
+    `SELECT id, network_or_biller, plan_code FROM provider_plan_mappings
+     WHERE service_type = ? AND provider_key = ?`,
+    [serviceType, providerKey],
+    nativeDB,
+  )
+  const staleIds: string[] = []
+  for (const row of (res.results ?? []) as any[]) {
+    const key = `${row.network_or_biller}\u0000${row.plan_code}`
+    if (!keptNaturalKeys.has(key)) staleIds.push(row.id)
   }
+  if (staleIds.length === 0) return 0
+  const statements = staleIds.map((id) => ({
+    sql: "DELETE FROM provider_plan_mappings WHERE id = ?",
+    params: [id],
+  }))
+  await d1Batch(statements, nativeDB)
+  return staleIds.length
+}
 
-  // Same permanent-delete-of-stale-rows behavior as syncNombaDataPlans, for
-  // the "cable" service type.
-  counts.deleted = await prunePlanMappings("cable", "nomba", keptKeys, nativeDB)
+// Biller-scoped variant of prunePlanMappings, for syncs whose fetch covers
+// ONE network/biller only (e.g. VTUGate cable: one smartcard verification
+// per call returns just that biller's plan list, and syncClubkonnectExamPinPrices
+// fetches WAEC and JAMB from independent endpoints that can fail/gate
+// independently). Deleting every mapping for the whole serviceType based on
+// one biller's fetch would wrongly remove every OTHER biller's rows, so this
+// restricts both the SELECT and the kept-set comparison to a single
+// network_or_biller value, with plan_code as the kept key.
+// Same empty-set guard as prunePlanMappings: a fetch that saw no plans at
+// all prunes nothing.
+export async function prunePlanMappingsForBiller(
+  serviceType: string,
+  providerKey: string,
+  networkOrBiller: string,
+  keptPlanCodes: Set<string>,
+  nativeDB?: any,
+): Promise<number> {
+  if (keptPlanCodes.size === 0) return 0
+  const res = await d1Query(
+    `SELECT id, plan_code FROM provider_plan_mappings
+     WHERE service_type = ? AND provider_key = ? AND network_or_biller = ?`,
+    [serviceType, providerKey, networkOrBiller],
+    nativeDB,
+  )
+  const staleIds: string[] = []
+  for (const row of (res.results ?? []) as any[]) {
+    if (!keptPlanCodes.has(String(row.plan_code))) staleIds.push(row.id)
+  }
+  if (staleIds.length === 0) return 0
+  const statements = staleIds.map((id) => ({
+    sql: "DELETE FROM provider_plan_mappings WHERE id = ?",
+    params: [id],
+  }))
+  await d1Batch(statements, nativeDB)
+  return staleIds.length
+}
 
-  return { fetched, ...counts }
+function rowToMapping(row: any): ProviderPlanMapping {
+  return {
+    id: row.id,
+    serviceType: row.service_type,
+    networkOrBiller: row.network_or_biller,
+    planCode: row.plan_code,
+    providerKey: row.provider_key,
+    providerPlanId: row.provider_plan_id,
+    providerCostKobo: row.provider_cost_kobo,
+    providerPlanLabel: row.provider_plan_label,
+    isActive: row.is_active === 1,
+  }
 }

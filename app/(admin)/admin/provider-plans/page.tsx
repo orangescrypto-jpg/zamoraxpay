@@ -94,9 +94,13 @@ export default function ProviderPlanMappingsPage() {
     | "clubkonnect-exam-pin"
     | "cheapdatahub-exam-pin"
     | "inlomax"
+    | "nomba"
   const [syncingProvider, setSyncingProvider] = useState<SyncKey | null>(null)
   const [syncResults, setSyncResults] = useState<
-    Record<SyncKey, { fetched?: number; created?: number; updated?: number; skipped?: number; error?: string } | null>
+    Record<
+      SyncKey,
+      { fetched?: number; created?: number; updated?: number; skipped?: number; deleted?: number; error?: string } | null
+    >
   >({
     clubkonnect: null,
     vtugate: null,
@@ -108,6 +112,7 @@ export default function ProviderPlanMappingsPage() {
     "clubkonnect-exam-pin": null,
     "cheapdatahub-exam-pin": null,
     inlomax: null,
+    nomba: null,
   })
 
   // VTUGate cable sync needs a real smartcard per biller (no
@@ -636,7 +641,8 @@ export default function ProviderPlanMappingsPage() {
                 <p className="font-medium text-secondary-text">
                   Fetched {syncResults.clubkonnect.fetched} plans - {syncResults.clubkonnect.created} new,{" "}
                   {syncResults.clubkonnect.updated} updated
-                  {syncResults.clubkonnect.skipped ? `, ${syncResults.clubkonnect.skipped} skipped` : ""}.
+                  {syncResults.clubkonnect.skipped ? `, ${syncResults.clubkonnect.skipped} skipped` : ""}
+                  {syncResults.clubkonnect.deleted ? `, ${syncResults.clubkonnect.deleted} removed` : ""}.
                 </p>
               )}
             </div>
@@ -666,7 +672,10 @@ export default function ProviderPlanMappingsPage() {
                 <p className="font-medium text-secondary-text">
                   Fetched {syncResults["clubkonnect-cable"]!.fetched} plans -{" "}
                   {syncResults["clubkonnect-cable"]!.created} new, {syncResults["clubkonnect-cable"]!.updated} updated
-                  {syncResults["clubkonnect-cable"]!.skipped ? `, ${syncResults["clubkonnect-cable"]!.skipped} skipped` : ""}.
+                  {syncResults["clubkonnect-cable"]!.skipped
+                    ? `, ${syncResults["clubkonnect-cable"]!.skipped} skipped`
+                    : ""}
+                  {syncResults["clubkonnect-cable"]!.deleted ? `, ${syncResults["clubkonnect-cable"]!.deleted} removed` : ""}.
                 </p>
               )}
             </div>
@@ -699,6 +708,9 @@ export default function ProviderPlanMappingsPage() {
                   updated
                   {syncResults["clubkonnect-exam-pin"]!.skipped
                     ? `, ${syncResults["clubkonnect-exam-pin"]!.skipped} skipped`
+                    : ""}
+                  {syncResults["clubkonnect-exam-pin"]!.deleted
+                    ? `, ${syncResults["clubkonnect-exam-pin"]!.deleted} removed`
                     : ""}
                   .
                 </p>
@@ -733,6 +745,9 @@ export default function ProviderPlanMappingsPage() {
                   {syncResults["cheapdatahub-exam-pin"]!.skipped
                     ? `, ${syncResults["cheapdatahub-exam-pin"]!.skipped} skipped`
                     : ""}
+                  {syncResults["cheapdatahub-exam-pin"]!.deleted
+                    ? `, ${syncResults["cheapdatahub-exam-pin"]!.deleted} removed`
+                    : ""}
                   .
                 </p>
               )}
@@ -763,7 +778,8 @@ export default function ProviderPlanMappingsPage() {
                 <p className="font-medium text-secondary-text">
                   Fetched {syncResults.inlomax.fetched} plans - {syncResults.inlomax.created} new,{" "}
                   {syncResults.inlomax.updated} updated
-                  {syncResults.inlomax.skipped ? `, ${syncResults.inlomax.skipped} skipped` : ""}.
+                  {syncResults.inlomax.skipped ? `, ${syncResults.inlomax.skipped} skipped` : ""}
+                  {syncResults.inlomax.deleted ? `, ${syncResults.inlomax.deleted} removed` : ""}.
                 </p>
               )}
             </div>
@@ -793,7 +809,8 @@ export default function ProviderPlanMappingsPage() {
                 <p className="font-medium text-secondary-text">
                   Fetched {syncResults.vtugate.fetched} plans - {syncResults.vtugate.created} new,{" "}
                   {syncResults.vtugate.updated} updated
-                  {syncResults.vtugate.skipped ? `, ${syncResults.vtugate.skipped} skipped` : ""}.
+                  {syncResults.vtugate.skipped ? `, ${syncResults.vtugate.skipped} skipped` : ""}
+                  {syncResults.vtugate.deleted ? `, ${syncResults.vtugate.deleted} removed` : ""}.
                 </p>
               )}
             </div>
@@ -823,7 +840,13 @@ export default function ProviderPlanMappingsPage() {
                 <p className="font-medium text-secondary-text">
                   Fetched {syncResults["pairgate-data"]!.fetched} plans - {syncResults["pairgate-data"]!.created} new,{" "}
                   {syncResults["pairgate-data"]!.updated} updated
-                  {syncResults["pairgate-data"]!.skipped ? `, ${syncResults["pairgate-data"]!.skipped} skipped` : ""}.
+                  {syncResults["pairgate-data"]!.skipped
+                    ? `, ${syncResults["pairgate-data"]!.skipped} skipped`
+                    : ""}
+                  {syncResults["pairgate-data"]!.deleted
+                    ? `, ${syncResults["pairgate-data"]!.deleted} removed`
+                    : ""}
+                  .
                 </p>
               )}
             </div>
@@ -852,7 +875,13 @@ export default function ProviderPlanMappingsPage() {
                 <p className="font-medium text-secondary-text">
                   Fetched {syncResults["pairgate-cable"]!.fetched} plans - {syncResults["pairgate-cable"]!.created} new,{" "}
                   {syncResults["pairgate-cable"]!.updated} updated
-                  {syncResults["pairgate-cable"]!.skipped ? `, ${syncResults["pairgate-cable"]!.skipped} skipped` : ""}.
+                  {syncResults["pairgate-cable"]!.skipped
+                    ? `, ${syncResults["pairgate-cable"]!.skipped} skipped`
+                    : ""}
+                  {syncResults["pairgate-cable"]!.deleted
+                    ? `, ${syncResults["pairgate-cable"]!.deleted} removed`
+                    : ""}
+                  .
                 </p>
               )}
             </div>
@@ -882,7 +911,13 @@ export default function ProviderPlanMappingsPage() {
                 <p className="font-medium text-secondary-text">
                   Fetched {syncResults["vtugate-exam-pin"]!.fetched} products -{" "}
                   {syncResults["vtugate-exam-pin"]!.created} new, {syncResults["vtugate-exam-pin"]!.updated} updated
-                  {syncResults["vtugate-exam-pin"]!.skipped ? `, ${syncResults["vtugate-exam-pin"]!.skipped} skipped` : ""}.
+                  {syncResults["vtugate-exam-pin"]!.skipped
+                    ? `, ${syncResults["vtugate-exam-pin"]!.skipped} skipped`
+                    : ""}
+                  {syncResults["vtugate-exam-pin"]!.deleted
+                    ? `, ${syncResults["vtugate-exam-pin"]!.deleted} removed`
+                    : ""}
+                  .
                 </p>
               )}
             </div>
@@ -945,7 +980,45 @@ export default function ProviderPlanMappingsPage() {
                 <p className="font-medium text-secondary-text">
                   Fetched {syncResults["vtugate-cable"]!.fetched} plans - {syncResults["vtugate-cable"]!.created} new,{" "}
                   {syncResults["vtugate-cable"]!.updated} updated
-                  {syncResults["vtugate-cable"]!.skipped ? `, ${syncResults["vtugate-cable"]!.skipped} skipped` : ""}.
+                  {syncResults["vtugate-cable"]!.skipped
+                    ? `, ${syncResults["vtugate-cable"]!.skipped} skipped`
+                    : ""}
+                  {syncResults["vtugate-cable"]!.deleted
+                    ? `, ${syncResults["vtugate-cable"]!.deleted} removed`
+                    : ""}
+                  .
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="rounded-lg border border-border bg-white p-4">
+          <h2 className="mb-1 font-heading font-semibold text-secondary-text">Sync live plans - Nomba</h2>
+          <p className="mb-3 text-xs text-muted-foreground">
+            Pulls Nomba&apos;s live data bundle catalog (per network) and cable TV product list and upserts them
+            into the mappings below (service_type &quot;data&quot; and &quot;cable&quot;). Uses the Nomba
+            credentials (accountId, clientId, clientSecret) saved on the Providers page. Plans Nomba no longer
+            lists are removed immediately as part of the sync, and the count is reported below.
+          </p>
+          <button
+            onClick={() => syncProvider("nomba")}
+            disabled={syncingProvider === "nomba"}
+            className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50"
+          >
+            {syncingProvider === "nomba" ? "Syncing..." : "Sync from Nomba"}
+          </button>
+
+          {syncResults.nomba && (
+            <div className="mt-4 rounded-md bg-muted/40 p-3 text-sm">
+              {syncResults.nomba.error ? (
+                <p className="text-destructive">{syncResults.nomba.error}</p>
+              ) : (
+                <p className="font-medium text-secondary-text">
+                  Fetched {syncResults.nomba.fetched} plans - {syncResults.nomba.created} new,{" "}
+                  {syncResults.nomba.updated} updated
+                  {syncResults.nomba.skipped ? `, ${syncResults.nomba.skipped} skipped` : ""}
+                  {syncResults.nomba.deleted ? `, ${syncResults.nomba.deleted} removed` : ""}.
                 </p>
               )}
             </div>

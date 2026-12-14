@@ -116,6 +116,10 @@ const NETWORK_OR_BILLER_LABEL: Record<string, string> = {
   airtel: "Airtel",
   "9mobile": "9mobile",
   etisalat: "9mobile",
+  // 9mobile rebranded to T2, so catalogs may use the new name.
+  t2: "9mobile",
+  m9mobile: "9mobile",
+  "9mob": "9mobile",
   t2mobile: "9mobile",
   m_9mobile: "9mobile",
   dstv: "DSTV",
@@ -177,6 +181,7 @@ const CABLE_TIER_PATTERNS: Record<string, Array<{ key: string; re: RegExp }>> = 
   ],
   StarTimes: [
     { key: "super-antenna", re: /\bsuper[\s-]*antenna\b/i },
+    { key: "sport-plus", re: /\bsports?[\s-]*plus\b/i },
     { key: "nova", re: /\bnova\b/i },
     { key: "basic", re: /\bbasic\b/i },
     { key: "smart", re: /\bsmart\b/i },
@@ -457,7 +462,11 @@ export function parsePlanIdentity(
   // character, so the \b tier patterns below never matched inside them and
   // the plans were hidden from the buy page. Cable only: data needs "cg_lite".
   const cableText = rawLabel.replace(/_/g, " ")
-  const validityDays = extractValidityDays(serviceType === "cable" ? cableText : rawLabel)
+  // "smallie yearly" and "smallie quaterly" (Inlomax's spelling) are separate
+  // products. Without a validity they merged into plain "smallie".
+  const longCableDays =
+    serviceType !== "cable" ? null : /\b(yearly|annual)\b/i.test(cableText) ? 365 : /\bquar?terly\b/i.test(cableText) ? 90 : null
+  const validityDays = longCableDays ?? extractValidityDays(serviceType === "cable" ? cableText : rawLabel)
 
   if (serviceType === "data") {
     const bundleTag = extractBundleTag(rawLabel)
@@ -505,7 +514,10 @@ export function parsePlanIdentity(
     // DSTV_NUMERIC_CODE_MAP above) — checked first, since a bare
     // numeric label like "dstv79" contains no text the word-pattern
     // CABLE_TIER_PATTERNS below could ever match anyway.
-    const cableTier = extractDstvNumericCode(rawLabel, normalizedNetwork) ?? extractCableTier(cableText, normalizedNetwork)
+    const baseTier = extractDstvNumericCode(rawLabel, normalizedNetwork) ?? extractCableTier(cableText, normalizedNetwork)
+    // "Padi + HD" costs more than "Padi" and must not share its plan code.
+    const hasHd = normalizedNetwork === "DSTV" && /(\+|\b)\s*hd\b/i.test(cableText)
+    const cableTier = baseTier && hasHd ? `${baseTier}-hd` : baseTier
     const cableAddon = extractCableAddon(cableText, normalizedNetwork)
     const cableDelivery = extractCableDelivery(cableText, normalizedNetwork, cableTier)
     const confident = cableTier !== null || cableAddon !== null
@@ -688,7 +700,8 @@ export function isCleanPlanCode(planCode: string): boolean {
   // ("500mb-1d-gifting", "2000mb-30d" — see canonicalPlanKey's data
   // branch), so a leading digit run is exempted; only a 3+ digit run
   // appearing after the first segment is treated as noise.
-  const afterFirstSegment = planCode.replace(/^\d+/, "")
+  // A validity such as "-120d" or "-365d" is not a restated price either.
+  const afterFirstSegment = planCode.replace(/^\d+/, "").replace(/-\d{1,3}d(?=-|$)/g, "")
   if (/\d{3,}/.test(afterFirstSegment)) return false
   return true
 }

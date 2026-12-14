@@ -60,6 +60,17 @@ function resolveAirtimeServiceId(req: VtuPurchaseRequest, credentials: VtuProvid
   return req.networkOrBiller
 }
 
+// Inlomax identifies each disco by number (https://inlomax.com/pricing), while
+// the Electricity page sends our short codes.
+const DISCO_SERVICE_ID: Record<string, string> = {
+  IKEDC: "1",
+  EKEDC: "2",
+  KEDCO: "3",
+  PHEDC: "4",
+  IBEDC: "6",
+  AEDC: "8",
+}
+
 function resolveServiceId(req: VtuPurchaseRequest, credentials: VtuProviderCredentials): string {
   // Data and cable plans are selected by planCode (the Inlomax serviceID
   // for that specific plan); electricity/exam_pin are selected by
@@ -71,6 +82,9 @@ function resolveServiceId(req: VtuPurchaseRequest, credentials: VtuProviderCrede
   }
   if (req.serviceType === "airtime") {
     return resolveAirtimeServiceId(req, credentials)
+  }
+  if (req.serviceType === "electricity") {
+    return DISCO_SERVICE_ID[req.networkOrBiller.toUpperCase()] ?? req.networkOrBiller
   }
   return req.networkOrBiller
 }

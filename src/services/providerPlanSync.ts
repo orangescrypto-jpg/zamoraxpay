@@ -41,6 +41,7 @@ import {
   upsertPlanMapping,
   findMappingByNaturalKey,
   batchUpsertPlanMappings,
+  prunePlanMappings,
   type PlanMappingInput,
 } from "@/src/services/providerPlanMappings"
 import { canonicalPlanKey, parsePlanIdentity } from "@/src/services/planNormalization"
@@ -1541,6 +1542,7 @@ export async function syncNombaDataPlans(
 
   let fetched = 0
   const counts = { created: 0, updated: 0, skipped: 0 }
+  const keptKeys = new Set<string>()
 
   for (const telco of Object.keys(NOMBA_TELCO_NETWORK_LABEL)) {
     const res = await fetchWithRetry(
@@ -1587,8 +1589,14 @@ export async function syncNombaDataPlans(
       )
       if (existing) counts.updated++
       else counts.created++
+      keptKeys.add(`${network}\u0000${planCode}`)
     }
   }
+
+  // Any existing nomba "data" mapping not returned by this sync is a plan
+  // Nomba no longer offers - permanently delete it so it stops showing
+  // anywhere in the admin UI / cost router.
+  await prunePlanMappings("data", "nomba", keptKeys, nativeDB)
 
   return { fetched, ...counts }
 }
@@ -1602,6 +1610,7 @@ export async function syncNombaCablePlans(
 
   let fetched = 0
   const counts = { created: 0, updated: 0, skipped: 0 }
+  const keptKeys = new Set<string>()
 
   for (const [cableTvType, network] of Object.entries(NOMBA_CABLE_TYPE_LABEL)) {
     const res = await fetchWithRetry(
@@ -1645,8 +1654,13 @@ export async function syncNombaCablePlans(
       )
       if (existing) counts.updated++
       else counts.created++
+      keptKeys.add(`${network}\u0000${planCode}`)
     }
   }
+
+  // Same permanent-delete-of-stale-rows behavior as syncNombaDataPlans, for
+  // the "cable" service type.
+  await prunePlanMappings("cable", "nomba", keptKeys, nativeDB)
 
   return { fetched, ...counts }
 }

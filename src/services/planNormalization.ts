@@ -453,7 +453,11 @@ export function parsePlanIdentity(
 ): ParsedPlanIdentity {
   const normalizedNetwork = normalizeNetworkOrBiller(networkOrBiller)
   const category = extractCategory(rawLabel)
-  const validityDays = extractValidityDays(rawLabel)
+  // Nomba labels cable plans like "GOTV_JINJA_E36". "_" counts as a word
+  // character, so the \b tier patterns below never matched inside them and
+  // the plans were hidden from the buy page. Cable only: data needs "cg_lite".
+  const cableText = rawLabel.replace(/_/g, " ")
+  const validityDays = extractValidityDays(serviceType === "cable" ? cableText : rawLabel)
 
   if (serviceType === "data") {
     const bundleTag = extractBundleTag(rawLabel)
@@ -501,9 +505,9 @@ export function parsePlanIdentity(
     // DSTV_NUMERIC_CODE_MAP above) — checked first, since a bare
     // numeric label like "dstv79" contains no text the word-pattern
     // CABLE_TIER_PATTERNS below could ever match anyway.
-    const cableTier = extractDstvNumericCode(rawLabel, normalizedNetwork) ?? extractCableTier(rawLabel, normalizedNetwork)
-    const cableAddon = extractCableAddon(rawLabel, normalizedNetwork)
-    const cableDelivery = extractCableDelivery(rawLabel, normalizedNetwork, cableTier)
+    const cableTier = extractDstvNumericCode(rawLabel, normalizedNetwork) ?? extractCableTier(cableText, normalizedNetwork)
+    const cableAddon = extractCableAddon(cableText, normalizedNetwork)
+    const cableDelivery = extractCableDelivery(cableText, normalizedNetwork, cableTier)
     const confident = cableTier !== null || cableAddon !== null
     return { networkOrBiller: normalizedNetwork, sizeMB: null, validityDays, category, cableTier, cableAddon, cableDelivery, planFamily: null, bundleTag: null, confident }
   }

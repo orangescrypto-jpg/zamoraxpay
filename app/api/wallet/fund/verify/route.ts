@@ -7,12 +7,13 @@
 // itself if the webhook hasn't landed yet.
 //
 // Two callers today:
-//   1. The funding=complete redirect flow (Korapay/Paystack).
-//   2. The Nomba bank-transfer panel's "I've made the transfer"
-//      polling - same endpoint, because the polling logic (backoff,
-//      stop-on-success) is identical; only the verify-against-provider
-//      call differs, and that is branched here on the pending funding
-//      attempt's recorded provider, not hardcoded.
+//   1. The funding=complete redirect flow (Korapay/Paystack/Nomba -
+//      every provider uses the hosted-checkout redirect model now).
+//   2. The abandoned-tab reconcile check for the same flow - same
+//      endpoint, because the polling logic (backoff, stop-on-success)
+//      is identical; only the verify-against-provider call differs,
+//      and that is branched here on the pending funding attempt's
+//      recorded provider, not hardcoded.
 //
 // Safe to call repeatedly: creditWallet() is idempotent per
 // `reference`, and each provider's verify path uses the exact same

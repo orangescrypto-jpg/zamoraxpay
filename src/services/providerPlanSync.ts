@@ -1569,7 +1569,12 @@ export async function syncInlomaxPlans(
     const serviceId = String(plan.serviceID ?? "")
     const board = String(plan.type ?? "").toUpperCase()
     const costKobo = Math.round(parseInlomaxCurrency(plan.amount) * 100)
-    const pinType = classifyExamPinType(`${plan.type ?? ""} ${plan.label ?? ""}`)
+    // Inlomax sends only the board name ("WAEC", "NECO", "NABTEB"), which the
+    // classifier cannot read, so every exam pin was skipped. Their listed prices
+    // are at result-checker level, far below exam registration.
+    const pinType =
+      classifyExamPinType(`${plan.type ?? ""} ${plan.label ?? ""}`) ??
+      (["WAEC", "NECO", "NABTEB"].includes(board) ? "result_checker" : null)
     if (!serviceId || !board || !pinType || Number.isNaN(costKobo) || costKobo <= 0) {
       skipped++
       continue

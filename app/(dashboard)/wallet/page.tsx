@@ -7,25 +7,12 @@ import { useSearchParams, useRouter } from "next/navigation"
 import { createClient } from "@/src/services/providers/supabase/client"
 import { formatNaira } from "@/lib/utils"
 import { getJSON, setJSON } from "@/lib/storage"
-import { Check, Copy, Eye, EyeOff, Landmark, ShieldCheck } from "lucide-react"
+import { Eye, EyeOff, ShieldCheck } from "lucide-react"
 import { AmountChips } from "@/components/ui/amount-chips"
 import { FundConfirmDialog } from "@/components/dashboard/FundConfirmDialog"
 import { PullToRefresh } from "@/components/shared/PullToRefresh"
 
 const QUICK_AMOUNTS = [50000, 100000, 200000, 500000] // kobo
-
-// Nomba Virtual Account funding: when the fund route responds with a
-// virtualAccount (no authorizationUrl), the page renders this "Bank
-// Transfer" panel instead of redirecting to a hosted checkout. The
-// user copies the account details, transfers from their banking app,
-// and the wallet is credited automatically (webhook first, verify
-// polling as the safety net).
-interface VirtualAccountFunding {
-  accountNumber: string
-  bankName: string
-  accountName: string
-  reference: string
-}
 
 // Lets the user pick which enabled payment provider to fund with,
 // instead of the backend silently auto-selecting one (previously
@@ -40,7 +27,7 @@ interface FundingProviderOption {
 const PROVIDER_DISPLAY_LABEL: Record<string, string> = {
   korapay: "Card / Bank (Korapay)",
   paystack: "Card / Bank (Paystack)",
-  nomba: "Bank Transfer (Nomba)",
+  nomba: "Card / Bank (Nomba)",
 }
 
 // Cache-first: wallet balance is the most-visited screen and the most
@@ -73,8 +60,6 @@ function WalletPageInner() {
   const [error, setError] = useState<string | null>(null)
   const [verifyStatus, setVerifyStatus] = useState<"idle" | "checking" | "success" | "failed">("idle")
   const [confirmFund, setConfirmFund] = useState(false)
-  const [vaFunding, setVaFunding] = useState<VirtualAccountFunding | null>(null)
-  const [copiedField, setCopiedField] = useState<string | null>(null)
   const [providerOptions, setProviderOptions] = useState<FundingProviderOption[]>([])
   const [selectedProvider, setSelectedProvider] = useState<string>("")
   const [providersError, setProvidersError] = useState<string | null>(null)
@@ -123,9 +108,8 @@ function WalletPageInner() {
   }, [retryCount])
 
   // Load the list of currently enabled payment providers so the user
-  // can pick which one to fund with (e.g. Nomba bank transfer vs
-  // Korapay hosted checkout) instead of the backend always picking
-  // automatically.
+  // can pick which one to fund with (e.g. Korapay vs Nomba Checkout)
+  // instead of the backend always picking automatically.
   useEffect(() => {
     let cancelled = false
 
@@ -249,59 +233,6 @@ function WalletPageInner() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // Bank Transfer panel polling (Nomba Virtual Account funding): while
-  // the panel is open, poll fund/verify for the panel's reference  - 
-  // the webhook usually credits first, this catches the case where it
-  // is delayed or misconfigured. Gentle cadence (bank transfers take
-  // minutes, not seconds), hard stop after ~10 minutes so a tab left
-  // idle overnight never burns data; the server-side reconcile check
-  // above and the reconciliation cron cover the rest. Mirrors the
-  // poll-verify pattern of the funding=complete effect at the top of
-  // this file (and hooks/useOrderStatusPolling.ts).
-  useEffect(() => {
-    if (!vaFunding?.reference) return
-
-    let cancelled = false
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const MAX_POLLS = 40 // 40 x 15s = 10 minutes
-
-    async function poll(attempt: number) {
-      try {
-        const headers = await getAuthHeader()
-        const res = await fetch(`/api/wallet/fund/verify?reference=${encodeURIComponent(vaFunding!.reference)}`, { headers })
-        const data = await res.json().catch(() => ({}))
-        if (cancelled) return
-
-        if (res.ok && data.status === "success") {
-          setVerifyStatus("success")
-          if (typeof data.newBalanceKobo === "number") setBalanceKobo(data.newBalanceKobo)
-          setVaFunding(null)
-          return
-        }
-        // "pending" = no transfer landed yet, keep waiting. "failed"
-        // = reference/VA lookup problem (configuration), stop polling
-        // and surface the generic failure banner instead.
-        if (data.status === "failed") {
-          setVerifyStatus("failed")
-          return
-        }
-      } catch {
-        if (cancelled) return
-      }
-
-      if (attempt < MAX_POLLS) {
-        timer = setTimeout(() => { void poll(attempt + 1) }, 15_000)
-      }
-    }
-
-    poll(0)
-    return () => {
-      cancelled = true
-      if (timer) clearTimeout(timer)
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [vaFunding?.reference])
-
   async function handleFund() {
     setError(null)
     const amountKobo = Math.round(parseFloat(amount) * 100)
@@ -327,21 +258,8 @@ function WalletPageInner() {
         return
       }
 
-      // Branch 1: Nomba Virtual Account model - no redirect exists.
-      // Show the dedicated bank account and start polling for the
-      // credit instead of navigating away.
-      if (data.virtualAccount?.accountNumber && typeof data.reference === "string") {
-        setVaFunding({
-          accountNumber: String(data.virtualAccount.accountNumber),
-          bankName: String(data.virtualAccount.bankName ?? ""),
-          accountName: String(data.virtualAccount.accountName ?? ""),
-          reference: data.reference,
-        })
-        setAmount("")
-        return
-      }
-
-      // Branch 2: hosted-checkout model (Korapay/Paystack) - redirect.
+      // Hosted-checkout redirect model - all providers (Korapay,
+      // Paystack, Nomba Checkout) return an authorizationUrl.
       if (typeof data.authorizationUrl !== "string" || !data.authorizationUrl) {
         setError("The payment provider did not return a checkout link. Please try again.")
         return
@@ -363,27 +281,6 @@ function WalletPageInner() {
     })
   }
 
-  // Copy-to-clipboard for the Bank Transfer panel fields, with a brief
-  // "Copied" tick. Falls back to a plain text selection prompt when the
-  // async clipboard API is unavailable (older browsers, some webviews).
-  async function copyVaField(field: string, value: string) {
-    try {
-      await navigator.clipboard.writeText(value)
-    } catch {
-      try {
-        const el = document.createElement("textarea")
-        el.value = value
-        document.body.appendChild(el)
-        el.select()
-        document.execCommand("copy")
-        document.body.removeChild(el)
-      } catch {
-        return
-      }
-    }
-    setCopiedField(field)
-    setTimeout(() => setCopiedField((current) => (current === field ? null : current)), 2000)
-  }
   return (
     <PullToRefresh onRefresh={async () => { setRetryCount((c) => c + 1) }}>
     <div className="container max-w-md py-8">
@@ -425,69 +322,6 @@ function WalletPageInner() {
       </div>
 
       {balanceError && <div role="alert" className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/40 p-3 text-sm text-amber-900 dark:text-amber-100"><span>{balanceError}</span><button type="button" onClick={() => void loadBalance()} className="font-semibold underline underline-offset-2">Retry balance</button></div>}
-
-      {vaFunding && (
-        <div className="mb-6 rounded-2xl border border-border bg-card p-5 shadow-sm" aria-live="polite">
-          <div className="mb-3 flex items-center gap-2">
-            <Landmark className="h-5 w-5 text-primary" />
-            <h3 className="font-heading font-semibold text-secondary">Bank Transfer</h3>
-          </div>
-          <p className="mb-4 text-sm text-muted-foreground">
-            Transfer any amount to this dedicated account any time. Your wallet is credited automatically
-            the moment the transfer lands.
-          </p>
-          <div className="space-y-2">
-            <div className="flex items-center justify-between rounded-lg border border-border px-3 py-2">
-              <div>
-                <p className="text-xs text-muted-foreground">Bank</p>
-                <p className="text-sm font-semibold text-secondary">{vaFunding.bankName || "Nomba"}</p>
-              </div>
-            </div>
-            <div className="flex items-center justify-between rounded-lg border border-border px-3 py-2">
-              <div className="min-w-0">
-                <p className="text-xs text-muted-foreground">Account number</p>
-                <p className="truncate font-mono text-lg font-bold tracking-wide text-secondary">{vaFunding.accountNumber}</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => void copyVaField("accountNumber", vaFunding.accountNumber)}
-                className="ml-3 flex shrink-0 items-center gap-1 rounded-md bg-primary px-2.5 py-1.5 text-xs font-semibold text-primary-foreground"
-                aria-label="Copy account number"
-              >
-                {copiedField === "accountNumber" ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                {copiedField === "accountNumber" ? "Copied" : "Copy"}
-              </button>
-            </div>
-            <div className="flex items-center justify-between rounded-lg border border-border px-3 py-2">
-              <div className="min-w-0">
-                <p className="text-xs text-muted-foreground">Account name</p>
-                <p className="truncate text-sm font-semibold text-secondary">{vaFunding.accountName || "ZamoraxPay Customer"}</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => void copyVaField("accountName", vaFunding.accountName || "ZamoraxPay Customer")}
-                className="ml-3 flex shrink-0 items-center gap-1 rounded-md bg-muted px-2.5 py-1.5 text-xs font-semibold text-secondary"
-                aria-label="Copy account name"
-              >
-                {copiedField === "accountName" ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                {copiedField === "accountName" ? "Copied" : "Copy"}
-              </button>
-            </div>
-          </div>
-          <div className="mt-4 flex items-center gap-2 rounded-lg bg-blue-50 px-3 py-2 text-xs text-blue-700 dark:bg-blue-950/40 dark:text-blue-300">
-            <span className="inline-block h-2 w-2 animate-pulse rounded-full bg-blue-500" aria-hidden="true" />
-            Waiting for your transfer. You can leave this page once it goes through, we will credit your
-            wallet automatically.
-          </div>
-          <button
-            type="button"
-            onClick={() => setVaFunding(null)}
-            className="mt-3 w-full rounded-xl border border-border py-2.5 text-sm font-semibold text-secondary hover:bg-muted dark:text-foreground"
-          >
-            Done
-          </button>
-        </div>
-      )}
 
       <h2 className="mb-3 font-heading font-semibold text-secondary">Fund your wallet</h2>
 

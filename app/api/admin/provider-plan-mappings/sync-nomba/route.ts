@@ -28,7 +28,22 @@ export async function POST(req: NextRequest) {
     const cableResult = await syncNombaCablePlans(auth.uid, credentials)
     await reconcilePricingFromMappings("data", auth.uid)
     await reconcilePricingFromMappings("cable", auth.uid)
-    return NextResponse.json({ success: true, data: dataResult, cable: cableResult })
+    // Both service types synced in one click, so the response flattens
+    // data+cable into ONE PlanSyncResult-shaped summary — the admin
+    // page's generic sync card (syncProvider("nomba")) reads
+    // fetched/created/updated/skipped/deleted off the top level and
+    // wouldn't see them nested under data/cable. The per-service
+    // breakdown stays available under the data/cable keys.
+    return NextResponse.json({
+      success: true,
+      fetched: dataResult.fetched + cableResult.fetched,
+      created: dataResult.created + cableResult.created,
+      updated: dataResult.updated + cableResult.updated,
+      skipped: dataResult.skipped + cableResult.skipped,
+      deleted: dataResult.deleted + cableResult.deleted,
+      data: dataResult,
+      cable: cableResult,
+    })
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Sync failed" },

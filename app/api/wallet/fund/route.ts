@@ -1,7 +1,10 @@
 // app/api/wallet/fund/route.ts
-// Initializes a wallet-funding payment. Picks the highest-priority
-// enabled payment provider (Korapay first per admin config, falling
-// back to Paystack, then Nomba) - never hardcoded here.
+// Initializes a wallet-funding payment. The client may pass a
+// `provider` key (e.g. "korapay" or "nomba") to choose which enabled
+// provider to use - see the `provider` select the funding UI now
+// shows. When no provider is specified (or the requested one isn't
+// enabled), falls back to looping through providers in admin-configured
+// priority order, same as before.
 //
 // RESPONSE SHAPE BRANCHING (Nomba): the loop below no longer assumes
 // every provider's initialize() returns an authorizationUrl. Korapay/
@@ -43,7 +46,7 @@ export async function POST(req: NextRequest) {
   if (!auth.ok) return auth.error
 
   try {
-    const { amountKobo } = await req.json()
+    const { amountKobo, provider: requestedProviderKey } = await req.json()
     if (!amountKobo || amountKobo < 10000) {
       // Minimum ₦100 funding, matches typical gateway minimums
       return NextResponse.json({ error: "Minimum funding amount is ₦100" }, { status: 400 })
@@ -64,12 +67,30 @@ export async function POST(req: NextRequest) {
     const reference = `ZPWF-${randomUUID()}`
     const email = user.email
 
-    // Try providers in priority order until one initializes successfully.
-    // (Funding initialization, unlike VTU purchase, is safe to attempt
+    // If the user picked a specific provider in the funding UI, try
+    // only that one (as long as it's actually enabled) - we don't want
+    // to silently fall back to a different gateway than the one they
+    // selected, e.g. a user choosing "Bank Transfer (Nomba)" ending up
+    // redirected to a Korapay hosted checkout instead. Otherwise, fall
+    // back to the previous behavior: try providers in admin-configured
+    // priority order until one initializes successfully. (Funding
+    // initialization, unlike VTU purchase, is safe to attempt
     // sequentially the same way - no float is spent until the user
     // actually completes payment on the provider's page or makes their
     // bank transfer.)
-    for (const provider of providers) {
+    const orderedProviders =
+      typeof requestedProviderKey === "string" && requestedProviderKey
+        ? providers.filter((p) => p.providerKey === requestedProviderKey)
+        : providers
+
+    if (orderedProviders.length === 0 && typeof requestedProviderKey === "string" && requestedProviderKey) {
+      return NextResponse.json(
+        { error: "The selected payment method is not currently available. Please choose another." },
+        { status: 400 },
+      )
+    }
+
+    for (const provider of orderedProviders) {
       const adapter = getPaymentAdapter(provider.providerKey)
       if (!adapter) continue
 

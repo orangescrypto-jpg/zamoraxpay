@@ -17,7 +17,6 @@
 
 import { korapayAdapter } from "@/src/services/providers/payment/korapay"
 import { nombaAdapter } from "@/src/services/providers/payment/nomba"
-import { d1Query } from "@/lib/d1"
 import { getPaymentProviderCredentials } from "@/src/services/config"
 import { creditWallet } from "@/src/services/wallet"
 import { recordFundingSource, extractKorapayFundingSource } from "@/src/services/fundingSource"
@@ -88,17 +87,18 @@ export async function verifyKorapayFundingAndCredit(
 }
 
 /**
- * Nomba variant: verifies a bank-transfer funding attempt by scanning
- * the user's dedicated virtual account for inflows since the attempt
- * was created (see nombaAdapter.verify for why a VA transfer cannot be
- * looked up by our reference the way a Korapay charge can). Credits
- * each uncredited inflow with the exact same reference the Nomba
- * webhook uses (ZPWF-NOMBA-<sessionId>), so the two paths can never
+ * Nomba variant: verifies a checkout funding attempt by OUR reference -
+ * identical to the Korapay flow now that wallet funding runs through
+ * Nomba Checkout (the reference was sent as orderReference at
+ * initialize, and nombaAdapter.verify looks it up with
+ * idType=ORDER_REFERENCE). Credits with the exact same reference the
+ * Nomba webhook uses when it recovers our orderReference from the
+ * payload (ZPWF-NOMBA-<reference>), so the two paths can never
  * double-credit each other.
  *
  * The webhook remains the PRIMARY crediting path for Nomba (it fires
- * the moment the transfer lands, even with no tab open); this function
- * is what the bank-transfer panel's polling and the abandoned-tab
+ * the moment the payment lands, even with no tab open); this function
+ * is what the funding=complete redirect verify and the abandoned-tab
  * reconcile check call so the wallet updates without waiting for or
  * trusting the webhook alone.
  */
@@ -118,23 +118,13 @@ export async function verifyNombaFundingAndCredit(
     return { status: "failed" }
   }
 
-  const details = (result.raw ?? {}) as { alreadyCredited?: boolean; sessionId?: string }
-
-  // Every inflow for this attempt is already credited (typically: the
-  // webhook got there first). Report the current balance, credit
-  // nothing.
-  if (details.alreadyCredited) {
-    const wallet = await d1Query("SELECT balance_kobo FROM wallets WHERE user_id = ?", [userId]).catch(() => null)
-    const balance = wallet?.results?.[0]?.balance_kobo
-    return typeof balance === "number" ? { status: "success", newBalanceKobo: balance } : { status: "pending" }
-  }
-
   if (!result.amountKobo || !result.providerReference) {
     return { status: "pending" }
   }
 
   // Same reference format the Nomba webhook handler uses for the same
-  // transfer (eventId === sessionId), so this is idempotent against it.
+  // payment (it passes the recovered ZPWF reference as its eventId), so
+  // this is idempotent against it.
   const eventReference = `ZPWF-NOMBA-${result.providerReference}`
 
   const { newBalanceKobo } = await creditWallet({
@@ -152,10 +142,23 @@ export async function verifyNombaFundingAndCredit(
     console.error(`[${source}] Failed to mark pending funding resolved (non-fatal):`, reference, err),
   )
 
-  // Nomba's VA transaction LIST response exposes the sender's name and
-  // bank but not their account number (the webhook payload is the only
-  // place the payer's accountNumber appears), so no funding source is
-  // recordable on this path - the webhook records it instead.
+  // Funding source (the withdrawal guardrail's source of truth): Nomba's
+  // checkout transaction response exposes the PAYER's account details
+  // under transferDetails on bank-transfer payments
+  // (originatorAccountNumber/originatorAccountName). Card payments have
+  // no account number in the traditional sense - nothing identifiable,
+  // exactly like Korapay card charges, so nothing is recorded.
+  const transferDetails = (result.raw as any)?.data?.transferDetails
+  const originatorAccountNumber =
+    typeof transferDetails?.originatorAccountNumber === "string" ? transferDetails.originatorAccountNumber : ""
+  recordFundingSource(
+    userId,
+    "nomba",
+    originatorAccountNumber
+      ? { accountNumber: originatorAccountNumber, accountName: transferDetails?.originatorAccountName }
+      : null,
+  ).catch((err) => console.error(`[${source}] Funding source recording failed:`, err))
+
   awardDepositBonusForFunding({
     userId,
     depositAmountKobo: result.amountKobo,

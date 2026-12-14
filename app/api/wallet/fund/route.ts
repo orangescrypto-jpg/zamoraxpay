@@ -90,6 +90,12 @@ export async function POST(req: NextRequest) {
       )
     }
 
+    // Each provider's own failure reason, collected so the final 502 says
+    // WHY initialization failed (e.g. "nomba: Nomba credentials not
+    // configured: need accountId, clientId and clientSecret..." or a
+    // token-issue 401) instead of leaving the user with an opaque dead end.
+    const failures: string[] = []
+
     for (const provider of orderedProviders) {
       const adapter = getPaymentAdapter(provider.providerKey)
       if (!adapter) continue
@@ -116,6 +122,15 @@ export async function POST(req: NextRequest) {
         },
         credentials,
       )
+
+      if (!result.success) {
+        // Log AND collect the provider's own reason - this is what makes
+        // "picked Nomba, nothing happened" diagnosable from the funding
+        // UI alone instead of requiring server-log access.
+        console.error(`[wallet/fund] ${provider.providerKey} initialize failed: ${result.message}`)
+        failures.push(`${provider.providerKey}: ${result.message}`)
+        continue
+      }
 
       if (result.success) {
         // Best-effort: if this write fails, the payment can still be
@@ -158,7 +173,14 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    return NextResponse.json({ error: "Unable to initialize payment with any available provider" }, { status: 502 })
+    // Append each provider's own failure reason so the funding UI shows
+    // the actual cause (credentials missing, token rejected, VA creation
+    // declined, ...) rather than an unactionable generic message.
+    const detail = failures.length > 0 ? ` (${failures.join("; ")})` : ""
+    return NextResponse.json(
+      { error: `Unable to initialize payment with any available provider${detail}` },
+      { status: 502 },
+    )
   } catch (err) {
     return NextResponse.json({ error: err instanceof Error ? err.message : "Wallet funding failed" }, { status: 500 })
   }

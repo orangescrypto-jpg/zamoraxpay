@@ -2,7 +2,7 @@
 // Abandoned-tab safety net for wallet funding.
 //
 // The existing fund/verify route only runs when the user lands back
-// on /wallet?funding=complete&reference=... — i.e. when Korapay's
+// on /wallet?funding=complete&reference=... - i.e. when Korapay's
 // checkout page actually redirects them. If a user closes or abandons
 // that tab before the redirect happens (e.g. they pay via bank
 // transfer, copy the account number, switch to their banking app, and
@@ -14,8 +14,15 @@
 // This route is the fix: called on a NORMAL /wallet page load (no
 // query params needed), it looks up the signed-in user's own
 // unresolved funding attempts from pending_wallet_fundings and
-// actively re-verifies each one against Korapay — same underlying
-// logic as fund/verify, just not gated behind the redirect.
+// actively re-verifies each one against the provider that owns the
+// attempt - same underlying logic as fund/verify, just not gated
+// behind the redirect.
+//
+// Nomba attempts are checked the same way: the user's dedicated
+// virtual account is scanned for inflows since the attempt was created
+// (verifyNombaFundingAndCredit), so a transfer made from a banking app
+// - with the ZamoraxPay tab long closed - still gets credited here if
+// the webhook ever fails to arrive.
 //
 // Cheap to call often: with no pending references, this is a single
 // indexed SELECT. Idempotent per the same guarantees as fund/verify
@@ -24,7 +31,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { requireAuth } from "@/lib/auth-server"
 import { listPendingWalletFundings } from "@/src/services/pendingWalletFundings"
-import { verifyKorapayFundingAndCredit } from "@/src/services/walletFundingVerification"
+import { verifyKorapayFundingAndCredit, verifyNombaFundingAndCredit } from "@/src/services/walletFundingVerification"
 
 export async function GET(req: NextRequest) {
   const auth = await requireAuth(req)
@@ -39,22 +46,28 @@ export async function GET(req: NextRequest) {
   let newBalanceKobo: number | undefined
 
   // Sequential, not Promise.all: these are rare (a handful at most per
-  // user) and each one calls out to Korapay's API — no need to burst
+  // user) and each one calls out to a provider's API - no need to burst
   // several outbound requests at once for what's a background check.
   for (const funding of pending) {
-    // Only Korapay has a verify-by-reference path wired up today.
-    // Paystack-initiated pending fundings are left for a future pass
-    // rather than silently mis-handled here.
-    if (funding.provider !== "korapay") continue
-
+    // Only providers with a verify-by-reference path wired up are
+    // checked here. Paystack-initiated pending fundings are left for a
+    // future pass rather than silently mis-handled.
     try {
-      const result = await verifyKorapayFundingAndCredit(auth.uid, funding.reference, "reconcile-abandoned-tab")
-      if (result.status === "success") {
-        creditedCount++
-        newBalanceKobo = result.newBalanceKobo
+      if (funding.provider === "korapay") {
+        const result = await verifyKorapayFundingAndCredit(auth.uid, funding.reference, "reconcile-abandoned-tab")
+        if (result.status === "success") {
+          creditedCount++
+          newBalanceKobo = result.newBalanceKobo
+        }
+      } else if (funding.provider === "nomba") {
+        const result = await verifyNombaFundingAndCredit(auth.uid, funding.reference, "reconcile-abandoned-tab")
+        if (result.status === "success") {
+          creditedCount++
+          newBalanceKobo = result.newBalanceKobo
+        }
       }
     } catch (err) {
-      // One bad reference (e.g. a transient Korapay API error) should
+      // One bad reference (e.g. a transient provider API error) should
       // not stop the rest of the user's pending references from being
       // checked.
       console.error("[wallet/fund/reconcile] Verify failed for reference, continuing:", funding.reference, err)

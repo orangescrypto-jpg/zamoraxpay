@@ -1,5 +1,6 @@
 // src/services/paymentWebhook.ts
-// Shared processing for payment-provider webhooks (Korapay + Paystack).
+// Shared processing for payment-provider webhooks (Korapay + Paystack +
+// Nomba).
 //
 // WHY THIS EXISTS
 // The old handlers did:   1. INSERT event into payment_webhook_events
@@ -36,7 +37,12 @@ import type { FundingSourceDetails } from "@/src/services/fundingSource"
 import { awardDepositBonusForFunding } from "@/src/services/depositBonus"
 import { applyKorapayChargeForFunding } from "@/src/services/korapayCharge"
 
-export type PaymentProviderKey = "korapay" | "paystack"
+// Note: Nomba is part of this union but takes a different ROAD into it  - 
+// its webhook route resolves the userId by looking up the receiving
+// virtual account number in user_virtual_accounts (Nomba VA transfers
+// carry no metadata.userId), then calls this function exactly like the
+// other two. See app/api/wallet/webhooks/nomba/route.ts.
+export type PaymentProviderKey = "korapay" | "paystack" | "nomba"
 
 export interface FundingWebhookInput {
   provider: PaymentProviderKey

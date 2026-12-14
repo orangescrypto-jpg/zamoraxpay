@@ -103,8 +103,17 @@ export interface FeatureFlag {
   isEnabled: boolean
 }
 
-export type VtuProviderKey = "cheapdatahub" | "pairgate" | "vtpass" | "vtung" | "vtugate" | "connectbridge"
-export type PaymentProviderKey = "korapay" | "paystack"
+export type VtuProviderKey =
+  | "cheapdatahub"
+  | "pairgate"
+  | "vtpass"
+  | "vtung"
+  | "vtugate"
+  | "connectbridge"
+  | "clubkonnect"
+  | "inlomax"
+  | "nomba"
+export type PaymentProviderKey = "korapay" | "paystack" | "nomba"
 
 export interface VtuProviderConfig {
   providerKey: VtuProviderKey

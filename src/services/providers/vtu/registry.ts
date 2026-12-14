@@ -17,6 +17,7 @@ import { vtugateAdapter } from "@/src/services/providers/vtu/vtugate"
 import { connectbridgeAdapter } from "@/src/services/providers/vtu/connectbridge"
 import { clubkonnectAdapter } from "@/src/services/providers/vtu/clubkonnect"
 import { inlomaxAdapter } from "@/src/services/providers/vtu/inlomax"
+import { nombaAdapter } from "@/src/services/providers/vtu/nomba"
 
 export const VTU_PROVIDER_REGISTRY: Record<string, IVtuProviderAdapter> = {
   cheapdatahub: cheapdatahubAdapter,
@@ -27,6 +28,7 @@ export const VTU_PROVIDER_REGISTRY: Record<string, IVtuProviderAdapter> = {
   connectbridge: connectbridgeAdapter,
   clubkonnect: clubkonnectAdapter,
   inlomax: inlomaxAdapter,
+  nomba: nombaAdapter,
 }
 
 export function getVtuAdapter(providerKey: string): IVtuProviderAdapter | null {

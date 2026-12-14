@@ -33,6 +33,17 @@
 -- database that doesn't already have vtu_orders et al.; on an existing
 -- deployed D1, run the CREATE TABLE statement for vtu_webhook_events
 -- (copy it from this file) by hand once.
+--
+-- The Nomba integration (2026-12) adds a brand-NEW table,
+-- user_virtual_accounts (one dedicated Nomba virtual account per user
+-- for wallet funding - see src/services/providers/payment/nomba.ts),
+-- plus 'nomba' seed rows in payment_provider_configs and
+-- vtu_provider_configs. On an existing deployed D1 the seeds take
+-- effect via INSERT OR IGNORE when this file is re-run, but the table
+-- itself follows the same "run the CREATE TABLE by hand once" rule as
+-- vtu_webhook_events above - or just execute the one-time copy in
+-- migrations/2026-12-user-virtual-accounts.sql, which contains exactly
+-- that statement.
 -- =====================================================================
 
 
@@ -88,7 +99,7 @@ CREATE INDEX IF NOT EXISTS idx_wallet_tx_user ON wallet_transactions(user_id);
 CREATE INDEX IF NOT EXISTS idx_wallet_tx_reference ON wallet_transactions(reference);
 
 -- Records which bank account a user funded their wallet FROM. Captured
--- from the Korapay/Paystack webhook payload when available. This is
+-- from the Korapay/Paystack/Nomba webhook payload when available. This is
 -- the guardrail source of truth for withdrawals: a withdrawal's
 -- destination account must match an account that appears here for
 -- that user — you can only withdraw to a bank account you've actually
@@ -100,12 +111,44 @@ CREATE TABLE IF NOT EXISTS funding_source_accounts (
   account_name      TEXT,
   bank_name         TEXT,
   bank_code         TEXT,
-  provider          TEXT NOT NULL,     -- 'korapay' | 'paystack'
+  provider          TEXT NOT NULL,     -- 'korapay' | 'paystack' | 'nomba'
   first_seen_at     TEXT NOT NULL DEFAULT (datetime('now')),
   last_seen_at      TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 CREATE INDEX IF NOT EXISTS idx_funding_source_user ON funding_source_accounts(user_id, account_number);
+
+-- One dedicated Nomba virtual account (NUBAN) per user, created on the
+-- user's first wallet-funding attempt (or whenever they open the fund
+-- panel) and reused for every later funding. This is the "static/reusable
+-- VA" model (Option 1 in the Nomba integration design): money transferred
+-- to this account at any time gets webhooked by Nomba (payment_success,
+-- receiving account = account_number) and credited to the owning user's
+-- wallet. That is why the Nomba webhook resolves the user by LOOKUP ON
+-- THIS TABLE's account_number, not by a reference/metadata field like
+-- the Korapay/Paystack hosted-checkout flows do. See
+-- src/services/providers/payment/nomba.ts and
+-- app/api/wallet/webhooks/nomba/route.ts.
+--
+-- UNIQUE(user_id, provider) keeps exactly one active Nomba VA per user;
+-- provider_account_reference is Nomba's own accountRef (the reference WE
+-- assigned when creating the account), used to re-fetch/reconcile the
+-- account against Nomba's API.
+CREATE TABLE IF NOT EXISTS user_virtual_accounts (
+  id                TEXT PRIMARY KEY,
+  user_id           TEXT NOT NULL REFERENCES users(id),
+  provider          TEXT NOT NULL,            -- 'nomba'
+  account_number    TEXT NOT NULL,
+  account_name      TEXT,
+  bank_name         TEXT,
+  bank_code         TEXT,
+  provider_account_reference TEXT,            -- Nomba's own account/customer ID
+  is_active         INTEGER NOT NULL DEFAULT 1,
+  created_at        TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE(user_id, provider)
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_va_account_number ON user_virtual_accounts(account_number);
 
 -- Withdrawal requests. Only 'funded' and 'referral_bonus' wallet
 -- balance is withdrawable (tracked via wallet_transactions.type, not
@@ -136,13 +179,13 @@ CREATE TABLE IF NOT EXISTS withdrawals (
 CREATE INDEX IF NOT EXISTS idx_withdrawals_user ON withdrawals(user_id);
 CREATE INDEX IF NOT EXISTS idx_withdrawals_status ON withdrawals(status);
 
--- Idempotency ledger for Korapay/Paystack webhooks. Every incoming
+-- Idempotency ledger for Korapay/Paystack/Nomba webhooks. Every incoming
 -- webhook event ID is recorded here BEFORE processing; if it already
 -- exists, the handler short-circuits and returns success without
 -- reprocessing (prevents double wallet credit on provider retries).
 CREATE TABLE IF NOT EXISTS payment_webhook_events (
   id                TEXT PRIMARY KEY,      -- provider's event/transaction ID
-  provider          TEXT NOT NULL,         -- 'korapay' | 'paystack'
+  provider          TEXT NOT NULL,         -- 'korapay' | 'paystack' | 'nomba'
   event_type        TEXT NOT NULL,
   payload           TEXT NOT NULL,         -- raw JSON payload, for audit/replay
   processed_at      TEXT NOT NULL DEFAULT (datetime('now'))
@@ -725,7 +768,17 @@ INSERT OR IGNORE INTO vtu_provider_configs (provider_key, label, is_enabled, pri
   ('vtpass',       'VTpass',       0, 3, '["airtime","data","cable","electricity","exam_pin","betting"]'),
   ('vtung',        'VTU.ng',       0, 4, '["airtime","data","cable","electricity"]'),
   ('vtugate',      'VTUGate',      0, 5, '["airtime","data","cable","electricity","exam_pin","international_topup"]'),
-  ('connectbridge','ConnectBridge',0, 6, '["airtime","data"]');
+  ('connectbridge','ConnectBridge',0, 6, '["airtime","data"]'),
+  -- Nomba (2026-12): bill-payment catalog verified against
+  -- developer.nomba.com - airtime (/v2/bill/topup), data
+  -- (/v2/bill/data), cable TV (/v2/bill/cabletv), electricity
+  -- (/v2/bill/electricity) and betting (/v2/bill/betting). NO exam-pin,
+  -- ePIN or international top-up products exist on Nomba's API, so they
+  -- are deliberately not listed - supports_services is what stops the
+  -- router from ever sending those to Nomba. Keep this array exactly in
+  -- sync with nombaAdapter.supportsServices in
+  -- src/services/providers/vtu/nomba.ts.
+  ('nomba',        'Nomba',        0, 9, '["airtime","data","cable","electricity","betting"]');
 
 
 -- =====================================================================
@@ -734,7 +787,15 @@ INSERT OR IGNORE INTO vtu_provider_configs (provider_key, label, is_enabled, pri
 
 INSERT OR IGNORE INTO payment_provider_configs (provider_key, label, is_enabled, priority) VALUES
   ('korapay',  'Korapay (bank transfer / virtual account)', 0, 1),
-  ('paystack', 'Paystack (card fallback)',                  0, 2);
+  ('paystack', 'Paystack (card fallback)',                  0, 2),
+  -- Nomba (2026-12): wallet funding via dedicated per-user Virtual
+  -- Accounts (NOT hosted checkout). Left disabled until the admin
+  -- enters live credentials (accountId, clientId, clientSecret) in the
+  -- Admin Panel and registers the webhook URL
+  -- https://<your-domain>/api/wallet/webhooks/nomba on the Nomba
+  -- dashboard (Developer > Webhook Setup) with a signature key. See
+  -- src/services/providers/payment/nomba.ts.
+  ('nomba',    'Nomba (virtual account bank transfer)',     0, 3);
 
 
 -- =====================================================================

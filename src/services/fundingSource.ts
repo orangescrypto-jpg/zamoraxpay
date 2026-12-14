@@ -1,11 +1,11 @@
 // src/services/fundingSource.ts
 // Service abstraction layer — records which bank account a user
-// funded their wallet FROM (captured from Korapay/Paystack webhook
+// funded their wallet FROM (captured from Korapay/Paystack/Nomba webhook
 // payloads). This is the source of truth for the withdrawal
 // guardrail: a user may only withdraw to an account that appears
 // here for their own user id.
 //
-// Korapay and Paystack expose the paying customer's bank account
+// Korapay, Paystack and Nomba expose the paying customer's bank account
 // differently depending on the payment channel (bank transfer vs
 // card), and sometimes don't expose it at all (e.g. a card payment
 // has no "account number" in the traditional sense) — this function
@@ -22,9 +22,11 @@ export interface FundingSourceDetails {
   bankCode?: string
 }
 
+export type FundingSourceProvider = "korapay" | "paystack" | "nomba"
+
 export async function recordFundingSource(
   userId: string,
-  provider: "korapay" | "paystack",
+  provider: FundingSourceProvider,
   details: FundingSourceDetails | null,
   nativeDB?: any,
 ): Promise<void> {
@@ -114,5 +116,33 @@ export function extractPaystackFundingSource(payload: any): FundingSourceDetails
     accountName: auth?.sender_name ?? auth?.account_name,
     bankName: auth?.sender_bank ?? auth?.bank,
     bankCode: auth?.bank_code ?? auth?.sort_code,
+  }
+}
+
+/**
+ * Extracts identifiable bank account details from a Nomba payment_success
+ * webhook payload, if present.
+ *
+ * Nomba's payment_success payload (verified against
+ * https://developer.nomba.com/docs/api-basics/webhook, December 2026)
+ * puts the PAYING customer's originating account under `data.customer`:
+ *
+ *   "customer": { "bankCode": "305", "senderName": "JOHN GRASS",
+ *                 "bankName": "Paycom (Opay)", "accountNumber": "8168912345" }
+ *
+ * The RECEIVING side (our user's virtual account) lives under
+ * data.transaction.aliasAccountNumber - that field is used for user
+ * resolution in the webhook route, NOT here.
+ */
+export function extractNombaFundingSource(payload: any): FundingSourceDetails | null {
+  const customer = payload?.data?.customer
+  const accountNumber = customer?.accountNumber
+  if (!accountNumber) return null
+
+  return {
+    accountNumber,
+    accountName: customer?.senderName,
+    bankName: customer?.bankName,
+    bankCode: customer?.bankCode,
   }
 }

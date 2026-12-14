@@ -45,6 +45,7 @@ import {
 } from "@/src/services/providerPlanMappings"
 import { canonicalPlanKey, parsePlanIdentity } from "@/src/services/planNormalization"
 import { updateVtuProviderConfig } from "@/src/services/config"
+import { buildNombaAuthHeaders } from "@/src/services/providers/nomba-auth"
 
 // Every sync function below calls a provider's HTTP API and expects
 // JSON back. When a provider is down, the base URL is wrong, or the
@@ -1488,4 +1489,164 @@ export async function syncInlomaxPlans(
   }
 
   return { fetched, created, updated, skipped, airtimeServiceIdsSynced }
+}
+
+// ============================================================================
+// Nomba (December 2026)
+// ============================================================================
+// Nomba's data bundles and cable TV packages are genuine per-item
+// catalogs, so they sync into provider_plan_mappings the same way as
+// every other plan-coded provider — that mapping table is what lets the
+// cost-based router consider Nomba when picking the cheapest provider
+// per plan (see the provider_plan_mappings comment in schema.sql).
+// Verified endpoint shapes (developer.nomba.com, December 2026):
+//   GET /v1/bill/data-plan/{telco}    -> data: [{ plan, amount (NAIRA), productId }]
+//     telco is lowercase mtn | glo | airtel | 9mobile. The docs warn the
+//     catalog changes at any time — sync live, never hardcode.
+//   GET /v2/bill/cableTvProduct?cableTvType={dstv|gotv|startimes|showmax}
+//                                     -> data: [{ productId, subScriptionType, amount (NAIRA) }]
+//     productId is what the /v2/bill/cabletv purchase call wants.
+// Electricity is NOT synced: Nomba's electricity endpoint has no plan
+// catalog (just disco lookup + pay-per-amount), same non-catalog shape
+// as every other provider's electricity — it stays configured via
+// pricing_rules. Betting likewise has no plan catalog.
+// Auth is the shared Nomba OAuth2 client-credentials helper
+// (src/services/providers/nomba-auth.ts) reading the VTU provider's
+// credentials_json (accountId/clientId/clientSecret) exactly like the
+// vtu/nomba.ts adapter does.
+
+const NOMBA_TELCO_NETWORK_LABEL: Record<string, string> = {
+  mtn: "MTN",
+  glo: "Glo",
+  airtel: "Airtel",
+  "9mobile": "9mobile",
+}
+
+// Same convention as the VTU adapter's resolveCableTvType — Nomba's own
+// cableTvType values, mapped to the biller labels the rest of the
+// platform stores in network_or_biller.
+const NOMBA_CABLE_TYPE_LABEL: Record<string, string> = {
+  dstv: "DSTV",
+  gotv: "GOTV",
+  startimes: "StarTimes",
+  showmax: "Showmax",
+}
+
+export async function syncNombaDataPlans(
+  adminUserId: string,
+  credentials: Record<string, string | undefined> = {},
+  nativeDB?: any,
+): Promise<PlanSyncResult> {
+  const auth = await buildNombaAuthHeaders(credentials)
+
+  let fetched = 0
+  const counts = { created: 0, updated: 0, skipped: 0 }
+
+  for (const telco of Object.keys(NOMBA_TELCO_NETWORK_LABEL)) {
+    const res = await fetchWithRetry(
+      `${auth.baseUrl}/v1/bill/data-plan/${telco}`,
+      { method: "GET", headers: auth.headers },
+      { retries: 3, timeoutMs: 15_000, retryUnsafe: false },
+    )
+    const json = await parseJsonOrThrow(res, "Nomba", `data-plan/${telco}`)
+    const plans: any[] = Array.isArray(json?.data) ? json.data : []
+    const network = NOMBA_TELCO_NETWORK_LABEL[telco]
+
+    for (const entry of plans) {
+      fetched++
+      const productId = String(entry?.productId ?? "")
+      const priceNaira = Number(entry?.amount)
+      const label = typeof entry?.plan === "string" ? entry.plan : ""
+      const costKobo = Math.round(priceNaira * 100)
+      if (!productId || Number.isNaN(costKobo) || costKobo <= 0 || !label) {
+        counts.skipped++
+        continue
+      }
+      // plan label (e.g. "20MB -> 1Day (N50)") -> our canonical plan
+      // code, so the same real-world plan synced from another provider
+      // can merge on the same pricing_rules row.
+      const planCode = canonicalizedPlanCode(label, network, "data")
+      if (isNumericJunkPlanCode(planCode)) {
+        counts.skipped++
+        continue
+      }
+      const existing = await findMappingByNaturalKey("data", network, planCode, "nomba", nativeDB)
+      await upsertPlanMapping(
+        {
+          id: existing?.id,
+          serviceType: "data",
+          networkOrBiller: network,
+          planCode,
+          providerKey: "nomba",
+          providerPlanId: productId,
+          providerCostKobo: costKobo,
+          providerPlanLabel: label,
+        },
+        adminUserId,
+        nativeDB,
+      )
+      if (existing) counts.updated++
+      else counts.created++
+    }
+  }
+
+  return { fetched, ...counts }
+}
+
+export async function syncNombaCablePlans(
+  adminUserId: string,
+  credentials: Record<string, string | undefined> = {},
+  nativeDB?: any,
+): Promise<PlanSyncResult> {
+  const auth = await buildNombaAuthHeaders(credentials)
+
+  let fetched = 0
+  const counts = { created: 0, updated: 0, skipped: 0 }
+
+  for (const [cableTvType, network] of Object.entries(NOMBA_CABLE_TYPE_LABEL)) {
+    const res = await fetchWithRetry(
+      `${auth.baseUrl}/v2/bill/cableTvProduct?cableTvType=${encodeURIComponent(cableTvType)}`,
+      { method: "GET", headers: auth.headers },
+      { retries: 3, timeoutMs: 15_000, retryUnsafe: false },
+    )
+    const json = await parseJsonOrThrow(res, "Nomba", `cableTvProduct?cableTvType=${cableTvType}`)
+    const plans: any[] = Array.isArray(json?.data) ? json.data : []
+
+    for (const entry of plans) {
+      fetched++
+      const productId = String(entry?.productId ?? "")
+      const priceNaira = Number(entry?.amount)
+      // subScriptionType is Nomba's plan label (e.g. "DSTV_STARTER_E36").
+      const label = typeof entry?.subScriptionType === "string" ? entry.subScriptionType : ""
+      const costKobo = Math.round(priceNaira * 100)
+      if (!productId || Number.isNaN(costKobo) || costKobo <= 0 || !label) {
+        counts.skipped++
+        continue
+      }
+      const planCode = canonicalizedPlanCode(label, network, "cable")
+      if (isNumericJunkPlanCode(planCode)) {
+        counts.skipped++
+        continue
+      }
+      const existing = await findMappingByNaturalKey("cable", network, planCode, "nomba", nativeDB)
+      await upsertPlanMapping(
+        {
+          id: existing?.id,
+          serviceType: "cable",
+          networkOrBiller: network,
+          planCode,
+          providerKey: "nomba",
+          providerPlanId: productId,
+          providerCostKobo: costKobo,
+          providerPlanLabel: label,
+        },
+        adminUserId,
+        nativeDB,
+      )
+      if (existing) counts.updated++
+      else counts.created++
+    }
+  }
+
+  return { fetched, ...counts }
 }

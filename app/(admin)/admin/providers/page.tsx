@@ -113,6 +113,8 @@ export default function AdminProvidersPage() {
       "This one UserID + APIKey pair authenticates every ClubKonnect service (Airtime, Data, Cable TV, Electricity, Betting, ePIN) - there's nothing separate to enter per service.",
     inlomax:
       "One API Key authenticates every Inlomax service. Your webhook URL for Inlomax is set separately on their own dashboard (inlomax.com/app/developer), not here - paste your ZamoraxPay webhook endpoint there, pointing at /api/webhooks/inlomax.",
+    nomba:
+      "Nomba uses OAuth2, not a single API key: accountId, clientId and clientSecret all come from your Nomba dashboard (Developer > API Keys). The same credentials power wallet funding (virtual accounts) AND bill vending, and are stored separately for the two provider rows below. The Webhook Signature Key is the extra key you set when registering the webhook URL on Nomba's dashboard (Developer > Webhook Setup) - it is NOT one of the three API keys.",
   }
 
   const VTU_CRED_FIELDS: Record<string, { key: string; label: string; secret?: boolean; placeholder?: string }[]> = {
@@ -154,17 +156,44 @@ export default function AdminProvidersPage() {
       { key: "baseUrl", label: "Base URL (leave blank for default)", placeholder: "https://inlomax.com/api" },
       { key: "testMode", label: "Test Mode (\"true\" or \"false\")", placeholder: "false" },
     ],
+    nomba: [
+      { key: "accountId", label: "Account ID", placeholder: "890022ce-bae0-45c1-9b9d-ee7872e6ca27" },
+      { key: "clientId", label: "Client ID", secret: true },
+      { key: "clientSecret", label: "Client Secret", secret: true },
+      { key: "baseUrl", label: "Base URL (leave blank for default)", placeholder: "https://api.nomba.com" },
+    ],
   }
   // Neither Korapay nor Paystack has a separate "webhook secret" - both
   // sign webhooks with this same Secret Key. A webhookSecret field used
   // to be shown here, but nothing in either adapter reads it anymore, so
   // it was removed to stop admins saving a value that does nothing.
-  const PAYMENT_CRED_FIELDS: { key: string; label: string; secret?: boolean; placeholder?: string }[] = [
-    { key: "secretKey", label: "Secret Key", secret: true },
-  ]
+  // Nomba is the exception that proved the rule: its webhook signature
+  // key IS a separate dashboard-configured value, and its API uses an
+  // OAuth2 accountId/clientId/clientSecret triple instead of one secret
+  // key - so payment providers now get a per-provider field list just
+  // like the VTU ones above.
+  const PAYMENT_CRED_NOTES: Record<string, string> = {
+    nomba: VTU_CRED_NOTES.nomba,
+  }
+
+  const PAYMENT_CRED_FIELDS: Record<string, { key: string; label: string; secret?: boolean; placeholder?: string }[]> = {
+    korapay: [{ key: "secretKey", label: "Secret Key", secret: true }],
+    paystack: [{ key: "secretKey", label: "Secret Key", secret: true }],
+    nomba: [
+      { key: "accountId", label: "Account ID", placeholder: "890022ce-bae0-45c1-9b9d-ee7872e6ca27" },
+      { key: "clientId", label: "Client ID", secret: true },
+      { key: "clientSecret", label: "Client Secret", secret: true },
+      { key: "webhookSignatureKey", label: "Webhook Signature Key", secret: true },
+      { key: "baseUrl", label: "Base URL (leave blank for default)", placeholder: "https://api.nomba.com" },
+    ],
+  }
 
   function fieldsFor(type: "vtu" | "payment", key: string) {
-    return type === "vtu" ? (VTU_CRED_FIELDS[key] ?? [{ key: "apiKey", label: "API Key", secret: true }]) : PAYMENT_CRED_FIELDS
+    const fallback = type === "vtu"
+      ? [{ key: "apiKey", label: "API Key", secret: true }]
+      : [{ key: "secretKey", label: "Secret Key", secret: true }]
+    const map = type === "vtu" ? VTU_CRED_FIELDS : PAYMENT_CRED_FIELDS
+    return map[key] ?? fallback
   }
 
   async function openVtuCredsEditor(p: VtuProvider) {
@@ -378,6 +407,11 @@ export default function AdminProvidersPage() {
             {editingCreds.type === "vtu" && VTU_CRED_NOTES[editingCreds.key] && (
               <p className="mb-3 rounded-md bg-muted/40 p-2 text-xs text-muted-foreground">
                 {VTU_CRED_NOTES[editingCreds.key]}
+              </p>
+            )}
+            {editingCreds.type === "payment" && PAYMENT_CRED_NOTES[editingCreds.key] && (
+              <p className="mb-3 rounded-md bg-muted/40 p-2 text-xs text-muted-foreground">
+                {PAYMENT_CRED_NOTES[editingCreds.key]}
               </p>
             )}
             {credsLoading ? (

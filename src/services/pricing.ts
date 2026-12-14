@@ -226,9 +226,16 @@ export async function listPlans(
   )
   const mappingRows = (mappingResult.results ?? []).filter((r: any) => planCodeSet.has(r.plan_code))
 
-  // Only plan_codes that have NO mappings at all skip the liveness
-  // check (nothing to check — same as before). Plan codes WITH
-  // mappings must have at least one mapped provider currently enabled.
+  // Plan codes WITH mappings must have at least one mapped provider
+  // currently enabled, or they're hidden (every provider that can
+  // fulfil them is toggled off). Plan codes with NO mappings at all
+  // are removed/stale products when the rest of the network is
+  // mapping-managed (a sync pruned their last mapping) — showing those
+  // would let a customer buy something no mapped provider can deliver;
+  // they're hidden too. Only on a network with NO mappings whatsoever
+  // (an entirely hand-priced setup sold via the router's best-effort
+  // fallback) do unmapped rules keep showing, which is what keeps
+  // fully-manual pricing working.
   const planCodesWithMappings = new Set(mappingRows.map((r: any) => r.plan_code))
   const planCodesWithLiveProvider = new Set(
     mappingRows.filter((r: any) => activeProviderKeys.has(r.provider_key)).map((r: any) => r.plan_code),
@@ -238,7 +245,7 @@ export async function listPlans(
 
   const finalPlans: CustomerPlan[] = rows
     .filter((row: any) => {
-      if (!planCodesWithMappings.has(row.plan_code)) return true // unmapped plan — no liveness signal to check
+      if (!planCodesWithMappings.has(row.plan_code)) return planCodesWithMappings.size === 0
       return planCodesWithLiveProvider.has(row.plan_code)
     })
     // Customer-facing safety net (see isCleanPlanCode in

@@ -374,6 +374,15 @@ export async function prunePlanMappings(
   // evidence would be wrong, so prune nothing (the next run that
   // actually sees plans does the pruning).
   if (keptNaturalKeys.size === 0) return 0
+  // Writes normalize network and plan_code, so the kept keys must go through
+  // the same steps. Comparing raw keys ("GOTV") with stored ones ("GOtv")
+  // deleted rows the sync had only just written.
+  const kept = new Set<string>()
+  for (const key of keptNaturalKeys) {
+    const [network, planCode] = key.split("\u0000")
+    const normalizedPlanCode = canonicalPlanKey(planCode, network, serviceType).planCode
+    kept.add(`${normalizeNetworkOrBiller(network)}\u0000${normalizedPlanCode}`)
+  }
   const res = await d1Query(
     `SELECT id, network_or_biller, plan_code FROM provider_plan_mappings
      WHERE service_type = ? AND provider_key = ?`,
@@ -383,7 +392,7 @@ export async function prunePlanMappings(
   const staleIds: string[] = []
   for (const row of (res.results ?? []) as any[]) {
     const key = `${row.network_or_biller}\u0000${row.plan_code}`
-    if (!keptNaturalKeys.has(key)) staleIds.push(row.id)
+    if (!kept.has(key)) staleIds.push(row.id)
   }
   if (staleIds.length === 0) return 0
   const statements = staleIds.map((id) => ({
@@ -412,15 +421,20 @@ export async function prunePlanMappingsForBiller(
   nativeDB?: any,
 ): Promise<number> {
   if (keptPlanCodes.size === 0) return 0
+  // Same normalization as the write path (see prunePlanMappings).
+  const normalizedNetwork = normalizeNetworkOrBiller(networkOrBiller)
+  const kept = new Set(
+    [...keptPlanCodes].map((code) => canonicalPlanKey(code, normalizedNetwork, serviceType).planCode),
+  )
   const res = await d1Query(
     `SELECT id, plan_code FROM provider_plan_mappings
      WHERE service_type = ? AND provider_key = ? AND network_or_biller = ?`,
-    [serviceType, providerKey, networkOrBiller],
+    [serviceType, providerKey, normalizedNetwork],
     nativeDB,
   )
   const staleIds: string[] = []
   for (const row of (res.results ?? []) as any[]) {
-    if (!keptPlanCodes.has(String(row.plan_code))) staleIds.push(row.id)
+    if (!kept.has(String(row.plan_code))) staleIds.push(row.id)
   }
   if (staleIds.length === 0) return 0
   const statements = staleIds.map((id) => ({

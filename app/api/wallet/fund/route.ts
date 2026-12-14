@@ -6,32 +6,22 @@
 // enabled), falls back to looping through providers in admin-configured
 // priority order, same as before.
 //
-// RESPONSE SHAPE BRANCHING (Nomba): the loop below no longer assumes
-// every provider's initialize() returns an authorizationUrl. Korapay/
-// Paystack use the hosted-checkout redirect model and do; Nomba's
-// Virtual Account model does not - its initialize() puts the user's
-// dedicated bank account details into result.raw.virtualAccount
-// instead (see src/services/providers/payment/nomba.ts). The route
-// branches on exactly that: an authorizationUrl produces the redirect
-// response, a virtualAccount produces
-//   { provider: "nomba", virtualAccount: { accountNumber, bankName,
-//     accountName }, reference }
-// which the funding UI renders as a "Bank Transfer" panel with a
-// copy-to-clipboard affordance and a polling "I've made the transfer"
-// state instead of a redirect. Callers must branch on
-// `virtualAccount` / `authorizationUrl` presence, not on provider key.
+// ALL enabled providers use the hosted-checkout redirect model now:
+// Korapay, Paystack, AND Nomba (wallet funding runs through Nomba's
+// Checkout product - POST /v1/checkout/order, see
+// src/services/providers/payment/nomba.ts; the earlier Virtual-Account
+// build is gone because that product is not enabled on the Nomba
+// account). Every successful initialize() therefore returns an
+// authorizationUrl and the route responds with
+//   { provider, authorizationUrl, reference }
+// for all of them - no provider-specific response branching anymore.
 //
 // Also records the attempt in pending_wallet_fundings BEFORE handing
-// the user off to the provider's checkout page (or, for Nomba, before
-// they go make the transfer). This is what lets
+// the user off to the provider's checkout page. This is what lets
 // GET /api/wallet/fund/reconcile (called on a plain /wallet page load,
 // not just the funding=complete redirect) find and re-verify a payment
 // whose tab the user closed or abandoned before the redirect ever
-// happened - see migrations/2026-10-pending-wallet-fundings.sql. The
-// insert runs for the VA flow too, even though there is no redirect:
-// the reference is what Nomba's verify-by-reference path (nombaAdapter
-// .verify) resolves, for both the funding panel's polling and the
-// abandoned-tab reconcile check.
+// happened - see migrations/2026-10-pending-wallet-fundings.sql.
 
 import { NextRequest, NextResponse } from "next/server"
 import { randomUUID } from "crypto"
@@ -39,7 +29,6 @@ import { requireAuth } from "@/lib/auth-server"
 import { d1Query } from "@/lib/db"
 import { getActivePaymentProviders, getPaymentProviderCredentials } from "@/src/services/config"
 import { getPaymentAdapter } from "@/src/services/providers/payment/registry"
-import type { NombaVirtualAccountDetails } from "@/src/services/providers/payment/nomba"
 
 export async function POST(req: NextRequest) {
   const auth = await requireAuth(req)
@@ -70,8 +59,8 @@ export async function POST(req: NextRequest) {
     // If the user picked a specific provider in the funding UI, try
     // only that one (as long as it's actually enabled) - we don't want
     // to silently fall back to a different gateway than the one they
-    // selected, e.g. a user choosing "Bank Transfer (Nomba)" ending up
-    // redirected to a Korapay hosted checkout instead. Otherwise, fall
+    // selected, e.g. a user choosing Paystack ending up redirected to
+    // a Korapay hosted checkout instead. Otherwise, fall
     // back to the previous behavior: try providers in admin-configured
     // priority order until one initializes successfully. (Funding
     // initialization, unlike VTU purchase, is safe to attempt
@@ -115,8 +104,10 @@ export async function POST(req: NextRequest) {
             // ZamoraxPay's transactions in the dashboard, and - more
             // importantly - is checked by our webhook handler so a
             // Marketplace event never gets processed as a ZamoraxPay one.
-            // (Nomba's VA model has no metadata at all; its webhook
-            // resolves the user by receiving account number instead.)
+            // For Nomba the adapter forwards userId+site as
+            // customerId/orderMetaData on the checkout order (echoed in
+            // webhooks per Nomba's create-order docs), which is what its
+            // webhook handler resolves the paying user from.
             site: process.env.NEXT_PUBLIC_SITE_TAG || "zamoraxpay.com.ng",
           },
         },
@@ -149,22 +140,8 @@ export async function POST(req: NextRequest) {
           console.error("[wallet/fund] Failed to record pending funding (non-fatal):", reference, err)
         }
 
-        // Branch 1: Nomba (Virtual Account model) - no redirect exists.
-        // Hand the dedicated account details back for display instead.
-        const virtualAccount = (result.raw as { virtualAccount?: NombaVirtualAccountDetails } | undefined)?.virtualAccount
-        if (!result.authorizationUrl && virtualAccount?.accountNumber) {
-          return NextResponse.json({
-            provider: provider.providerKey,
-            virtualAccount: {
-              accountNumber: virtualAccount.accountNumber,
-              bankName: virtualAccount.bankName,
-              accountName: virtualAccount.accountName,
-            },
-            reference,
-          })
-        }
-
-        // Branch 2: hosted-checkout model (Korapay/Paystack).
+        // Hosted-checkout redirect model - all providers (Korapay,
+        // Paystack, Nomba Checkout) return an authorizationUrl.
         return NextResponse.json({
           provider: provider.providerKey,
           authorizationUrl: result.authorizationUrl,

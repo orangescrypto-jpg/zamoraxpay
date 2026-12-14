@@ -1,383 +1,422 @@
-// src/services/pricingReconcile.ts
-// Service abstraction layer - pricing reconciliation.
+// src/services/pricing.ts
+// Service abstraction layer — pricing.
 //
-// This is the piece that keeps provider_plan_mappings (synced costs)
-// and pricing_rules (what the customer pays) in agreement, without an
-// admin manually typing a price every time a plan is synced or a
-// general fee changes.
-//
-// Call reconcilePricingFromMappings(serviceType) after:
-//   1. Any provider sync for that service_type finishes (a new plan
-//      appeared, or an existing plan's cost changed).
-//   2. An admin saves a pricing_policies row for that service_type
-//      (the general fee itself changed).
-//
-// What it does, per distinct (network_or_biller, plan_code) under
-// that service_type:
-//   - Finds every LIVE provider_plan_mappings row for that plan -
-//     "live" meaning both is_active on the mapping AND the provider is
-//     currently enabled in vtu_provider_configs (see
-//     getLivePlanProviderOptions in providerPlanMappings.ts, cheapest-
-//     first) - the exact same source the VTU router uses at purchase
-//     time, so pricing and routing always agree on who's actually in
-//     the running, and toggling a provider off takes effect on both at
-//     once.
-//   - Prices off selectPricingBasis(options) - NOT the cheapest.
-//     1 live provider: that provider's cost. 2+: one below the
-//     highest (the priciest with exactly 2 providers; the second-
-//     priciest with 3+). This bounds the loss on a fallback order
-//     instead of pricing at the cheapest and eating the full gap.
-//   - If no pricing_rules row exists yet for that plan, creates one,
-//     auto_priced = 1, priced from the basis cost + the service's
-//     policy fees.
-//   - If a pricing_rules row exists and auto_priced = 1, recalculates
-//     retail/wholesale/convenience from the CURRENT basis cost +
-//     CURRENT policy fees and overwrites it.
-//   - If a pricing_rules row exists and auto_priced = 0 (an admin
-//     manually edited this specific plan - a bonus price, a special
-//     margin, whatever), this plan is skipped entirely. Nothing here
-//     ever touches a manually-priced row. Use resetPlanToAutoPricing
-//     to hand a plan back to this system.
-//   - REMOVAL PASS: a pricing_rules row whose plan no longer has ANY
-//     active provider_plan_mappings row (under this service_type) is
-//     DELETED. This is what makes a sync's removals actually disappear
-//     everywhere: syncs hard-DELETE pruned mappings (see
-//     prunePlanMappings in providerPlanMappings.ts), and without this
-//     pass the plan's customer-facing price row would linger with
-//     is_active = 1 forever - still rendering on the buy pages via
-//     listPlans/lookupPrice (both read pricing_rules, not mappings)
-//     and still sitting in the admin pricing list, for a product no
-//     provider can fulfil anymore. Only reconcile-owned rows
-//     (auto_priced = 1) are removed - a manually-priced row is never
-//     touched (the principle above; the admin deletes it by hand if
-//     they want it gone, and listPlans' read-time filter already keeps
-//     unmapped plans off the buy pages). If the plan ever comes back
-//     in a provider's catalog, the next sync's reconcile pass simply
-//     re-creates the pricing row from current costs.
-//
-// Convenience fee is FOLDED into the final retail/wholesale price
-// (per the admin's explicit choice), not stored as a separate
-// pricing_rules.convenience_fee_kobo add-on for auto-priced rows -
-// that column is left at 0 for rows this function prices, so
-// pricing.ts's existing "+ convenience_fee_kobo" addition at
-// lookup/listPlans time stays a no-op for them and the number the
-// admin configured is the number the customer sees, not two fees
-// stacked. Manually-overridden (auto_priced = 0) rows are untouched
-// and may still use that column however the admin set it by hand.
+// Every price a user sees or is charged comes from here, reading
+// admin-editable pricing_rules in D1 — never hardcoded in a checkout
+// route. Admin can adjust retail/wholesale prices or fees per
+// network/biller at any time without a redeploy.
 
-import { d1Query, d1Batch } from "@/lib/d1"
+import { d1Query } from "@/lib/d1"
 import { randomUUID } from "crypto"
 import type { VtuServiceType } from "@/src/types"
-import { getPricingPolicy, applyFee, type PricingBasisStrategy } from "@/src/services/pricingPolicies"
+import { getActiveVtuProviders } from "@/src/services/config"
+import { canonicalPlanKey, normalizeNetworkOrBiller, isCleanPlanCode } from "@/src/services/planNormalization"
+import { getPricingPolicy, applyFee } from "@/src/services/pricingPolicies"
 
-export interface ReconcileResult {
-  scanned: number
-  created: number
-  updated: number
-  skippedManual: number
-  skippedNoCost: number
-  /** pricing_rules rows deleted because their plan lost its last active mapping. */
-  removedOrphaned: number
-}
+// Services where the customer names their own amount instead of
+// picking a fixed plan — no pricing_rules row will ever exist for
+// these (plan_code is null), so their fee comes straight from the
+// pricing_policies convenience fee instead.
+const FLEXIBLE_AMOUNT_SERVICES = new Set<VtuServiceType>(["airtime", "electricity", "betting"])
 
-// The provider cost basis a plan's customer price is built from. The
-// router ALWAYS tries cheapest-live-provider first, regardless of
-// this setting - this only controls what the customer is CHARGED, so
-// a normal successful (cheapest-provider) order keeps a cushion
-// instead of zero margin, and the loss on a fallback order is capped
-// by design rather than open-ended.
-//
-// strategy is the admin's per-service_type choice (pricing_policies.
-// pricing_basis_strategy), picked on the Pricing Policies screen:
-//   - "cheapest" -> always the cheapest live provider's cost. Best
-//     margin on a normal order, but a fallback order can lose money
-//     (customer was charged for the cheapest, provider that actually
-//     fulfilled was pricier).
-//   - "highest"  -> always the priciest live provider's cost. Never
-//     loses money on any fallback, but a normal (cheapest-provider)
-//     order carries the biggest cushion - most conservative, least
-//     competitive price shown to the customer.
-//   - "default"  -> (unchanged from the original behavior)
-//       - 1 live provider  -> that provider's cost (nothing to hedge
-//         against - there's no fallback that could ever happen).
-//       - 2 live providers -> the pricier of the two (which, with
-//         exactly two, is also "one below the highest" - same rule,
-//         same result).
-//       - 3+ live providers -> one below the highest (second-most-
-//         expensive), NOT the average and NOT the cheapest. This
-//         bounds the worst case (router falls all the way to the
-//         priciest provider) to just the gap between the two priciest
-//         options, while still pricing well below the priciest
-//         provider itself for every more-likely outcome.
-function selectPricingBasis(
-  options: { providerKey: string; providerCostKobo: number }[],
-  strategy: PricingBasisStrategy,
-): { providerCostKobo: number; providerKey: string; basisRank: "only" | "cheapest" | "highest" | "second-cheapest-of-two" | "second-highest" } {
-  // options arrives cheapest-first (see getLivePlanProviderOptions).
-  const n = options.length
-  if (n === 1) {
-    return { providerCostKobo: options[0].providerCostKobo, providerKey: options[0].providerKey, basisRank: "only" }
-  }
-  if (strategy === "cheapest") {
-    return { providerCostKobo: options[0].providerCostKobo, providerKey: options[0].providerKey, basisRank: "cheapest" }
-  }
-  if (strategy === "highest") {
-    const highest = options[n - 1]
-    return { providerCostKobo: highest.providerCostKobo, providerKey: highest.providerKey, basisRank: "highest" }
-  }
-  // "default" - index n-2 is "one below the highest" for any n >= 2 -
-  // for n === 2 that IS the highest (index 1), matching the explicit
-  // two-provider rule; for n >= 3 it's the second-most-expensive.
-  const basis = options[n - 2]
-  return {
-    providerCostKobo: basis.providerCostKobo,
-    providerKey: basis.providerKey,
-    basisRank: n === 2 ? "second-cheapest-of-two" : "second-highest",
-  }
-}
-
-export async function reconcilePricingFromMappings(
+// pricing_rules.plan_code is nullable (flat services like airtime have
+// none) — only normalize when a plan_code is actually present, so
+// null stays null rather than becoming a stringified fallback.
+function normalizedPlanCodeOrNull(
+  planCode: string | null,
+  networkOrBiller: string,
   serviceType: VtuServiceType,
-  adminUserId: string,
-  nativeDB?: any,
-): Promise<ReconcileResult> {
-  const policy = await getPricingPolicy(serviceType, nativeDB)
-  if (!policy) {
-    throw new Error(
-      `No pricing policy configured for "${serviceType}" - add one in migrations before reconciling.`,
-    )
-  }
+): string | null {
+  if (planCode === null) return null
+  return canonicalPlanKey(planCode, networkOrBiller, serviceType).planCode
+}
 
-  // Every distinct plan this service_type currently has ANY active
-  // provider cost for. This is deliberately sourced from
-  // provider_plan_mappings, not pricing_rules - a brand-new plan that
-  // was just synced and has no pricing_rules row yet MUST show up
-  // here so it gets created, not skipped.
-  const distinctPlansResult = await d1Query(
-    `SELECT DISTINCT network_or_biller, plan_code FROM provider_plan_mappings
-     WHERE service_type = ? AND is_active = 1`,
-    [serviceType],
+export interface PricingLookupResult {
+  found: boolean
+  baseAmountKobo: number // what we pay the VTU provider
+  chargeAmountKobo: number // what we charge the user (base + fee, at their tier's price)
+  convenienceFeeKobo: number
+  tierUsed: "retail" | "wholesale"
+}
+
+export async function lookupPrice(
+  serviceType: VtuServiceType,
+  networkOrBiller: string,
+  planCode: string | null,
+  userTier: "retail" | "reseller",
+  requestedAmountKobo?: number, // used for flexible-amount services like airtime/electricity
+  nativeDB?: any,
+): Promise<PricingLookupResult> {
+  const normalizedNetwork = normalizeNetworkOrBiller(networkOrBiller)
+  const normalizedPlanCode = normalizedPlanCodeOrNull(planCode, normalizedNetwork, serviceType)
+  const result = await d1Query(
+    `SELECT * FROM pricing_rules
+     WHERE service_type = ? AND network_or_biller = ? AND is_active = 1
+       AND (plan_code = ? OR (plan_code IS NULL AND ? IS NULL))
+     LIMIT 1`,
+    [serviceType, normalizedNetwork, normalizedPlanCode, normalizedPlanCode],
     nativeDB,
   )
-  const distinctPlans: { network_or_biller: string; plan_code: string }[] = distinctPlansResult.results ?? []
 
-  const result: ReconcileResult = { scanned: 0, created: 0, updated: 0, skippedManual: 0, skippedNoCost: 0, removedOrphaned: 0 }
+  const rule = result.results?.[0]
 
-  // Everything below used to be 3–4 sequential D1 round-trips PER
-  // PLAN (getLivePlanProviderOptions re-querying provider_plan_mappings
-  // AND vtu_provider_configs from scratch every iteration, plus a
-  // pricing_rules SELECT, plus the UPDATE/INSERT) - fine for exam_pin's
-  // handful of plans, but on data (hundreds of plans across 4+
-  // networks × every size/validity/category) that serialized loop
-  // routinely blew past the serverless function's execution time
-  // limit, killing the request mid-flight and returning the
-  // platform's own timeout error page instead of ever reaching our
-  // JSON response (the "Unexpected token 'A', is not valid JSON"
-  // error the admin saw is that failure mode, not a real save
-  // failure). Fetching the three shared inputs ONCE up front, then
-  // running the remaining per-plan writes concurrently, turns N*3-4
-  // sequential round-trips into ~3 fixed ones + N concurrent ones.
-  const [allMappingsResult, activeProviders, existingRulesResult] = await Promise.all([
-    d1Query(
-      `SELECT * FROM provider_plan_mappings
-       WHERE service_type = ? AND is_active = 1
-       ORDER BY provider_cost_kobo ASC`,
-      [serviceType],
-      nativeDB,
-    ),
-    (async () => {
-      const { getActiveVtuProviders } = await import("@/src/services/config")
-      return getActiveVtuProviders(serviceType, nativeDB)
-    })(),
-    d1Query(
-      `SELECT id, network_or_biller, plan_code, auto_priced FROM pricing_rules
-       WHERE service_type = ?`,
-      [serviceType],
-      nativeDB,
-    ),
-  ])
+  // Flexible-amount services (airtime, electricity, betting) don't have
+  // a fixed plan price — the user names the amount, and we apply the
+  // convenience fee from pricing_policies on top of it. This never
+  // goes through pricing_rules: reconcile is sourced from
+  // provider_plan_mappings and keyed by plan_code, and these services
+  // pass plan_code = null, so no pricing_rules row is ever created for
+  // them — falling through to "convenienceFeeKobo: 0" unconditionally
+  // (the old behavior) silently dropped the fee for every purchase.
+  if (!rule) {
+    if (requestedAmountKobo) {
+      const tierUsed = userTier === "reseller" ? "wholesale" : "retail"
+      let convenienceFeeKobo = 0
+      if (FLEXIBLE_AMOUNT_SERVICES.has(serviceType)) {
+        const policy = await getPricingPolicy(serviceType, nativeDB)
+        if (policy) {
+          convenienceFeeKobo = applyFee(requestedAmountKobo, policy.convenienceFeeType, policy.convenienceFeeValue)
+        }
+      }
+      return {
+        found: true,
+        baseAmountKobo: requestedAmountKobo,
+        chargeAmountKobo: requestedAmountKobo + convenienceFeeKobo,
+        convenienceFeeKobo,
+        tierUsed,
+      }
+    }
+    return { found: false, baseAmountKobo: 0, chargeAmountKobo: 0, convenienceFeeKobo: 0, tierUsed: "retail" }
+  }
 
+  const tierUsed = userTier === "reseller" ? "wholesale" : "retail"
+  const priceKobo = tierUsed === "wholesale" ? rule.wholesale_price_kobo : rule.retail_price_kobo
+
+  return {
+    found: true,
+    baseAmountKobo: rule.retail_price_kobo, // approx. provider cost basis for margin tracking
+    chargeAmountKobo: priceKobo + rule.convenience_fee_kobo,
+    convenienceFeeKobo: rule.convenience_fee_kobo,
+    tierUsed,
+  }
+}
+
+export interface CustomerPlan {
+  planCode: string
+  priceKobo: number
+}
+
+// A group of sibling plans — same size + validity + network, different
+// category (standard/awoof/gifting/cg/...) — shown to the customer as
+// ONE line ("110MB - 1 day — from ₦107") with the category choice
+// exposed as sub-options rather than hidden. Categories are kept as
+// separate plan_codes deliberately (see planNormalization.ts): they can
+// have different provider-side activation behavior, so auto-picking
+// across them on fallback would risk silently delivering a different
+// product than the one the customer saw. Grouping here is display-only
+// — purchaseFlow still charges and routes by the exact planCode the
+// customer picks, never substitutes a sibling behind their back.
+export interface CustomerPlanGroup {
+  groupKey: string // size+validity+network, e.g. "mtn-110mb-1d"
+  label: string // e.g. "110MB - 1 day"
+  cheapestPriceKobo: number
+  variants: Array<{ planCode: string; category: string; priceKobo: number }>
+}
+
+// Splits a plan_code into (groupKey, category) so sibling categories of
+// the same size+validity+network (or planFamily+validity+network, for
+// named products like "collabo") collapse into one CustomerPlanGroup.
+// Mirrors the two data plan_code shapes canonicalPlanKey() produces:
+//   `<size>mb-<days>d[-<category>][-<bundletag>...]`
+//   `<planfamily>-<days>d[-<category>][-<bundletag>...]`
+// Only ever called for serviceType === "data" — cable's canonical code
+// (`<cabletier>[-<days>d]`) has no category suffix at all (cable has no
+// Awoof/Gifting-style variants), and exam_pin/epin's plan_code is a pin
+// type or a denomination, not a size/category — grouping those would be
+// meaningless, so listPlanGroups() only calls this for data.
+// Bundle tags (social/binge/youtube/night) are a genuinely different
+// restricted product, not a category, so they stay part of the group
+// key and are never folded together with an unrestricted plan of the
+// same size.
+const CATEGORY_KEYS = new Set(["gifting", "awoof", "cg", "cg_lite", "sme", "corporate", "direct", "standard"])
+function splitPlanCodeForGrouping(planCode: string, networkOrBiller: string): { groupKey: string; category: string } {
+  // Two shapes: "<size>mb-<days>d..." (size-based) or
+  // "<planfamily>-<days>d..." (named family, e.g. "collabo-30d...").
+  // Try size-based first since it's the common case; fall back to the
+  // family form, which just requires a trailing "-<digits>d" segment
+  // with an arbitrary (non-numeric-prefixed) base before it.
+  let base: string, suffixPart: string
+  const sizeMatch = planCode.match(/^(\d+mb-\d+d)((?:-[a-z_+]+)*)$/i)
+  if (sizeMatch) {
+    ;[, base, suffixPart] = sizeMatch as unknown as [string, string, string]
+  } else {
+    const familyMatch = planCode.match(/^([a-z][a-z0-9]*-\d+d)((?:-[a-z_+]+)*)$/i)
+    if (!familyMatch) return { groupKey: `${networkOrBiller}:${planCode}`, category: "standard" }
+    ;[, base, suffixPart] = familyMatch as unknown as [string, string, string]
+  }
+  const segments = suffixPart ? suffixPart.split("-").filter(Boolean) : []
+  const categorySegs = segments.filter((s) => CATEGORY_KEYS.has(s))
+  const restSegs = segments.filter((s) => !CATEGORY_KEYS.has(s)) // bundle tags stay in the group key
+  const category = categorySegs[0] ?? "standard"
+  const groupKey = `${networkOrBiller}:${base}${restSegs.length ? "-" + restSegs.join("-") : ""}`
+  return { groupKey, category }
+}
+
+// Customer-facing plan list for a given service/network, priced at the
+// caller's tier. Unlike listPricingRules (admin-only, full rows), this
+// only returns what a buy-data/buy-cable page needs, and never exposes
+// wholesale price, provider cost basis, or admin metadata.
+//
+// A plan only shows here if BOTH are true:
+//   1. pricing_rules.is_active = 1 (the admin's manual visibility toggle)
+//   2. At least one provider_plan_mappings row for this exact plan is
+//      is_active = 1 AND that provider is currently enabled in
+//      vtu_provider_configs.
+//
+// Without (2), disabling a provider that was the ONLY one fulfilling a
+// plan would leave that plan visible and purchasable on the buy page
+// with zero working route underneath — the user pays, the router finds
+// no enabled candidate, and the order fails after the wallet's already
+// been debited. This makes visibility track provider status live,
+// instead of relying on an admin remembering to flip pricing_rules
+// off by hand every time they disable a provider.
+export async function listPlans(
+  serviceType: VtuServiceType,
+  networkOrBiller: string,
+  userTier: "retail" | "reseller",
+  nativeDB?: any,
+): Promise<CustomerPlan[]> {
+  networkOrBiller = normalizeNetworkOrBiller(networkOrBiller)
+  const result = await d1Query(
+    `SELECT plan_code, retail_price_kobo, wholesale_price_kobo, convenience_fee_kobo
+     FROM pricing_rules
+     WHERE service_type = ? AND network_or_biller = ? AND is_active = 1 AND plan_code IS NOT NULL
+     ORDER BY retail_price_kobo`,
+    [serviceType, networkOrBiller],
+    nativeDB,
+  )
+
+  const rows = result.results ?? []
+  if (rows.length === 0) return []
+
+  const activeProviders = await getActiveVtuProviders(serviceType, nativeDB)
   const activeProviderKeys = new Set(activeProviders.map((p) => p.providerKey))
 
-  // Group all-mappings rows by (network_or_biller, plan_code) once,
-  // filtered to only providers currently enabled - same live-provider
-  // definition getLivePlanProviderOptions used, just computed from the
-  // one bulk fetch instead of a fresh query per plan. Rows already
-  // arrive cheapest-first from the ORDER BY above, so each group stays
-  // cheapest-first too.
-  type MappingRow = { provider_key: string; provider_cost_kobo: number }
-  const liveOptionsByPlan = new Map<string, MappingRow[]>()
-  for (const row of (allMappingsResult.results ?? []) as any[]) {
-    if (!activeProviderKeys.has(row.provider_key)) continue
-    const key = `${row.network_or_biller}\u0000${row.plan_code}`
-    const list = liveOptionsByPlan.get(key) ?? []
-    list.push({ provider_key: row.provider_key, provider_cost_kobo: row.provider_cost_kobo })
-    liveOptionsByPlan.set(key, list)
-  }
+  // Services without plan-coded provider mappings at all (airtime,
+  // electricity/betting with no meter-type mapping) never had rows in
+  // provider_plan_mappings to begin with — for those, provider
+  // liveness is already covered by getActiveVtuProviders alone at
+  // purchase time, so skip the extra join and keep prior behavior.
+  //
+  // Deliberately NOT filtering this query by `plan_code IN (...)` —
+  // binding one parameter per plan_code blows past D1's per-statement
+  // bound-parameter limit once a network has ~100+ synced plans (seen
+  // live: MTN/Glo failed with 128/132 plans while Airtel/9mobile at
+  // 93/59 didn't, all from the exact same code path). service_type +
+  // network_or_biller already scope this tightly enough that pulling
+  // every mapping row for this network and filtering plan_code in JS
+  // below is cheap and removes the unbounded parameter list entirely.
+  const planCodes = rows.map((r: any) => r.plan_code)
+  const planCodeSet = new Set(planCodes)
+  const mappingResult = await d1Query(
+    `SELECT DISTINCT plan_code, provider_key FROM provider_plan_mappings
+     WHERE service_type = ? AND network_or_biller = ? AND is_active = 1`,
+    [serviceType, networkOrBiller],
+    nativeDB,
+  )
+  const mappingRows = (mappingResult.results ?? []).filter((r: any) => planCodeSet.has(r.plan_code))
 
-  const existingRuleByPlan = new Map<string, { id: string; auto_priced: number }>()
-  for (const row of (existingRulesResult.results ?? []) as any[]) {
-    existingRuleByPlan.set(`${row.network_or_biller}\u0000${row.plan_code}`, { id: row.id, auto_priced: row.auto_priced })
-  }
+  // Plan codes WITH mappings must have at least one mapped provider
+  // currently enabled, or they're hidden (every provider that can
+  // fulfil them is toggled off). Plan codes with NO mappings at all
+  // are removed/stale products when the rest of the network is
+  // mapping-managed (a sync pruned their last mapping) — showing those
+  // would let a customer buy something no mapped provider can deliver;
+  // they're hidden too. Only on a network with NO mappings whatsoever
+  // (an entirely hand-priced setup sold via the router's best-effort
+  // fallback) do unmapped rules keep showing, which is what keeps
+  // fully-manual pricing working.
+  const planCodesWithMappings = new Set(mappingRows.map((r: any) => r.plan_code))
+  const planCodesWithLiveProvider = new Set(
+    mappingRows.filter((r: any) => activeProviderKeys.has(r.provider_key)).map((r: any) => r.plan_code),
+  )
 
-  const writes: { sql: string; params: unknown[] }[] = []
+  const wholesale = userTier === "reseller"
 
-  for (const { network_or_biller: networkOrBiller, plan_code: planCode } of distinctPlans) {
-    result.scanned++
-    const key = `${networkOrBiller}\u0000${planCode}`
+  const finalPlans: CustomerPlan[] = rows
+    .filter((row: any) => {
+      if (!planCodesWithMappings.has(row.plan_code)) return planCodesWithMappings.size === 0
+      return planCodesWithLiveProvider.has(row.plan_code)
+    })
+    // Customer-facing safety net (see isCleanPlanCode in
+    // planNormalization.ts): a plan_code that still looks like a raw,
+    // unnormalized provider slug (an unmapped opaque code, or a label
+    // still carrying provider noise words/restated prices) never
+    // reaches the buy page, even though the row itself stays active
+    // and priced for admin visibility — this is a read-time filter
+    // only, not a change to is_active.
+    .filter((row: any) => isCleanPlanCode(row.plan_code))
+    .map((row: any) => ({
+      planCode: row.plan_code,
+      priceKobo: (wholesale ? row.wholesale_price_kobo : row.retail_price_kobo) + row.convenience_fee_kobo,
+    }))
 
-    // Live options only - excludes any provider the admin has
-    // toggled off, not just inactive mappings. Same source the router
-    // uses for its own candidate list, so a toggle changes price and
-    // routing together, never one without the other.
-    const options = liveOptionsByPlan.get(key) ?? []
-    if (options.length === 0) {
-      result.skippedNoCost++
-      continue
+  // Sort by the actual price shown to the customer (base price + fee),
+  // not just base price — the SQL ORDER BY only sorts base price, and
+  // per-plan convenience fees can push the final price out of that
+  // order (e.g. two ₦100 plans with different fees end up at ₦102 and
+  // ₦110, which need to be re-sorted here to stay cheapest-first).
+  finalPlans.sort((a, b) => a.priceKobo - b.priceKobo)
+
+  return finalPlans
+}
+
+// Same liveness-filtered plan list as listPlans(), grouped by
+// size+validity+network so the buy page can show one line per real-
+// world plan with category as a sub-choice, instead of one line per
+// plan_code. See CustomerPlanGroup for why category is never
+// auto-collapsed away.
+export async function listPlanGroups(
+  serviceType: VtuServiceType,
+  networkOrBiller: string,
+  userTier: "retail" | "reseller",
+  nativeDB?: any,
+): Promise<CustomerPlanGroup[]> {
+  const normalizedNetwork = normalizeNetworkOrBiller(networkOrBiller)
+  const plans = await listPlans(serviceType, normalizedNetwork, userTier, nativeDB)
+
+  const groups = new Map<string, CustomerPlanGroup>()
+  for (const plan of plans) {
+    // Only data plan_codes carry a category suffix worth grouping on
+    // (see splitPlanCodeForGrouping) — cable's canonical code has no
+    // category at all, and exam_pin/epin's plan_code is a pin type or
+    // denomination, not a product variant. For every other service,
+    // each plan_code is simply its own singleton group, so the buy
+    // page can use one grouped rendering path for every service
+    // without cable/exam_pin/epin plans being mis-split by a regex
+    // that was never meant to apply to their code shape.
+    const { groupKey, category } =
+      serviceType === "data"
+        ? splitPlanCodeForGrouping(plan.planCode, normalizedNetwork)
+        : { groupKey: `${normalizedNetwork}:${plan.planCode}`, category: "standard" }
+    let group = groups.get(groupKey)
+    if (!group) {
+      group = { groupKey, label: "", cheapestPriceKobo: plan.priceKobo, variants: [] }
+      groups.set(groupKey, group)
     }
-    const cheapestCostKobo = options[0].provider_cost_kobo
-    const basis = selectPricingBasis(
-      options.map((o) => ({ providerKey: o.provider_key, providerCostKobo: o.provider_cost_kobo })),
-      policy.pricingBasisStrategy,
-    )
-    const providerCostKobo = basis.providerCostKobo
-
-    const existing = existingRuleByPlan.get(key)
-
-    if (existing && existing.auto_priced === 0) {
-      result.skippedManual++
-      continue
-    }
-
-    const retailFee = applyFee(providerCostKobo, policy.retailFeeType, policy.retailFeeValue)
-    const wholesaleFee = applyFee(providerCostKobo, policy.wholesaleFeeType, policy.wholesaleFeeValue)
-    const convenienceFee = applyFee(providerCostKobo, policy.convenienceFeeType, policy.convenienceFeeValue)
-
-    // Convenience fee is folded in here, not stored separately - see
-    // file header. convenience_fee_kobo stays 0 for auto-priced rows.
-    const retailPriceKobo = providerCostKobo + retailFee + convenienceFee
-    const wholesalePriceKobo = providerCostKobo + wholesaleFee + convenienceFee
-
-    // pricing_basis_* columns record WHY this price is what it is -
-    // which provider/cost the price was built from (basis), vs the
-    // true cheapest live cost right now, vs the worst live cost
-    // (what a full fallback-to-the-end would actually cost). This is
-    // what powers the admin margin-tracking view: pricingBasisCostKobo
-    // is what the customer is effectively covering; cheapestCostKobo
-    // is the normal-case actual cost; worstCostKobo is the true
-    // worst-case exposure if every other provider also fails.
-    const worstCostKobo = options[options.length - 1].provider_cost_kobo
-
-    if (existing) {
-      result.updated++
-      writes.push({
-        sql: `UPDATE pricing_rules SET
-            retail_price_kobo = ?, wholesale_price_kobo = ?, convenience_fee_kobo = 0,
-            pricing_basis_provider_key = ?, pricing_basis_cost_kobo = ?,
-            cheapest_live_cost_kobo = ?, worst_live_cost_kobo = ?, live_provider_count = ?,
-            updated_by = ?, updated_at = datetime('now')
-           WHERE id = ?`,
-        params: [
-            retailPriceKobo,
-            wholesalePriceKobo,
-            basis.providerKey,
-            providerCostKobo,
-            cheapestCostKobo,
-            worstCostKobo,
-            options.length,
-            adminUserId,
-            existing.id,
-          ],
-      })
-    } else {
-      result.created++
-      writes.push({
-        sql: `INSERT INTO pricing_rules
-            (id, service_type, network_or_biller, plan_code, retail_price_kobo, wholesale_price_kobo,
-             convenience_fee_kobo, auto_priced, pricing_basis_provider_key, pricing_basis_cost_kobo,
-             cheapest_live_cost_kobo, worst_live_cost_kobo, live_provider_count, updated_by)
-           VALUES (?, ?, ?, ?, ?, ?, 0, 1, ?, ?, ?, ?, ?, ?)`,
-        params: [
-            randomUUID(),
-            serviceType,
-            networkOrBiller,
-            planCode,
-            retailPriceKobo,
-            wholesalePriceKobo,
-            basis.providerKey,
-            providerCostKobo,
-            cheapestCostKobo,
-            worstCostKobo,
-            options.length,
-            adminUserId,
-          ],
-      })
-    }
+    group.variants.push({ planCode: plan.planCode, category, priceKobo: plan.priceKobo })
+    if (plan.priceKobo < group.cheapestPriceKobo) group.cheapestPriceKobo = plan.priceKobo
   }
 
-  // ── REMOVAL PASS ── delete pricing_rules rows whose plan lost its
-  // last active provider mapping (sync prunes mappings, then this runs
-  // right after in the same request - see the file header). Without
-  // this, every "N removed" a sync reports would leave N ghost prices
-  // behind: still active in pricing_rules, still rendered on the buy
-  // pages and still listed in admin pricing for a product nobody can
-  // fulfil. Rows are matched by their natural key against the plans
-  // that still have at least one ACTIVE mapping (all providers, mapped
-  // or not - a plan whose providers are merely all DISABLED keeps its
-  // row and stays visible in admin pricing; the buy pages hide it via
-  // their own live-provider liveness filter). Only reconcile-owned
-  // rows (auto_priced = 1) are removed; manually-priced rows are never
-  // touched here. Re-running is free: the second pass finds no orphans.
-  const keptPlanKeys = new Set(distinctPlans.map((p) => `${p.network_or_biller}\u0000${p.plan_code}`))
-  const orphanedRuleIds: string[] = []
-  for (const row of (existingRulesResult.results ?? []) as any[]) {
-    // plan_code IS NULL rows are flat/flexible-amount prices (airtime,
-    // electricity meter types) - not plan-priced, not sync-prunable.
-    if (row.plan_code == null) continue
-    // A manually-priced row is the admin's data, not this system's
-    // output - never deleted here (see the header's manual-row rule).
-    if (row.auto_priced !== 1) continue
-    if (!keptPlanKeys.has(`${row.network_or_biller}\u0000${row.plan_code}`)) {
-      orphanedRuleIds.push(row.id as string)
-    }
+  const result = Array.from(groups.values())
+  for (const group of result) {
+    group.variants.sort((a, b) => a.priceKobo - b.priceKobo) // cheapest variant first
   }
-  result.removedOrphaned = orphanedRuleIds.length
-  for (const id of orphanedRuleIds) {
-    writes.push({ sql: "DELETE FROM pricing_rules WHERE id = ?", params: [id] })
-  }
-
-  // Fire all writes concurrently rather than one-at-a-time - there's
-  // no cross-row dependency between plans, and D1 has no real
-  // transaction/batch endpoint to fold these into anyway (see
-  // lib/d1.ts's header comment), so concurrency is the only lever
-  // available to cut wall-clock time. A failure in one plan's write
-  // shouldn't silently swallow the rest - Promise.all here still
-  // throws on the first rejection, matching the previous sequential
-  // behavior's own failure mode (an early exception also aborted
-  // everything after it in the old for-loop).
-  await d1Batch(writes, nativeDB)
-
+  // Groups themselves cheapest-first, same ordering principle as listPlans.
+  result.sort((a, b) => a.cheapestPriceKobo - b.cheapestPriceKobo)
   return result
 }
 
-// Hands a manually-overridden plan back to auto-pricing. Does NOT
-// reprice it immediately by itself - flips the flag, then runs the
-// same reconcile pass so it's repriced from current cost + policy in
-// the same call (otherwise it would silently sit stale, still showing
-// the old manual price, until the next unrelated sync happened to
-// touch that service_type).
-export async function resetPlanToAutoPricing(
+export async function listPricingRules(serviceType?: VtuServiceType, nativeDB?: any) {
+  const sql = serviceType
+    ? "SELECT * FROM pricing_rules WHERE service_type = ? ORDER BY network_or_biller"
+    : "SELECT * FROM pricing_rules ORDER BY service_type, network_or_biller"
+  const result = await d1Query(sql, serviceType ? [serviceType] : [], nativeDB)
+  return result.results ?? []
+}
+
+// Look up a rule by its natural key (service_type + network_or_biller +
+// plan_code — this table has no UNIQUE constraint, so unlike
+// provider_plan_mappings there's no DB-level upsert to lean on; the
+// bulk CSV uploader uses this to decide INSERT vs UPDATE itself, and
+// to tell the admin which one happened.
+export async function findPricingRuleByNaturalKey(
   serviceType: VtuServiceType,
   networkOrBiller: string,
-  planCode: string,
+  planCode: string | null,
+  nativeDB?: any,
+) {
+  const normalizedNetwork = normalizeNetworkOrBiller(networkOrBiller)
+  const normalizedPlanCode = normalizedPlanCodeOrNull(planCode, normalizedNetwork, serviceType)
+  const result = await d1Query(
+    `SELECT * FROM pricing_rules
+     WHERE service_type = ? AND network_or_biller = ?
+       AND (plan_code = ? OR (plan_code IS NULL AND ? IS NULL))
+     LIMIT 1`,
+    [serviceType, normalizedNetwork, normalizedPlanCode, normalizedPlanCode],
+    nativeDB,
+  )
+  return result.results?.[0] ?? null
+}
+
+// Every write through this function is, by definition, a human
+// setting a price directly (the admin form, or a CSV row) — so it
+// ALWAYS sets auto_priced = 0, taking this plan out of
+// reconcilePricingFromMappings's reach until the admin explicitly
+// resets it (see resetPlanToAutoPricing in pricingReconcile.ts). This
+// is what makes "except if I edit one plan myself" (the bonus-price
+// case) actually stick instead of getting silently overwritten the
+// next time a sync or policy edit triggers a reconcile.
+export async function upsertPricingRule(
+  params: {
+    id?: string
+    serviceType: VtuServiceType
+    networkOrBiller: string
+    planCode: string | null
+    retailPriceKobo: number
+    wholesalePriceKobo: number
+    convenienceFeeKobo: number
+  },
   adminUserId: string,
   nativeDB?: any,
 ): Promise<void> {
-  await d1Query(
-    `UPDATE pricing_rules SET auto_priced = 1, updated_by = ?, updated_at = datetime('now')
-     WHERE service_type = ? AND network_or_biller = ? AND plan_code = ?`,
-    [adminUserId, serviceType, networkOrBiller, planCode],
-    nativeDB,
-  )
-  await reconcilePricingFromMappings(serviceType, adminUserId, nativeDB)
+  // Normalize before writing — admin form entry and CSV rows are
+  // human-typed and must land on the same plan_code sync produces, or
+  // a manually-priced plan silently becomes its own untouchable
+  // duplicate instead of matching the provider mappings underneath it.
+  const networkOrBiller = normalizeNetworkOrBiller(params.networkOrBiller)
+  const planCode = normalizedPlanCodeOrNull(params.planCode, networkOrBiller, params.serviceType)
+  params = { ...params, networkOrBiller, planCode }
+
+  if (params.id) {
+    await d1Query(
+      `UPDATE pricing_rules SET
+        network_or_biller = ?, plan_code = ?,
+        retail_price_kobo = ?, wholesale_price_kobo = ?, convenience_fee_kobo = ?,
+        auto_priced = 0,
+        updated_by = ?, updated_at = datetime('now')
+       WHERE id = ?`,
+      [
+        params.networkOrBiller,
+        params.planCode,
+        params.retailPriceKobo,
+        params.wholesalePriceKobo,
+        params.convenienceFeeKobo,
+        adminUserId,
+        params.id,
+      ],
+      nativeDB,
+    )
+  } else {
+    await d1Query(
+      `INSERT INTO pricing_rules
+        (id, service_type, network_or_biller, plan_code, retail_price_kobo, wholesale_price_kobo, convenience_fee_kobo, auto_priced, updated_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+      [
+        randomUUID(),
+        params.serviceType,
+        params.networkOrBiller,
+        params.planCode,
+        params.retailPriceKobo,
+        params.wholesalePriceKobo,
+        params.convenienceFeeKobo,
+        adminUserId,
+      ],
+      nativeDB,
+    )
+  }
+}
+
+export async function deletePricingRule(id: string, nativeDB?: any): Promise<void> {
+  await d1Query("DELETE FROM pricing_rules WHERE id = ?", [id], nativeDB)
 }

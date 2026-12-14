@@ -28,7 +28,7 @@
 
 import { NextRequest, NextResponse } from "next/server"
 import { requireAuth } from "@/lib/auth-server"
-import { d1Query } from "@/lib/db"
+import { d1Query } from "@/lib/d1"
 import { verifyKorapayFundingAndCredit, verifyNombaFundingAndCredit } from "@/src/services/walletFundingVerification"
 
 export async function GET(req: NextRequest) {

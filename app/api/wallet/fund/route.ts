@@ -95,7 +95,11 @@ export async function POST(req: NextRequest) {
           amountKobo,
           email,
           reference,
-          callbackUrl: `${process.env.NEXT_PUBLIC_APP_URL}/wallet?funding=complete&reference=${reference}`,
+          // Path-only on purpose: Nomba appends ?orderId=...&orderReference=...
+          // to the callbackUrl, which collided with the query string we used
+          // to send here. The callback route redirects to
+          // /wallet?funding=complete&reference=... itself.
+          callbackUrl: `${process.env.NEXT_PUBLIC_APP_URL}/api/wallet/fund/callback/${reference}`,
           metadata: {
             userId: auth.uid,
             fullName: user.full_name,

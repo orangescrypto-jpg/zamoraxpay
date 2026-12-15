@@ -40,6 +40,30 @@
 // retrying it), and the payment still gets credited without the webhook
 // by the funding=complete redirect verify and the abandoned-tab
 // reconcile check - the webhook is the primary path, not the only one.
+//
+// SHARED NOMBA ACCOUNT - FORWARDING TO ZAMORAX:
+// This Nomba account is also used by zamorax.com, which has its own
+// orderReference prefix (ZMX-ORD-/ZMX-SUB-/ZMX-BST-) and its own webhook
+// route at ZAMORAX_WEBHOOK_URL (/api/webhooks/nomba). Nomba only allows
+// ONE webhook URL per merchant account, so Zamorax cannot register its
+// own - this route is the single delivery point for both properties and
+// must forward anything that is recognizably Zamorax's before falling
+// through to the "not ours, ignore" path below.
+//
+// This check runs BEFORE this route's own user-resolution paths (not
+// after) so a Zamorax payment is never misattributed to a Zamoraxpay
+// user by the customerId/email fallback scans - those scan the same
+// payload shape and could coincidentally match if the two properties
+// ever share an email or a colliding id.
+//
+// Forward-and-continue, not forward-and-return: the signature has
+// already been verified above, so this route still records the event
+// and acks 200 itself either way - Zamorax's own route independently
+// verifies the signature again and does its own idempotent recordWebhookEvent,
+// so double delivery is harmless. If the forward itself fails (Zamorax
+// down, network error), log it but DO NOT return 500 here - this
+// account's events are not Zamoraxpay's to retry on Zamorax's behalf,
+// and Zamorax has its own redirect-verify fallback for exactly this case.
 
 import { NextRequest, NextResponse } from "next/server"
 import { nombaAdapter } from "@/src/services/providers/payment/nomba"
@@ -59,6 +83,52 @@ import {
 // a broad "starts with ZPWF" match could never false-positive either,
 // but the full shape keeps the scan strict anyway.
 const OUR_REFERENCE_RE = /^ZPWF-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+// Zamorax's own reference prefixes (src/services/providers/opay/payment.ts
+// generateReference(), reused for its Nomba provider) - order/subscription/
+// boost. Checked by prefix only (not the full shape OUR_REFERENCE_RE uses)
+// since Zamorax's generator appends a timestamp + random suffix, not a UUID.
+const ZAMORAX_REFERENCE_RE = /^ZMX-(ORD|SUB|BST)-/i
+
+/**
+ * Depth-limited scan for a Zamorax orderReference echo, same walk as
+ * findOurFundingReference but matching the other property's prefix
+ * instead of ours. Returns the first matching string.
+ */
+function findZamoraxReference(node: unknown, depth = 0): string | null {
+  if (depth > 6 || node == null) return null
+  if (typeof node === "string") {
+    const trimmed = node.trim()
+    return ZAMORAX_REFERENCE_RE.test(trimmed) ? trimmed : null
+  }
+  if (typeof node !== "object") return null
+  for (const value of Object.values(node as Record<string, unknown>)) {
+    const found = findZamoraxReference(value, depth + 1)
+    if (found) return found
+  }
+  return null
+}
+
+/**
+ * Forward a webhook delivery verbatim to Zamorax's own Nomba webhook
+ * route. Best-effort only - see the header comment above for why a
+ * failure here must not turn into a 500 toward Nomba.
+ */
+async function forwardToZamorax(rawBody: string, headers: { signature: string; timestamp: string }) {
+  const url = process.env.ZAMORAX_WEBHOOK_URL ?? "https://zamorax.com/api/webhooks/nomba"
+  const res = await fetch(url, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "nomba-signature": headers.signature,
+      "nomba-timestamp": headers.timestamp,
+    },
+    body: rawBody,
+  })
+  if (!res.ok) {
+    throw new Error(`Zamorax webhook forward returned ${res.status}`)
+  }
+}
 
 /**
  * Depth-limited scan for our funding reference echo. The create-order
@@ -172,6 +242,24 @@ export async function POST(req: NextRequest) {
     }
 
     if (eventType === "payment_success") {
+      // --- Shared-account forwarding: check for Zamorax's reference
+      // prefix BEFORE any of this route's own user-resolution paths run
+      // (see header comment for why order matters here).
+      const zamoraxReference = findZamoraxReference(payload)
+      if (zamoraxReference) {
+        try {
+          await forwardToZamorax(rawBody, { signature, timestamp })
+          console.log("[nomba webhook] Forwarded to Zamorax:", zamoraxReference)
+        } catch (err) {
+          // Best-effort only - do not fail this delivery over it. Zamorax's
+          // own redirect-verify flow still confirms this payment without
+          // the webhook; this just means that fallback alone handles it.
+          console.error("[nomba webhook] Forward to Zamorax failed (non-fatal):", zamoraxReference, err)
+        }
+        await recordWebhookEvent("nomba", eventIdStr, eventType, rawBody)
+        return NextResponse.json({ received: true, note: "Forwarded to Zamorax" })
+      }
+
       // --- Resolve OUR funding reference + the paying user (see the
       // header comment for why this is a defensive scan, not fixed paths).
       const fundingReference = findOurFundingReference(payload)

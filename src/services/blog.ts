@@ -4,9 +4,8 @@
 import { cache } from "react"
 import { d1Query } from "@/lib/d1"
 import { randomUUID } from "crypto"
-import { broadcastPush } from "@/src/services/pushNotifications"
+import { broadcastPushBatched, getVapidDetails } from "@/src/services/pushNotifications"
 import { r2Delete, R2_PUBLIC_URL } from "@/lib/r2/client"
-import { runAfterResponse } from "@/lib/afterResponse"
 
 export interface BlogPost {
   id: string
@@ -302,18 +301,15 @@ export async function createPost(
     nativeDB,
   )
 
-  // Fire the broadcast immediately if this post is being created
-  // already-published with the notify flag checked — createPost is the
-  // only path for a brand-new post to go live, so there's no separate
-  // "just published" transition to catch the way updatePost has to.
-  // Deferred off the response path (ctx.waitUntil on Workers): the admin's
-  // save no longer waits on a site-wide push fan-out. broadcastPostPublished
-  // marks push_sent_at itself, and is best-effort by contract.
-  if (params.status === "published" && params.sendPush) {
-    await runAfterResponse(() =>
-      broadcastPostPublished(id, params.title, params.excerpt ?? null, params.slug, params.coverImageUrl ?? null, nativeDB),
-    )
-  }
+  // Blog push broadcasts are NOT sent here anymore. CPU FIX: the old
+  // inline broadcast encrypted + sent a push to EVERY subscriber inside
+  // this invocation (one ECDH+AES payload encryption and one HTTP
+  // subrequest each, all CPU billed to the same Workers invocation even
+  // under waitUntil), which alone can blow the CPU and subrequest caps
+  // past ~50 subscribers. Instead this just leaves push_sent_at NULL
+  // (it starts NULL from the INSERT above) — /api/cron/push-sweep finds
+  // published+sendPush posts with a NULL push_sent_at and delivers the
+  // broadcast in bounded batches. Not sending inline cannot fail the save.
 
   return id
 }
@@ -385,57 +381,108 @@ export async function updatePost(
   // box is checked — the admin controls it directly, so no once-per-post
   // guard here. Carrying over an old checked flag from a previous save
   // does NOT re-fire; only an explicit true on this request does.
+  //
+  // CPU FIX: this used to run the whole site-wide fan-out inline (via
+  // runAfterResponse) — N payload encryptions + N subrequests inside the
+  // admin's save invocation. Now it just RESETS push_sent_at to NULL;
+  // /api/cron/push-sweep re-sends the broadcast in bounded batches and
+  // re-marks push_sent_at when the post is fully delivered.
   const isPublished = updates.status === "published" || (wasPublished && updates.status === undefined)
   const wantsPushNow = updates.sendPush === true
 
   if (isPublished && wantsPushNow) {
-    const row = await d1Query("SELECT title, excerpt, slug, cover_image_url FROM blog_posts WHERE id = ?", [id], nativeDB)
-    const post = row.results?.[0] as any
-    if (post) {
-      // Deferred off the response path (ctx.waitUntil on Workers) — same
-      // reasoning as createPost. The save's D1 write above has already
-      // committed, so the broadcast failing or running later is safe.
-      await runAfterResponse(() =>
-        broadcastPostPublished(id, post.title, post.excerpt, post.slug, post.cover_image_url, nativeDB),
-      )
-    }
+    await d1Query("UPDATE blog_posts SET push_sent_at = NULL WHERE id = ?", [id], nativeDB)
+    await d1Query("DELETE FROM blog_push_progress WHERE post_id = ?", [id], nativeDB)
   }
 }
 
-/**
- * Sends "new post published" to every subscribed device site-wide and
- * marks push_sent_at so neither createPost nor updatePost fire it again
- * for this post. Best-effort — if broadcastPush fails (VAPID not
- * configured, etc.) the post save itself has already succeeded, so this
- * only logs rather than throwing back through to the caller.
- */
-async function broadcastPostPublished(
-  id: string,
-  title: string,
-  excerpt: string | null,
-  slug: string,
-  coverImageUrl: string | null,
-  nativeDB?: any,
-): Promise<void> {
-  try {
-    await broadcastPush(
-      {
-        title: "New on the ZamoraxPay blog",
-        body: excerpt || title,
-        url: `/blog/${slug}`,
-        tag: `blog-${id}`,
-        image: coverImageUrl ?? undefined,
-      },
+// ── Batched broadcast sweep (CPU / SUBREQUEST FIX) ───────────────────
+// createPost/updatePost no longer fan pushes out inline: they leave
+// push_sent_at NULL, and this sweep — called by /api/cron/push-sweep —
+// delivers the broadcast for ONE post per invocation in bounded batches,
+// tracking progress in blog_push_progress (migrations/2026-12-cpu-fixes.sql)
+// until every subscription has been sent. Only then is push_sent_at set.
+//
+// Anti-retry-storm contract preserved from the old broadcastPostPublished:
+// if VAPID is not configured the post is marked sent immediately, so a
+// missing key can't wedge every publish into permanent "pending push"
+// (an admin can always re-check the box on a fresh publish). Send errors
+// do NOT block progress — the batch advances past them (best-effort by
+// contract, same as before).
+//
+// SUBREQUEST BUDGET: one sweep ≈ 3-4 D1 queries + PUSH_SWEEP_BATCH
+// sends (encrypt + fetch each). At the default batch of 30 that is
+// ~35 subrequests, inside the Free plan's ~50/invocation cap; a
+// subscriber base of N needs ceil(N/30) cron ticks per post, draining
+// in the background instead of blowing one invocation.
+export const PUSH_SWEEP_BATCH = 30
+
+export async function sweepPendingPostPush(nativeDB?: any): Promise<{
+  postHandled: boolean
+  sent: number
+  total: number
+  done: boolean
+}> {
+  // Oldest pending post first: one per invocation keeps the budget
+  // fixed no matter how many posts are queued.
+  const pending = await d1Query(
+    `SELECT id, title, excerpt, slug, cover_image_url
+       FROM blog_posts
+      WHERE status = 'published' AND send_push = 1 AND push_sent_at IS NULL
+      ORDER BY published_at ASC
+      LIMIT 1`,
+    [],
+    nativeDB,
+  )
+  const post = pending.results?.[0] as any
+  if (!post) return { postHandled: false, sent: 0, total: 0, done: true }
+
+  const vapid = await getVapidDetails(nativeDB)
+  if (!vapid) {
+    // Not configured — mark sent so we don't retry forever (same
+    // semantics as the old inline broadcast's finally block).
+    await d1Query("UPDATE blog_posts SET push_sent_at = datetime('now') WHERE id = ?", [post.id], nativeDB)
+    return { postHandled: true, sent: 0, total: 0, done: true }
+  }
+
+  // Resume (or start) this post's progress cursor.
+  const progress = await d1Query("SELECT sent_count FROM blog_push_progress WHERE post_id = ?", [post.id], nativeDB)
+  // sent_count holds the last processed subscription rowid (the cursor).
+  let cursor = Number(progress.results?.[0]?.sent_count ?? 0) || 0
+
+  const batch = await broadcastPushBatched(
+    {
+      title: "New on the ZamoraxPay blog",
+      body: post.excerpt || post.title,
+      url: `/blog/${post.slug}`,
+      tag: `blog-${post.id}`,
+      image: post.cover_image_url ?? undefined,
+    },
+    cursor,
+    PUSH_SWEEP_BATCH,
+    nativeDB,
+  )
+  cursor = batch.nextCursor
+
+  if (batch.hasMore) {
+    await d1Query(
+      `INSERT INTO blog_push_progress (post_id, sent_count, total)
+       VALUES (?, ?, ?)
+       ON CONFLICT(post_id) DO UPDATE SET
+         sent_count = excluded.sent_count,
+         total = excluded.total,
+         updated_at = datetime('now')`,
+      [post.id, cursor, batch.total],
       nativeDB,
     )
-  } catch (err) {
-    console.error("broadcastPostPublished failed for post", id, err)
-  } finally {
-    // Mark sent even on failure so a misconfigured VAPID key doesn't
-    // cause a retry storm on every subsequent edit of this post — an
-    // admin can always re-check the box on a fresh publish if needed.
-    await d1Query("UPDATE blog_posts SET push_sent_at = datetime('now') WHERE id = ?", [id], nativeDB)
+    return { postHandled: true, sent: batch.sent, total: batch.total, done: false }
   }
+
+  // Fully delivered (or there were no subscriptions left to reach) —
+  // finalize the post and clear the cursor row.
+  await d1Query("UPDATE blog_posts SET push_sent_at = datetime('now') WHERE id = ?", [post.id], nativeDB)
+  await d1Query("DELETE FROM blog_push_progress WHERE post_id = ?", [post.id], nativeDB)
+  return { postHandled: true, sent: batch.sent, total: batch.total, done: true }
 }
 
 /**

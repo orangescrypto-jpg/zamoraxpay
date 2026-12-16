@@ -1,15 +1,43 @@
 // app/api/cron/reconcile-pending-orders/route.ts
-// Resolves every VTU order stuck in "pending" - for ANY provider,
-// ANY service type - by calling that order's own provider adapter's
-// checkStatus(). This is the fix for "site says successful, provider
-// still shows processing": purchaseFlow.ts now saves a status of
-// "pending" (not "success") whenever an adapter reports isPending, and
-// this cron is what eventually resolves it to a real outcome.
+// Resolves VTU orders stuck in "pending" - for ANY provider, ANY service
+// type - by calling that order's own provider adapter's checkStatus().
+// This is the fix for "site says successful, provider still shows
+// processing": purchaseFlow.ts saves a status of "pending" (not
+// "success") whenever an adapter reports isPending, and this cron is
+// what eventually resolves it to a real outcome.
 //
 // Provider-neutral by construction: it reads provider_used off the
 // order row and looks up that adapter in the same VTU_PROVIDER_REGISTRY
 // every purchase already goes through - no provider-specific branching
 // here, and no code changes needed when a new provider is added later.
+//
+// TWO PHASES, ONE PER INVOCATION (CPU / SUBREQUEST FIX)
+// Was: a single pass that, per order, did the provider checkStatus()
+// HTTP call AND the whole side-effect chain (refund, status flip,
+// cashback, referral, ambassador, email) - 8-12 subrequests per order.
+// Even after the batch was cut to 10 orders, a busy run cost 80-120
+// subrequests against the Free plan's ~50/invocation cap, so the cron
+// died mid-batch ("Too many subrequests") precisely on the runs that
+// mattered, and pending orders piled up.
+//
+// Now the two halves alternate across cron ticks via the
+// vtu_reconciliation_checks staging table (migrations/2026-12-cpu-fixes.sql):
+//
+//   Phase RESOLVE (priority): staged check results exist -> apply their
+//   side effects (refund-if-failed, resolve status, cashback, referral,
+//   ambassador, receipt email) for up to RESOLVE_BATCH orders, then
+//   delete the staged row. ~6-10 subrequests per order.
+//
+//   Phase CHECK: nothing staged -> requery up to CHECK_BATCH pending
+//   orders (credentials + checkStatus each, ~2-3 subrequests) and stage
+//   every terminal outcome for the next tick. "Still pending" is not
+//   staged - the order is simply retried next run.
+//
+// One invocation therefore NEVER mixes provider HTTP calls with the
+// money side-effect chain, and both phases stay under the cap by
+// construction. An order now resolves within ~10 minutes of the
+// provider reporting a final status (check on one tick, resolve on the
+// next) instead of dying mid-batch; raise both batches on the Paid plan.
 //
 // Vercel: add to vercel.json  { "crons": [{ "path": "/api/cron/reconcile-pending-orders", "schedule": "*/5 * * * *" }] }
 // Cloudflare: add a Cron Trigger in wrangler.toml that fetches this URL every 5 minutes.
@@ -28,30 +56,136 @@ import { d1Query } from "@/lib/d1"
 import { verifyCronAuth } from "@/src/services/cronAuth"
 import { runInChunks } from "@/lib/concurrency"
 
+// Side-effect chain is the expensive half (~6-10 subrequests/order):
+// 4 orders ≈ ≤40 subrequests, inside the Free plan cap.
+const RESOLVE_BATCH = 4
+// Check phase is the cheap half (credentials + checkStatus + stage
+// write ≈ 3 subrequests/order): 12 orders ≈ ~37, also inside the cap.
+const CHECK_BATCH = 12
+
 export async function GET(req: NextRequest) {
   const authError = await verifyCronAuth(req)
   if (authError) return authError
 
-  // BATCH SIZE vs SUBREQUEST CAP (FIXED): the Workers Free plan allows
-  // only ~50 subrequests per invocation. Each order here costs at least
-  // one provider checkStatus() HTTP call plus several D1 queries, so the
-  // old 100-orders-per-run blew straight through the cap and the cron
-  // died mid-batch ("Too many subrequests") - pending orders then never
-  // resolved. 10 orders per run every 5 minutes still clears up to
-  // ~120 orders/hour, ample for the pending backlog, while staying
-  // inside the cap. Raise this (and add real Cron Triggers) on the
-  // Workers Paid plan.
-  const pendingOrders = await getPendingOrders(2, 10)
+  // One phase per invocation, RESOLVE first: applying already-checked
+  // outcomes is the customer-visible half (refunds land, statuses flip),
+  // so it must drain before we queue more checks.
+  const stagedPeek = await d1Query("SELECT order_id FROM vtu_reconciliation_checks WHERE checked_at <= datetime('now') LIMIT 1")
+  const hasStagedChecks = (stagedPeek.results?.length ?? 0) > 0
 
-  // app/api/cron/reconcile-pending-orders/route.ts
-  // Was: `for (const order of pendingOrders)` - fully sequential, up to
-  // 100 rows, each doing an external provider checkStatus() call plus
-  // up to ~4 more awaits (refund, resolve, cashback, referral, email).
-  // Each order here is independent (different providers, different
-  // users), so no per-user/per-seller grouping is needed - unlike
-  // auto-reload's per-rule loop below. Changed to bounded concurrent
-  // chunks (15/chunk) via runInChunks.
-  const chunked = await runInChunks(pendingOrders, 15, async (order: any) => {
+  if (hasStagedChecks) {
+    return resolvePhase()
+  }
+  return checkPhase()
+}
+
+// ── Phase 2: apply staged check results ─────────────────────────────
+// Joins the staging table against the orders table so already-resolved
+// orders (e.g. the provider's own webhook got there first) are skipped
+// and their stale staged rows deleted instead of double-processed.
+async function resolvePhase(): Promise<NextResponse> {
+  const staged = await d1Query(
+    `SELECT c.order_id, c.status, c.message, c.delivered_data,
+            o.user_id, o.amount_kobo, o.service_type, o.recipient, o.provider_used
+       FROM vtu_reconciliation_checks c
+       JOIN vtu_orders o ON o.id = c.order_id
+      WHERE o.status = 'pending' AND c.checked_at <= datetime('now')
+      ORDER BY c.checked_at ASC
+      LIMIT ?`,
+    [RESOLVE_BATCH],
+  )
+  const rows = staged.results ?? []
+
+  const results = []
+  for (const row of rows) {
+    const orderId = row.order_id as string
+    const status = row.status as "success" | "failed"
+    try {
+      // REFUND FIRST, THEN FLIP STATUS - same contract as the old
+      // single-pass version. The refund is idempotent (ZPREF-<orderId>
+      // is unique in the wallet ledger), the status flip is not
+      // retryable: once an order leaves 'pending' this phase never
+      // sees it again, so a failed refund before the flip is the only
+      // safe order.
+      if (status === "failed") {
+        await refundWallet({
+          userId: row.user_id as string,
+          amountKobo: row.amount_kobo as number,
+          reference: `ZPREF-${orderId}`,
+          relatedOrderId: orderId,
+        })
+      }
+
+      await resolvePendingOrder(orderId, {
+        status,
+        deliveredData: row.delivered_data ? safeParseDeliveredData(row.delivered_data as string) : undefined,
+        failureReason: status === "failed" ? ((row.message as string) ?? undefined) : undefined,
+      })
+
+      if (status !== "failed") {
+        // Genuinely confirmed successful - award cashback/referral,
+        // same as the synchronous path in purchaseFlow.ts does for an
+        // immediately-successful order.
+        await awardCashbackForOrder({
+          userId: row.user_id as string,
+          orderId,
+          purchaseAmountKobo: row.amount_kobo as number,
+        })
+        await maybeAwardReferralBonus(row.user_id as string).catch((err) =>
+          console.error("[reconcile-pending-orders] Referral bonus award failed:", err),
+        )
+        await maybeAwardAmbassadorCommission(row.user_id as string, orderId, row.amount_kobo as number).catch((err) =>
+          console.error("[reconcile-pending-orders] Ambassador commission award failed:", err),
+        )
+      }
+
+      const userResult = await d1Query("SELECT email FROM users WHERE id = ?", [row.user_id])
+      const email = userResult.results?.[0]?.email as string | undefined
+      if (email) {
+        sendPurchaseReceiptEmail(email, {
+          serviceType: row.service_type as string,
+          recipient: row.recipient as string,
+          amountNaira: (row.amount_kobo as number) / 100,
+          status,
+        }).catch((err) => console.error("[reconcile-pending-orders] Receipt email failed:", err))
+      }
+
+      // Only after everything applied - same "row means pending" contract
+      // the payment webhooks use for payment_webhook_events.
+      await d1Query("DELETE FROM vtu_reconciliation_checks WHERE order_id = ?", [orderId])
+      results.push({ orderId, resolvedTo: status, message: row.message })
+    } catch (err) {
+      // Keep the row but push it back 30 minutes, so one broken order cannot
+      // hold the cron in the resolve phase and stop all provider checks.
+      await d1Query(
+        "UPDATE vtu_reconciliation_checks SET checked_at = datetime('now', '+30 minutes') WHERE order_id = ?",
+        [orderId],
+      ).catch(() => {})
+      results.push({
+        orderId,
+        resolvedTo: "error",
+        message: err instanceof Error ? err.message : "Unexpected error during resolution",
+      })
+    }
+  }
+
+  // Clean up staged rows whose order left 'pending' before this phase
+  // ran (webhook resolved it in between) - they no longer mean anything.
+  await d1Query(
+    `DELETE FROM vtu_reconciliation_checks
+      WHERE order_id IN (SELECT c.order_id FROM vtu_reconciliation_checks c
+                          LEFT JOIN vtu_orders o ON o.id = c.order_id
+                          WHERE o.id IS NULL OR o.status != 'pending')`,
+  )
+
+  return NextResponse.json({ phase: "resolve", processed: rows.length, results })
+}
+
+// ── Phase 1: requery providers, stage terminal outcomes ─────────────
+async function checkPhase(): Promise<NextResponse> {
+  const pendingOrders = await getPendingOrders(2, CHECK_BATCH)
+
+  const chunked = await runInChunks(pendingOrders, 6, async (order: any) => {
     const providerKey = order.provider_used as string | null
     const providerReference = order.provider_reference as string | null
 
@@ -85,58 +219,20 @@ export async function GET(req: NextRequest) {
         return { orderId: order.id, providerUsed: providerKey, resolvedTo: "still_pending", message: statusResult.message }
       }
 
-      // REFUND FIRST, THEN FLIP STATUS. The refund is idempotent
-      // (ZPREF-<orderId> is unique in the wallet ledger), so it is safe
-      // to run more than once. The status flip is NOT retryable: once an
-      // order leaves 'pending' this cron never looks at it again. The
-      // old order (flip, then refund) meant a failed refund - e.g. a D1
-      // timeout - left the order marked 'failed' with the customer
-      // never refunded and nothing left to retry it.
-      if (statusResult.status === "failed") {
-        await refundWallet({
-          userId: order.user_id,
-          amountKobo: order.amount_kobo,
-          reference: `ZPREF-${order.id}`,
-          relatedOrderId: order.id,
-        })
-      }
-
-      await resolvePendingOrder(order.id, {
-        status: statusResult.status,
-        deliveredData: statusResult.deliveredData,
-        failureReason: statusResult.status === "failed" ? statusResult.message : undefined,
-      })
-
-      const userResult = await d1Query("SELECT email, id FROM users WHERE id = ?", [order.user_id])
-      const user = userResult.results?.[0]
-
-      if (statusResult.status !== "failed") {
-        // Now genuinely confirmed successful - award cashback/referral,
-        // same as the synchronous path in purchaseFlow.ts does for an
-        // immediately-successful order.
-        await awardCashbackForOrder({
-          userId: order.user_id,
-          orderId: order.id,
-          purchaseAmountKobo: order.amount_kobo,
-        })
-        await maybeAwardReferralBonus(order.user_id).catch((err) =>
-          console.error("[reconcile-pending-orders] Referral bonus award failed:", err),
-        )
-        await maybeAwardAmbassadorCommission(order.user_id, order.id, order.amount_kobo).catch((err) =>
-          console.error("[reconcile-pending-orders] Ambassador commission award failed:", err),
-        )
-      }
-
-      if (user?.email) {
-        sendPurchaseReceiptEmail(user.email, {
-          serviceType: order.service_type,
-          recipient: order.recipient,
-          amountNaira: order.amount_kobo / 100,
-          status: statusResult.status,
-        }).catch((err) => console.error("[reconcile-pending-orders] Receipt email failed:", err))
-      }
-
-      return { orderId: order.id, providerUsed: providerKey, resolvedTo: statusResult.status, message: statusResult.message }
+      // Terminal outcome - stage it for the resolve phase (next cron
+      // tick). One INSERT, no side effects in this phase.
+      await d1Query(
+        `INSERT OR REPLACE INTO vtu_reconciliation_checks (order_id, provider_used, status, message, delivered_data)
+         VALUES (?, ?, ?, ?, ?)`,
+        [
+          order.id,
+          providerKey,
+          statusResult.status,
+          statusResult.message ?? null,
+          statusResult.deliveredData ? JSON.stringify(statusResult.deliveredData) : null,
+        ],
+      )
+      return { orderId: order.id, providerUsed: providerKey, resolvedTo: "staged", message: statusResult.message }
     } catch (err) {
       return {
         orderId: order.id,
@@ -156,5 +252,15 @@ export async function GET(req: NextRequest) {
     },
   )
 
-  return NextResponse.json({ checked: pendingOrders.length, results })
+  return NextResponse.json({ phase: "check", checked: pendingOrders.length, results })
+}
+
+// delivered_data rides through the staging table as JSON TEXT; a
+// malformed value must never break the resolve phase.
+function safeParseDeliveredData(json: string): any {
+  try {
+    return JSON.parse(json)
+  } catch {
+    return undefined
+  }
 }

@@ -2,6 +2,10 @@
 // Paystack webhook - same signature-verification + idempotency pattern
 // as the Korapay handler. See src/services/paymentWebhook.ts for why the
 // event is recorded AFTER the credit, not before.
+//
+// CPU/INVOCATION FIX: on a processing failure the delivery is STAGED for
+// the replay cron (/api/cron/replay-webhooks) and acked with 200, instead
+// of returning 500 and letting Paystack retry-storm for hours.
 
 import { NextRequest, NextResponse } from "next/server"
 import { paystackAdapter } from "@/src/services/providers/payment/paystack"
@@ -11,6 +15,7 @@ import {
   processFundingWebhook,
   recordWebhookEvent,
   isWebhookEventProcessed,
+  stageWebhookReplay,
 } from "@/src/services/paymentWebhook"
 
 export async function POST(req: NextRequest) {
@@ -79,9 +84,41 @@ export async function POST(req: NextRequest) {
     await recordWebhookEvent("paystack", eventIdStr, eventType, rawBody)
     return NextResponse.json({ received: true })
   } catch (err) {
-    // The wallet credit or a money-moving side effect failed. Do NOT
-    // record the event, and return 500 so Paystack retries the delivery.
-    console.error("[paystack webhook] Processing failed, requesting retry:", eventIdStr, err)
-    return NextResponse.json({ error: "Processing failed, please retry" }, { status: 500 })
+    // The wallet credit or a money-moving side effect failed. Stage a
+    // replay-ready input and ack 200 — the replay cron retries it with
+    // idempotent steps until it succeeds. Only if STAGING itself fails
+    // (D1 outage) do we fall back to 500, the last-resort way to keep
+    // Paystack's own retries as the safety net.
+    console.error("[paystack webhook] Processing failed, staging replay:", eventIdStr, err)
+    const userId = payload?.data?.metadata?.userId
+    const amountKobo = payload?.data?.amount ?? 0
+    // Shared merchant account: the site-tag check must hold on this path too,
+    // because the error can be thrown before the check above has run.
+    const ours = payload?.data?.metadata?.site === (process.env.NEXT_PUBLIC_SITE_TAG || "zamoraxpay.com.ng")
+    if (ours && payload?.event === "charge.success" && payload?.data?.status === "success" && userId && amountKobo > 0) {
+      try {
+        await stageWebhookReplay(
+          {
+            provider: "paystack",
+            eventId: eventIdStr,
+            eventType,
+            rawBody,
+            userId: String(userId),
+            amountKobo,
+            fundingSource: extractPaystackFundingSource(payload),
+          },
+          err,
+        )
+        return NextResponse.json({ received: true, note: "Queued for replay" })
+      } catch (stageErr) {
+        console.error("[paystack webhook] Staging failed too, requesting provider retry:", eventIdStr, stageErr)
+        return NextResponse.json({ error: "Processing failed, please retry" }, { status: 500 })
+      }
+    }
+    // Non-creditable event failed while being recorded — record is
+    // best-effort by contract; ack either way so Paystack doesn't retry
+    // something we can never credit.
+    await recordWebhookEvent("paystack", eventIdStr, eventType, rawBody).catch(() => {})
+    return NextResponse.json({ received: true, note: "Recorded despite processing error" })
   }
 }

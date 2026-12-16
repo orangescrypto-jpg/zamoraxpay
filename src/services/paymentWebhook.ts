@@ -151,3 +151,112 @@ export async function isWebhookEventProcessed(eventId: string): Promise<boolean>
   const existing = await d1Query("SELECT id FROM payment_webhook_events WHERE id = ?", [eventId])
   return (existing.results?.length ?? 0) > 0
 }
+
+// ── Replay staging ───────────────────────────────────────────────────
+//
+// CPU / INVOCATION FIX: the routes used to return 500 on a processing
+// failure so the provider would retry the delivery. That works, but a
+// stuck payment then produces a retry storm — Korapay/Paystack/Nomba
+// re-deliver with exponential backoff for up to 24h, and every retry is
+// another Workers invocation burning CPU on a request that will fail
+// again while the underlying problem persists.
+//
+// The money-safety contract is unchanged — creditWallet is idempotent on
+// its UNIQUE(reference) and every side effect is idempotent on a
+// reference derived from it (see processFundingWebhook above) — so we
+// can own the retry ourselves instead: the route stages a REPLAY-READY
+// input (user id, amount and funding source already resolved from the
+// verified payload) and acknowledges with 200 immediately. The
+// /api/cron/replay-webhooks cron re-runs processFundingWebhook for
+// staged events until they succeed. No provider retry flood, no
+// double-crediting risk, and the replay payload never needs to be
+// re-parsed or re-resolved.
+
+/** A replay-ready funding input staged after a processing failure. */
+export interface StagedWebhookReplay {
+  id: string
+  provider: string
+  input: FundingWebhookInput
+  attempts: number
+}
+
+/** Max cron passes one staged event may consume before it is left for admin review. */
+export const WEBHOOK_REPLAY_MAX_ATTEMPTS = 300 // ~25h at one run per 5 minutes
+
+/**
+ * Stages a failed delivery for the replay cron. Called AFTER the money
+ * path threw — at that point nothing was credited (or a partial side
+ * effect left state that processFundingWebhook is safe to re-run over),
+ * so staging the resolved input and acking 200 is strictly safer for
+ * the customer than letting the provider retry storm against a
+ * persistently failing endpoint.
+ */
+export async function stageWebhookReplay(input: FundingWebhookInput, err: unknown): Promise<void> {
+  const message = err instanceof Error ? err.message : String(err)
+  try {
+    await d1Query(
+      `INSERT INTO payment_webhook_replays (id, provider, input, attempts, last_error)
+       VALUES (?, ?, ?, 1, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         input = excluded.input,
+         attempts = attempts + 1,
+         last_error = excluded.last_error,
+         updated_at = datetime('now')`,
+      [input.eventId, input.provider, JSON.stringify(input), message.slice(0, 500)],
+    )
+  } catch (stageErr) {
+    // Staging itself failed (D1 outage). The last-resort safety net is
+    // still the provider's own retry: surface 500 only when we have no
+    // local record, so the delivery is not silently lost.
+    console.error(`[${input.provider} webhook] Failed to stage replay for ${input.eventId}:`, stageErr)
+    throw err
+  }
+}
+
+/** Reads staged replays oldest-first, ready for processFundingWebhook. */
+export async function getStagedWebhookReplays(limit: number): Promise<StagedWebhookReplay[]> {
+  const result = await d1Query(
+    "SELECT id, provider, input, attempts FROM payment_webhook_replays WHERE attempts < ? ORDER BY updated_at ASC LIMIT ?",
+    [WEBHOOK_REPLAY_MAX_ATTEMPTS, limit],
+  )
+  const rows: StagedWebhookReplay[] = []
+  for (const row of result.results ?? []) {
+    try {
+      rows.push({
+        id: row.id as string,
+        provider: row.provider as string,
+        input: JSON.parse(row.input as string) as FundingWebhookInput,
+        attempts: Number(row.attempts) || 0,
+      })
+    } catch (err) {
+      console.error("[webhook replay] Skipping corrupt staged row:", row.id, err)
+    }
+  }
+  return rows
+}
+
+/** Staged events that ran out of attempts and need admin review. */
+export async function countExhaustedWebhookReplays(): Promise<number> {
+  const result = await d1Query("SELECT COUNT(*) AS n FROM payment_webhook_replays WHERE attempts >= ?", [
+    WEBHOOK_REPLAY_MAX_ATTEMPTS,
+  ])
+  return Number(result.results?.[0]?.n ?? 0)
+}
+
+/** Removes a staged replay — called after a fully successful re-process. */
+export async function deleteWebhookReplay(id: string): Promise<void> {
+  await d1Query("DELETE FROM payment_webhook_replays WHERE id = ?", [id])
+}
+
+/**
+ * Records a failed replay pass (attempts + last_error) without
+ * rescheduling blindly — the row stays where it is and the next cron
+ * run picks it up again until WEBHOOK_REPLAY_MAX_ATTEMPTS.
+ */
+export async function failWebhookReplay(id: string, attempts: number, err: unknown): Promise<void> {
+  const message = err instanceof Error ? err.message : String(err)
+  await d1Query(
+    "UPDATE payment_webhook_replays SET attempts = ?, last_error = ?, updated_at = datetime('now') WHERE id = ?",
+    [attempts + 1, message.slice(0, 500), id],
+  )
+}

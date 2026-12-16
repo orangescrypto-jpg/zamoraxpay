@@ -13,51 +13,86 @@
 // a UNIQUE (user_id, trigger_key, period_key) row per send.
 
 import { randomUUID } from "crypto"
-import { d1Query } from "@/lib/d1"
+import { d1Query, d1Batch } from "@/lib/d1"
 import { isFeatureEnabled } from "@/src/services/config"
 import { getSettingNumber } from "@/src/services/siteSettings"
-import { sendPushToUser, type PushPayload } from "@/src/services/pushNotifications"
-import { runInChunks } from "@/lib/concurrency"
+import { sendPushToUsers, type PushPayload } from "@/src/services/pushNotifications"
 
 function todayKey(date: Date = new Date()): string {
   return date.toISOString().slice(0, 10)
 }
 
-/** Records that a trigger fired for a user today; returns false if it already did (skip send). */
-async function claimTriggerSlot(userId: string, triggerKey: string, nativeDB?: any): Promise<boolean> {
-  try {
-    await d1Query(
-      "INSERT INTO push_notification_log (id, user_id, trigger_key, period_key) VALUES (?, ?, ?, ?)",
-      [randomUUID(), userId, triggerKey, todayKey()],
-      nativeDB,
-    )
-    return true
-  } catch {
-    return false
-  }
-}
-
 // src/services/reEngagementNotifications.ts - fireForUsers()
-// Was: plain `for...of userIds` with 2 sequential awaits/user
-// (claimTriggerSlot, sendPushToUser), unbounded by row count. This is
-// the shared helper behind all 6 re-engagement triggers plus all 3
-// win-back stages (9 call sites), so it was the single highest-leverage
-// Hobby-plan duration risk in this project. Changed to bounded
-// concurrent chunks (20/chunk) via runInChunks; one user's failure is
-// isolated (allSettled) so it can't abort the rest of its chunk.
+// CPU / SUBREQUEST FIX (Workers Free plan, ~50 subrequests/invocation).
+// Was: per user, one claimTriggerSlot D1 INSERT + one
+// sendPushToUser() call, which internally re-loaded VAPID details (3
+// settings reads) and that user's subscriptions (1 read) before every
+// send — 5+ subrequests per user, unbounded by list size. Now:
+//
+//   1. The user list is CAPPED per invocation (the rest stay eligible
+//      and are picked up on the next cron pass — claims are per-day
+//      idempotent, so nothing is lost or double-sent).
+//   2. Users already claimed today are found in ONE SELECT; fresh
+//      claims are written in ONE d1Batch() call (each row independent,
+//      UNIQUE(user_id, trigger_key, period_key) still dedupes races).
+//   3. Payloads are grouped by identical content (most triggers send
+//      the same payload to everyone) so each group costs ONE
+//      sendPushToUsers() call = 1 VAPID read + 1 IN(...) subscription
+//      read + the actual sends.
+//
+// A full trigger now costs ~4-6 subrequests plus one send per
+// subscription actually reached, instead of ~5 per user up front.
+// `sent` counts successful SENDS (a user with 2 devices can count 2) —
+// the old shape counted users-with-≥1-send; monitoring should treat it
+// as "pushes delivered", not "users reached".
+const MAX_USERS_PER_TRIGGER_RUN = 12
+
 async function fireForUsers(
   triggerKey: string,
   userIds: string[],
   buildPayload: (userId: string) => PushPayload,
   nativeDB?: any,
 ): Promise<{ eligible: number; sent: number }> {
-  const results = await runInChunks(userIds, 20, async (userId) => {
-    const claimed = await claimTriggerSlot(userId, triggerKey, nativeDB)
-    if (!claimed) return 0
-    return sendPushToUser(userId, buildPayload(userId), nativeDB)
-  })
-  const sent = results.filter((r) => (r.result ?? 0) > 0).length
-  return { eligible: userIds.length, sent }
+  if (userIds.length === 0) return { eligible: 0, sent: 0 }
+
+  // Drop users already sent today BEFORE capping, otherwise every run picks the
+  // same first 12 and everyone after them never gets the nudge.
+  const logged = await d1Query(
+    "SELECT user_id FROM push_notification_log WHERE trigger_key = ? AND period_key = ?",
+    [triggerKey, todayKey()],
+    nativeDB,
+  )
+  const loggedSet = new Set((logged.results ?? []).map((r: any) => r.user_id as string))
+  const fresh = userIds.filter((userId) => !loggedSet.has(userId)).slice(0, MAX_USERS_PER_TRIGGER_RUN)
+
+  // Claim every fresh slot in ONE batched D1 call BEFORE sending — same
+  // claim-then-send contract as before, so a send failure consumes the
+  // slot and the user is never re-pinged for the same trigger today.
+  if (fresh.length === 0) return { eligible: 0, sent: 0 }
+  await d1Batch(
+    fresh.map((userId) => ({
+      sql: "INSERT INTO push_notification_log (id, user_id, trigger_key, period_key) VALUES (?, ?, ?, ?)",
+      params: [randomUUID(), userId, triggerKey, todayKey()],
+    })),
+    nativeDB,
+  )
+
+  // Group by identical payload (constant for most triggers) so each
+  // group is one batched lookup + fan-out instead of a send per user.
+  const groups = new Map<string, { userIds: string[]; payload: PushPayload }>()
+  for (const userId of fresh) {
+    const payload = buildPayload(userId)
+    const key = JSON.stringify(payload)
+    const group = groups.get(key)
+    if (group) group.userIds.push(userId)
+    else groups.set(key, { userIds: [userId], payload })
+  }
+
+  let sent = 0
+  for (const group of groups.values()) {
+    sent += await sendPushToUsers(group.userIds, group.payload, nativeDB)
+  }
+  return { eligible: fresh.length, sent }
 }
 
 // ── 1. Streak at risk ───────────────────────────────────────────────
@@ -285,17 +320,53 @@ export async function runInactivityWinBackTrigger(
   return { eligible: totalEligible, sent: totalSent }
 }
 
-/** Runs every re-engagement trigger once, for the daily cron job. */
-export async function runAllReEngagementTriggers(nativeDB?: any) {
-  const [streakAtRisk, unclaimedReward, walletIdle, weekendBonusLive, referralNudge, inactivityWinback] =
-    await Promise.all([
-      runStreakAtRiskTrigger(nativeDB),
-      runUnclaimedRewardTrigger(nativeDB),
-      runWalletIdleTrigger(nativeDB),
-      runWeekendBonusLiveTrigger(nativeDB),
-      runReferralNudgeTrigger(nativeDB),
-      runInactivityWinBackTrigger(nativeDB),
-    ])
+/**
+ * Runs the re-engagement triggers once, for the cron job.
+ *
+ * CPU / SUBREQUEST FIX: was Promise.all over all 6 triggers + the 3
+ * win-back stages in ONE invocation. Parallelism doesn't reduce the
+ * subrequest count — it just guarantees the SUM blows the Free plan's
+ * ~50/invocation cap as soon as several triggers have eligible users at
+ * once (each full trigger costs roughly 5 + sends). Now triggers run in
+ * fixed priority order against a rough per-invocation budget: a trigger
+ * that no longer fits is skipped with a note and picked up on the NEXT
+ * cron pass — per-user-per-day claims make every re-run idempotent, so
+ * skipping costs a delay, never a double-send or a lost nudge.
+ *
+ * Cadence: with the default budget the worst case needs ~3 runs to
+ * cover every trigger, so point the scheduler at /api/cron/re-engagement
+ * every 2-4 hours (not once a day) while on the Free plan. Raise
+ * RE_ENGAGEMENT_BUDGET (and MAX_USERS_PER_TRIGGER_RUN above) on Paid.
+ */
+const RE_ENGAGEMENT_BUDGET = 45
+const MIN_TRIGGER_BUDGET = 8
 
-  return { streakAtRisk, unclaimedReward, walletIdle, weekendBonusLive, referralNudge, inactivityWinback }
+export async function runAllReEngagementTriggers(nativeDB?: any) {
+  const results: Record<string, { eligible: number; sent: number; skipped?: string }> = {}
+  let budget = RE_ENGAGEMENT_BUDGET
+
+  // Rough per-trigger cost model: ~3 fixed queries (feature flag +
+  // eligibility SELECT + batched claims) + one send per subscription
+  // actually reached. `sent` is the honest proxy for that.
+  const runAndSpend = async (key: string, run: (nativeDB?: any) => Promise<{ eligible: number; sent: number }>) => {
+    if (budget < MIN_TRIGGER_BUDGET) {
+      results[key] = { eligible: 0, sent: 0, skipped: "invocation budget reached - will run on the next cron pass" }
+      return
+    }
+    const res = await run(nativeDB)
+    results[key] = res
+    budget -= 3 + res.sent
+  }
+
+  // Priority order: time-sensitive nudges first (a streak warning is
+  // worthless the next day), win-back last (inactivity stages tolerate
+  // a few hours' delay best).
+  await runAndSpend("streakAtRisk", runStreakAtRiskTrigger)
+  await runAndSpend("weekendBonusLive", runWeekendBonusLiveTrigger)
+  await runAndSpend("unclaimedReward", runUnclaimedRewardTrigger)
+  await runAndSpend("walletIdle", runWalletIdleTrigger)
+  await runAndSpend("referralNudge", runReferralNudgeTrigger)
+  await runAndSpend("inactivityWinback", runInactivityWinBackTrigger)
+
+  return results
 }

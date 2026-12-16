@@ -6,9 +6,12 @@
 // reference), so this route does NOT use payment_webhook_events as a
 // gate. The event is recorded only AFTER the wallet is credited and all
 // side effects applied (see src/services/paymentWebhook.ts). If anything
-// throws before that, we return 500 so Korapay retries - the old
-// "record first, credit second" order meant a failed credit was never
-// retried and the customer was never paid.
+// throws before that, the delivery is STAGED for the replay cron and
+// acked with 200 - the old "return 500 so Korapay retries" contract
+// meant a stuck payment produced a 24h retry storm, one Workers
+// invocation per redelivery, all burning CPU against the same failure.
+// The replay cron (/api/cron/replay-webhooks) re-runs the staged credit
+// until it succeeds; the credit stays idempotent throughout.
 
 import { NextRequest, NextResponse } from "next/server"
 import { korapayAdapter } from "@/src/services/providers/payment/korapay"
@@ -18,6 +21,7 @@ import {
   processFundingWebhook,
   recordWebhookEvent,
   isWebhookEventProcessed,
+  stageWebhookReplay,
 } from "@/src/services/paymentWebhook"
 import { resolvePendingWalletFunding } from "@/src/services/pendingWalletFundings"
 
@@ -112,9 +116,41 @@ export async function POST(req: NextRequest) {
     await recordWebhookEvent("korapay", eventIdStr, eventType, rawBody)
     return NextResponse.json({ received: true })
   } catch (err) {
-    // The wallet credit or a money-moving side effect failed. Do NOT
-    // record the event, and return 500 so Korapay retries the delivery.
-    console.error("[korapay webhook] Processing failed, requesting retry:", eventIdStr, err)
-    return NextResponse.json({ error: "Processing failed, please retry" }, { status: 500 })
+    // The wallet credit or a money-moving side effect failed. Stage a
+    // replay-ready input and ack 200 — the replay cron retries it with
+    // idempotent steps until it succeeds. Only if STAGING itself fails
+    // (D1 outage) do we fall back to 500, the last-resort way to keep
+    // Korapay's own retries as the safety net.
+    console.error("[korapay webhook] Processing failed, staging replay:", eventIdStr, err)
+    const userId = payload?.data?.metadata?.userId
+    const amountKobo = Math.round((payload?.data?.amount ?? 0) * 100)
+    // Shared merchant account: the site-tag check must hold on this path too,
+    // because the error can be thrown before the check above has run.
+    const ours = payload?.data?.metadata?.site === (process.env.NEXT_PUBLIC_SITE_TAG || "zamoraxpay.com.ng")
+    if (ours && payload?.event === "charge.success" && payload?.data?.status === "success" && userId && amountKobo > 0) {
+      try {
+        await stageWebhookReplay(
+          {
+            provider: "korapay",
+            eventId: eventIdStr,
+            eventType,
+            rawBody,
+            userId: String(userId),
+            amountKobo,
+            fundingSource: extractKorapayFundingSource(payload),
+          },
+          err,
+        )
+        return NextResponse.json({ received: true, note: "Queued for replay" })
+      } catch (stageErr) {
+        console.error("[korapay webhook] Staging failed too, requesting provider retry:", eventIdStr, stageErr)
+        return NextResponse.json({ error: "Processing failed, please retry" }, { status: 500 })
+      }
+    }
+    // Non-creditable event failed while being recorded — record is
+    // best-effort by contract; ack either way so Korapay doesn't retry
+    // something we can never credit.
+    await recordWebhookEvent("korapay", eventIdStr, eventType, rawBody).catch(() => {})
+    return NextResponse.json({ received: true, note: "Recorded despite processing error" })
   }
 }

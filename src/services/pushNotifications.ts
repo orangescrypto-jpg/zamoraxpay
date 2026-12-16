@@ -12,7 +12,7 @@
 import { sendNotification, generateVAPIDKeys } from "web-push-neo"
 import { randomUUID } from "crypto"
 import { d1Query } from "@/lib/d1"
-import { getSetting } from "@/src/services/siteSettings"
+import { getSetting, getSettings } from "@/src/services/siteSettings"
 
 export interface PushSubscriptionRecord {
   id: string
@@ -76,12 +76,19 @@ export async function generateVapidKeys(): Promise<{ publicKey: string; privateK
   return generateVAPIDKeys()
 }
 
-async function loadVapidDetails(nativeDB?: any): Promise<VapidDetails | null> {
-  const publicKey = await getVapidPublicKey(nativeDB)
-  const privateKey = await getVapidPrivateKey(nativeDB)
+// CPU FIX: was 3 separate getSetting() awaits = 3 D1 subrequests on
+// EVERY push batch. getSettings() reads all three keys in ONE query,
+// and the result is exported so the blog push sweep can reuse it.
+export async function getVapidDetails(nativeDB?: any): Promise<VapidDetails | null> {
+  const settings = await getSettings(
+    ["vapid_public_key", "vapid_private_key", "vapid_contact_email"],
+    nativeDB,
+  )
+  const publicKey = settings["vapid_public_key"]
+  const privateKey = settings["vapid_private_key"]
   if (!publicKey || !privateKey) return null
 
-  const contactEmail = (await getSetting("vapid_contact_email", nativeDB)) || "ZamoraxLogic@gmail.com"
+  const contactEmail = settings["vapid_contact_email"] || "ZamoraxLogic@gmail.com"
   return { subject: `mailto:${contactEmail}`, publicKey, privateKey }
 }
 
@@ -196,7 +203,7 @@ async function sendAll(
 
 /** Sends a push to every subscription a user has. Returns successful sends. */
 export async function sendPushToUser(userId: string, payload: PushPayload, nativeDB?: any): Promise<number> {
-  const vapid = await loadVapidDetails(nativeDB)
+  const vapid = await getVapidDetails(nativeDB)
   if (!vapid) return 0
 
   const subscriptions = await getSubscriptionsForUser(userId, nativeDB)
@@ -204,31 +211,77 @@ export async function sendPushToUser(userId: string, payload: PushPayload, nativ
   return sendAll(subscriptions, body, vapid, nativeDB)
 }
 
-/** Sends the same push to a batch of users. Returns total successful sends. */
+/**
+ * Sends the same push to a batch of users. Returns total successful sends.
+ *
+ * CPU / SUBREQUEST FIX: was one getSubscriptionsForUser() D1 query per
+ * user inside a sequential loop — a 50-user batch was 50 subrequests
+ * before a single send even started. All subscriptions are now fetched
+ * in ONE IN(...) query and the sends fan out through sendAll as before.
+ */
 export async function sendPushToUsers(
   userIds: string[],
   payload: PushPayload,
   nativeDB?: any,
 ): Promise<number> {
-  const vapid = await loadVapidDetails(nativeDB)
-  if (!vapid) return 0
+  const vapid = await getVapidDetails(nativeDB)
+  if (!vapid || userIds.length === 0) return 0
 
-  // Subscription lookups are cheap D1 reads; fan the actual sends out
-  // through sendAll so the list size doesn't multiply the wall time.
-  const body = JSON.stringify(payload)
-  const all: PushSubscriptionRecord[] = []
-  for (const userId of userIds) {
-    all.push(...(await getSubscriptionsForUser(userId, nativeDB)))
-  }
-  return sendAll(all, body, vapid, nativeDB)
+  const placeholders = userIds.map(() => "?").join(", ")
+  const result = await d1Query(
+    `SELECT id, user_id, endpoint, p256dh, auth FROM push_subscriptions WHERE user_id IN (${placeholders})`,
+    userIds,
+    nativeDB,
+  )
+  const subscriptions = (result.results ?? []).map(toRecord)
+  return sendAll(subscriptions, JSON.stringify(payload), vapid, nativeDB)
 }
 
 /** Sends the same push to every subscribed endpoint site-wide (broadcasts). */
 export async function broadcastPush(payload: PushPayload, nativeDB?: any): Promise<number> {
-  const vapid = await loadVapidDetails(nativeDB)
+  const vapid = await getVapidDetails(nativeDB)
   if (!vapid) return 0
 
   const subscriptions = await getAllSubscriptions(nativeDB)
   const body = JSON.stringify(payload)
   return sendAll(subscriptions, body, vapid, nativeDB)
+}
+
+/**
+ * Broadcasts to ONE bounded window of the subscription list, for callers
+ * that sweep a site-wide push across multiple cron invocations (see the
+ * blog push sweep). Returns the window's successful sends plus the total
+ * subscription count and whether more windows remain after this one.
+ *
+ * WHY NOT broadcastPush FOR EVERYTHING: a broadcast to N subscribers is
+ * N payload encryptions (ECDH + HKDF + AES-GCM each, real CPU) and N
+ * HTTP subrequests — all billed to the SAME Workers invocation even
+ * under ctx.waitUntil. Past ~50 subscribers that trips both the CPU
+ * limit (Error 1102) and the Free plan's 50-subrequests/invocation cap.
+ * This cursor-style window keeps every invocation at `batchSize` sends
+ * no matter how large the subscriber base grows.
+ */
+export async function broadcastPushBatched(
+  payload: PushPayload,
+  afterRowid: number,
+  batchSize: number,
+  nativeDB?: any,
+): Promise<{ sent: number; total: number; hasMore: boolean; nextCursor: number }> {
+  const vapid = await getVapidDetails(nativeDB)
+  if (!vapid) return { sent: 0, total: 0, hasMore: false, nextCursor: afterRowid }
+
+  const countResult = await d1Query("SELECT COUNT(*) AS n FROM push_subscriptions", [], nativeDB)
+  const total = Number(countResult.results?.[0]?.n ?? 0) || 0
+
+  // Cursor on rowid, not OFFSET: dead subscriptions are deleted while we send,
+  // and failed sends must not be repeated on the next run.
+  const window = await d1Query(
+    "SELECT rowid AS rid, id, user_id, endpoint, p256dh, auth FROM push_subscriptions WHERE rowid > ? ORDER BY rowid LIMIT ?",
+    [afterRowid, batchSize],
+    nativeDB,
+  )
+  const rows: any[] = window.results ?? []
+  const nextCursor = rows.length ? Number(rows[rows.length - 1].rid) : afterRowid
+  const sent = await sendAll(rows.map(toRecord), JSON.stringify(payload), vapid, nativeDB)
+  return { sent, total, hasMore: rows.length === batchSize, nextCursor }
 }

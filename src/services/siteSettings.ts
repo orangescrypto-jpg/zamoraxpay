@@ -31,6 +31,28 @@ export async function getSetting(key: string, nativeDB?: any): Promise<string | 
   return result.results?.[0]?.value ?? null
 }
 
+// Batched variant of getSetting(): reads several keys in ONE query instead of
+// one query per key. Returns a plain { key: value } map; keys with no row
+// (or a null value) are simply absent from the map, so callers should use
+// `settings["some_key"]` (undefined-safe) rather than assuming every key is present.
+export async function getSettings(keys: string[], nativeDB?: any): Promise<Record<string, string>> {
+  if (keys.length === 0) return {}
+  const placeholders = keys.map(() => "?").join(", ")
+  const result = await d1Query(
+    `SELECT key, value FROM site_settings WHERE key IN (${placeholders})`,
+    keys,
+    nativeDB,
+  )
+  const map: Record<string, string> = {}
+  for (const r of result.results ?? []) {
+    const row = r as any
+    if (row.value !== null && row.value !== undefined) {
+      map[row.key] = row.value
+    }
+  }
+  return map
+}
+
 export async function getSettingNumber(key: string, fallback: number, nativeDB?: any): Promise<number> {
   const raw = await getSetting(key, nativeDB)
   if (raw === null) return fallback

@@ -2,9 +2,10 @@
 // Nomba webhook - verifies signature, then credits the wallet.
 // Same processing contract as the Korapay/Paystack handlers (see
 // src/services/paymentWebhook.ts for why the event is recorded AFTER the
-// credit, not before): on failure to credit we return 500 so Nomba
-// retries; on success (or on events we deliberately ignore) we return
-// 200 after recording the event.
+// credit, not before): on failure to credit the delivery is STAGED for
+// the replay cron and acked 200 (no provider retry storm); on success
+// (or on events we deliberately ignore) we return 200 after recording
+// the event.
 //
 // Register this URL on the Nomba dashboard (Developer > Webhook Setup)
 // as https://<your-domain>/api/wallet/webhooks/nomba, subscribe to the
@@ -75,6 +76,8 @@ import {
   processFundingWebhook,
   recordWebhookEvent,
   isWebhookEventProcessed,
+  stageWebhookReplay,
+  type FundingWebhookInput,
 } from "@/src/services/paymentWebhook"
 
 // The funding reference the fund route mints: ZPWF-<uuid>, e.g.
@@ -234,6 +237,13 @@ export async function POST(req: NextRequest) {
   const eventIdStr = String(eventId)
   const eventType = payload?.event_type ?? "unknown"
 
+  // The credit input as soon as it is fully resolved (user + amount +
+  // funding source). If processFundingWebhook throws, the catch below
+  // stages exactly this object for the replay cron - no need to re-run
+  // the defensive payload scan on the failure path (which is usually a
+  // D1 outage, i.e. the worst time to issue more D1 queries).
+  let replayInput: FundingWebhookInput | null = null
+
   try {
     // Cheap early exit for retries of events that FULLY processed. This
     // is an optimisation only - correctness does not depend on it.
@@ -333,7 +343,7 @@ export async function POST(req: NextRequest) {
         // events creditable (worst case it differs from the verify path's
         // reference, and creditWallet's per-reference idempotency is
         // still backed by the pending-funding reconcile loop).
-        await processFundingWebhook({
+        replayInput = {
           provider: "nomba",
           eventId: fundingReference ?? eventIdStr,
           eventType,
@@ -341,7 +351,8 @@ export async function POST(req: NextRequest) {
           userId,
           amountKobo,
           fundingSource: extractNombaFundingSource(payload),
-        })
+        }
+        await processFundingWebhook(replayInput)
 
         if (fundingReference) {
           // Our own ZPWF-<uuid> echo - same as Korapay's
@@ -362,9 +373,25 @@ export async function POST(req: NextRequest) {
     await recordWebhookEvent("nomba", eventIdStr, eventType, rawBody)
     return NextResponse.json({ received: true })
   } catch (err) {
-    // The wallet credit or a money-moving side effect failed. Do NOT
-    // record the event, and return 500 so Nomba retries the delivery.
-    console.error("[nomba webhook] Processing failed, requesting retry:", eventIdStr, err)
+    // The wallet credit or a money-moving side effect failed. Stage the
+    // already-resolved credit input and ack 200 — the replay cron retries
+    // it with idempotent steps until it succeeds, instead of Nomba
+    // retry-storming a persistently failing endpoint for hours. Only if
+    // STAGING itself fails (D1 outage) do we fall back to 500, keeping
+    // Nomba's own retries as the last-resort safety net.
+    console.error("[nomba webhook] Processing failed, staging replay:", eventIdStr, err)
+    if (replayInput) {
+      try {
+        await stageWebhookReplay(replayInput, err)
+        return NextResponse.json({ received: true, note: "Queued for replay" })
+      } catch (stageErr) {
+        console.error("[nomba webhook] Staging failed too, requesting provider retry:", eventIdStr, stageErr)
+        return NextResponse.json({ error: "Processing failed, please retry" }, { status: 500 })
+      }
+    }
+    // Failed before the user/amount were resolved (e.g. D1 error during the
+    // lookups). This may be a real payment, so do NOT record it as processed:
+    // ask Nomba to redeliver.
     return NextResponse.json({ error: "Processing failed, please retry" }, { status: 500 })
   }
 }

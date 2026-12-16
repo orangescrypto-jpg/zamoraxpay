@@ -29,6 +29,7 @@
 // refused. An outage in the limiter must not silently disable the limit.
 
 import { d1Query } from "@/lib/d1"
+import { runAfterResponse } from "@/lib/afterResponse"
 import { hashPin, isLegacyPinHash, verifyPin } from "@/src/services/pin"
 
 export const MAX_FAILED_ATTEMPTS = 5
@@ -151,16 +152,27 @@ export async function checkPinWithLimit(
     // verify so users migrate without a forced PIN reset — best-effort: a
     // failed write only means this user keeps paying the legacy cost until
     // their next successful verify.
+    //
+    // CPU FIX: the migration write (hashPin = a SECOND scrypt call, on
+    // top of the verify) used to run INLINE inside the purchase request.
+    // A legacy-hash user's purchase paid 2 scrypt calls back-to-back in
+    // one invocation — the single worst CPU spike shape in the app on
+    // the ~10ms Free-plan cap. The rehash now runs AFTER the response
+    // (ctx.waitUntil on Workers): same invocation billing, but off the
+    // critical path and the clearAttempts/bookkeeping below proceeds
+    // immediately.
     if (isLegacyPinHash(storedHash)) {
-      try {
-        await d1Query(
-          "UPDATE users SET transaction_pin_hash = ?, updated_at = datetime('now') WHERE id = ?",
-          [hashPin(pin), userId],
-          nativeDB,
-        )
-      } catch (err) {
-        console.error("[pinGuard] failed to upgrade legacy PIN hash:", err)
-      }
+      await runAfterResponse(async () => {
+        try {
+          await d1Query(
+            "UPDATE users SET transaction_pin_hash = ?, updated_at = datetime('now') WHERE id = ?",
+            [hashPin(pin), userId],
+            nativeDB,
+          )
+        } catch (err) {
+          console.error("[pinGuard] failed to upgrade legacy PIN hash:", err)
+        }
+      })
     }
 
     // Correct: the reserved attempt was not a failure. Reset the counter.

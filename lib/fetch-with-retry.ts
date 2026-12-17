@@ -62,6 +62,17 @@ function retryAfterMs(res: Response): number | null {
   return null
 }
 
+/**
+ * Floor applied to a 429 retry wait when the provider sends no
+ * Retry-After header (common for a raw rate-limiter HTML page that
+ * never reaches the provider's own API layer, e.g. Pairgate's "Too
+ * Many Requests" response). Without this, backoffDelay's first-attempt
+ * wait is only ~500-750ms, which is shorter than many providers' real
+ * per-second window and just produces another immediate 429 — burning
+ * the retry budget without ever actually waiting long enough.
+ */
+const RATE_LIMIT_MIN_BACKOFF_MS = 2500
+
 export async function fetchWithRetry(
   input: string | URL,
   init: RequestInit = {},
@@ -104,7 +115,11 @@ export async function fetchWithRetry(
       // so the caller sees the real failure instead of a thrown error.
       if (attempt === retries - 1) return res
 
-      await sleep(retryAfterMs(res) ?? backoffDelay(attempt, baseDelayMs))
+      const fallbackDelay =
+        res.status === 429
+          ? Math.max(RATE_LIMIT_MIN_BACKOFF_MS, backoffDelay(attempt, baseDelayMs))
+          : backoffDelay(attempt, baseDelayMs)
+      await sleep(retryAfterMs(res) ?? fallbackDelay)
       continue
     } catch (err) {
       clearTimeout(timeout)

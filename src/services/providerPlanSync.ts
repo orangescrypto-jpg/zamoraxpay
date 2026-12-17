@@ -198,6 +198,7 @@ const EXAM_BOARDS = ["WAEC", "NECO", "JAMB", "NABTEB"]
 export type ExamPinType =
   | "registration"
   | "registration_with_mock"
+  | "registration_without_mock"
   | "mock_only"
   | "result_checker"
 
@@ -217,11 +218,16 @@ function classifyExamPinType(rawText: string): ExamPinType | null {
   const hasWithoutMock = /without\s*mock|no\s*mock|excl(uding|\.)?\s*mock/.test(text)
   const hasRegistrationWording = /registration|reg\s*-?pin|\bde\b|direct\s*entry|\butme\b/.test(text)
 
-  // "UTME PIN (without mock)" contains the word "mock" but explicitly
-  // excludes it — must be checked first so it doesn't fall into either
-  // mock branch below. It's a plain registration PIN.
+  // "UTME PIN (without mock)" is a DISTINCT, separately priced JAMB
+  // product from the plain "UTME PIN" below (confirmed live:
+  // ClubKonnect sells "UTME PIN" at ₦4,700 and "UTME PIN (without
+  // mock)" at ₦7,200 as two separate catalog rows) — it must get its
+  // own logical code rather than collapsing into "registration", or
+  // one of the two silently overwrites the other's mapping row at
+  // upsert time (same natural key), leaving only one JAMB price ever
+  // configured no matter how many times sync runs.
   if (hasWithoutMock && hasRegistrationWording) {
-    return "registration"
+    return "registration_without_mock"
   }
 
   // Mock-only products ("UTME (Mock Only)") — a mock exam only, no

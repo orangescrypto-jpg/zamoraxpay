@@ -635,7 +635,15 @@ export async function syncClubkonnectExamPinPrices(
       )
       if (existing) updated++
       else created++
-      boardKeptKeys.add(`${examBoard}\u0000${examPinType}`)
+      // prunePlanMappingsForBiller expects BARE plan codes (it already
+      // scopes its own query to this serviceType+providerKey+network),
+      // not the "network\u0000planCode" composite key other prune
+      // call sites use. Adding the board prefix here made every
+      // freshly-written row's key fail to match on the very next
+      // comparison, so prune deleted everything the loop above just
+      // created or updated in the same run (the "5 new, 5 removed"
+      // symptom with 0 mappings ever surviving).
+      boardKeptKeys.add(examPinType)
     }
 
     // Only THIS board's stale rows are removed; the empty-set guard in

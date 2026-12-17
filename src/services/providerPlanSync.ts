@@ -1168,13 +1168,36 @@ const PAIRGATE_CABLE_PROVIDER_SLUGS: Record<string, string> = {
 // back to back). A small fixed delay between iterations keeps every
 // request loop comfortably under a 1-request-per-second ceiling
 // without needing to know Pairgate's exact limit.
-function pairgateThrottleDelay() {
-  // Bumped from 1500ms: live 429s (raw "Too Many Requests" HTML, no
-  // Retry-After header) were still happening at 1500ms between calls,
-  // meaning Pairgate's real per-second window is tighter than that.
-  // 3000ms given with margin since Pairgate's limit applies per-second
-  // across the whole account, not per-sync-run.
-  return new Promise((resolve) => setTimeout(resolve, 3000))
+// Module-scope gate (not just a fixed delay): serializes every Pairgate
+// call this process makes, including the very first one of a sync run,
+// and backs off harder the longer 429s persist. A fixed delay before
+// each call doesn't help when two syncs overlap (e.g. Data sync fired
+// while Cable sync's own gaps are still running) — both independently
+// wait their own 1500-3000ms and can still both land in the same
+// window. This instead makes every call wait for the PREVIOUS Pairgate
+// call's own gap to have elapsed, process-wide, before firing.
+let pairgateNextSlotAt = 0
+let pairgateConsecutive429s = 0
+const PAIRGATE_BASE_GAP_MS = 4000
+
+async function pairgateThrottleDelay() {
+  const now = Date.now()
+  const wait = Math.max(0, pairgateNextSlotAt - now)
+  if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait))
+  // Back off the gap itself on repeated 429s — a full-catalog Data sync
+  // issuing live 429s even with pacing in place means the real window
+  // is wider than our base guess, not just that this one call was
+  // unlucky. Reset happens in pairgateNoteSuccess below.
+  const gap = PAIRGATE_BASE_GAP_MS * 2 ** Math.min(pairgateConsecutive429s, 3)
+  pairgateNextSlotAt = Date.now() + gap
+}
+
+function pairgateNoteResult(res: Response) {
+  if (res.status === 429) {
+    pairgateConsecutive429s++
+  } else if (res.ok) {
+    pairgateConsecutive429s = 0
+  }
 }
 
 // Cable billers as PairGate might return their provider_name (casing
@@ -1346,6 +1369,7 @@ export async function syncPairgateDataPlans(
     // live even with inter-request pacing in place.
     { retries: 4, timeoutMs: 15_000, retryUnsafe: false },
   )
+  pairgateNoteResult(categoriesRes)
   const categoriesJson = await parseJsonOrThrow(categoriesRes, "Pairgate", "data-plans/categories")
   const categories: { provider_name?: string; plan_type?: string }[] = Array.isArray(categoriesJson?.data)
     ? categoriesJson.data
@@ -1377,6 +1401,7 @@ export async function syncPairgateDataPlans(
       { method: "GET", headers },
       { retries: 4, timeoutMs: 15_000, retryUnsafe: false },
     )
+    pairgateNoteResult(plansRes)
     const plansJson = await parseJsonOrThrow(plansRes, "Pairgate", "data-plans")
     const byProvider = parsePairgatePlansByProvider(plansJson)
 
@@ -1425,6 +1450,7 @@ export async function syncPairgateCablePlans(
       { method: "GET", headers },
       { retries: 4, timeoutMs: 15_000, retryUnsafe: false },
     )
+    pairgateNoteResult(res)
     const json = await parseJsonOrThrow(res, "Pairgate", "cable-plans")
     const byProvider = parsePairgatePlansByProvider(json)
 

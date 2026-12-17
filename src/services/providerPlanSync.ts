@@ -1169,7 +1169,12 @@ const PAIRGATE_CABLE_PROVIDER_SLUGS: Record<string, string> = {
 // request loop comfortably under a 1-request-per-second ceiling
 // without needing to know Pairgate's exact limit.
 function pairgateThrottleDelay() {
-  return new Promise((resolve) => setTimeout(resolve, 1500))
+  // Bumped from 1500ms: live 429s (raw "Too Many Requests" HTML, no
+  // Retry-After header) were still happening at 1500ms between calls,
+  // meaning Pairgate's real per-second window is tighter than that.
+  // 3000ms given with margin since Pairgate's limit applies per-second
+  // across the whole account, not per-sync-run.
+  return new Promise((resolve) => setTimeout(resolve, 3000))
 }
 
 // Cable billers as PairGate might return their provider_name (casing

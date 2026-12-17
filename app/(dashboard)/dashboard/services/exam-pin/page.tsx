@@ -11,19 +11,27 @@ import { PurchaseReviewDialog } from "@/components/dashboard/PurchaseReviewDialo
 
 const EXAM_BODIES = ["WAEC", "NECO", "JAMB", "NABTEB"]
 
-// JAMB sells four distinct real products where other boards sell two -
+// JAMB sells FIVE distinct real products where other boards sell two -
 // a bare registration PIN, the same bundled with a mock exam, a
-// registration PIN explicitly without a mock exam, and a mock-exam-only
-// product with no registration. Those extra two ("registration_with_mock",
-// "mock_only") are JAMB-only; every other board only ever offers
-// "registration" / "result_checker" (see classifyExamPinType in
-// providerPlanSync.ts for how these are derived from each provider's
-// catalog).
-type PinType = "registration" | "registration_with_mock" | "mock_only" | "result_checker"
+// registration PIN explicitly without a mock exam (a separate, separately
+// priced product from the bare one - not the same as leaving mock out
+// of the plain PIN), a mock-exam-only product with no registration, and
+// result checking. Those extra three ("registration_with_mock",
+// "registration_without_mock", "mock_only") are JAMB-only; every other
+// board only ever offers "registration" / "result_checker" (see
+// classifyExamPinType in providerPlanSync.ts for how these are derived
+// from each provider's catalog).
+type PinType =
+  | "registration"
+  | "registration_with_mock"
+  | "registration_without_mock"
+  | "mock_only"
+  | "result_checker"
 
 const PIN_TYPE_LABELS: Record<PinType, string> = {
   registration: "Registration PIN",
   registration_with_mock: "Registration PIN (with mock)",
+  registration_without_mock: "Registration PIN (without mock)",
   mock_only: "Mock Exam Only",
   result_checker: "Result Checker PIN",
 }
@@ -31,6 +39,7 @@ const PIN_TYPE_LABELS: Record<PinType, string> = {
 const PIN_TYPE_DESCRIPTIONS: Record<PinType, string> = {
   registration: "Used to register for the exam, before it's written.",
   registration_with_mock: "Registers you for the exam and includes a mock exam.",
+  registration_without_mock: "Registers you for the exam only, with no mock exam included.",
   mock_only: "A mock exam only - does not register you for the real exam.",
   result_checker: "Used to check your result, after it's released.",
 }
@@ -40,7 +49,7 @@ const PIN_TYPE_DESCRIPTIONS: Record<PinType, string> = {
 // original two.
 function pinTypesFor(examBody: string): PinType[] {
   return examBody === "JAMB"
-    ? ["registration", "registration_with_mock", "mock_only", "result_checker"]
+    ? ["registration", "registration_with_mock", "registration_without_mock", "mock_only", "result_checker"]
     : ["registration", "result_checker"]
 }
 

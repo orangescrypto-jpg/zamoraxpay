@@ -1,4 +1,4 @@
-// app/(dashboard)/services/data/page.tsx
+// app/(dashboard)/dashboard/services/data/page.tsx
 "use client"
 
 import { useCallback, useEffect, useMemo, useState } from "react"
@@ -17,6 +17,8 @@ import { pushRecentPhone } from "@/lib/recentPhones"
 import { AmountChips } from "@/components/ui/amount-chips"
 import { detectNetwork, matchesSelectedNetwork, type NetworkName } from "@/lib/networkDetect"
 import { PurchaseReviewDialog } from "@/components/dashboard/PurchaseReviewDialog"
+import { NetworkPicker } from "@/components/dashboard/NetworkPicker"
+import { PlanCard, bestValueCodeAmong } from "@/components/dashboard/PlanCard"
 import { DataBalanceCheck } from "@/components/ui/data-balance-check"
 
 const NETWORKS: NetworkName[] = ["MTN", "Airtel", "Glo", "9mobile"]
@@ -149,6 +151,22 @@ function labelFromPlanCode(code: string): string {
       ")"
     : ""
   return `${sizeLabel} - ${dayLabel}${bundleLabel}`
+}
+
+// MB size of a canonical plan code (the leading "<N>mb" segment), for the
+// PlanCard price-per-GB "Best value" computation. Null when the code does
+// not encode a size.
+function sizeMbFromPlanCode(code: string): number | null {
+  const match = code.match(/^(\d+)mb-/i)
+  return match ? parseInt(match[1], 10) : null
+}
+
+// Validity chip text for a PlanCard from the canonical "<N>d" segment.
+function validityChipFromPlanCode(code: string): string | null {
+  const match = code.match(/-(\d+)d(?:-[a-z0-9_+]+)*$/i)
+  if (!match) return null
+  const days = parseInt(match[1], 10)
+  return days === 1 ? "1 day" : `${days} days`
 }
 
 export default function DataPage() {
@@ -564,14 +582,9 @@ export default function DataPage() {
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
           <label className="mb-1 block text-sm font-medium text-secondary-text">Network</label>
-          <div role="radiogroup" aria-label="Network" className="grid grid-cols-4 gap-2">
-            {NETWORKS.map((n) => (
-              <button type="button" key={n} role="radio" aria-checked={network === n} onClick={() => setNetwork(n)}
-                className={`rounded-md border py-2 text-sm font-medium ${network === n ? "border-primary bg-primary/10 text-primary" : "border-border text-secondary-text"}`}>
-                {n}
-              </button>
-            ))}
-          </div>
+          {/* Phase 10 redesign: brand logo tiles replace the text buttons.
+              Same selection state, no behavior change. */}
+          <NetworkPicker value={network} onChange={setNetwork} ariaLabel="Select a network" />
         </div>
 
         <div>
@@ -657,22 +670,40 @@ export default function DataPage() {
                   No {categoryLabel(category).toLowerCase()} plans for {network} in this tab.
                 </div>
               ) : (
-                <select
-                  id="data-plan-select"
-                  value={planCode}
-                  onChange={(e) => selectVariantByCode(e.target.value)}
-                  aria-label="Data plan"
-                  className="w-full rounded-md border border-border px-3 py-2 text-sm"
-                >
+                // Phase 10 redesign: plan cards grid (big bold size, validity
+                // chip, price, computed "Best value" tag) replaces the plan
+                // dropdown. Same plan codes, same selection state.
+                <div role="radiogroup" aria-label="Data plan" className="grid max-h-72 grid-cols-2 gap-2 overflow-y-auto p-0.5">
                   {groupsForCategory.map((g) => {
                     const v = g.variants.find((x) => x.category === category)!
                     return (
-                      <option key={v.planCode} value={v.planCode}>
-                        {labelFromPlanCode(v.planCode)} - {formatNaira(v.priceKobo)}
-                      </option>
+                      <PlanCard
+                        key={v.planCode}
+                        plan={{
+                          planCode: v.planCode,
+                          label: labelFromPlanCode(v.planCode),
+                          priceKobo: v.priceKobo,
+                          sizeMb: sizeMbFromPlanCode(v.planCode),
+                          validity: validityChipFromPlanCode(v.planCode),
+                          category: null,
+                        }}
+                        selected={planCode === v.planCode}
+                        isBestValue={bestValueCodeAmong(
+                          groupsForCategory.map((x) => {
+                            const variant = x.variants.find((y) => y.category === category)!
+                            return {
+                              planCode: variant.planCode,
+                              label: labelFromPlanCode(variant.planCode),
+                              priceKobo: variant.priceKobo,
+                              sizeMb: sizeMbFromPlanCode(variant.planCode),
+                            }
+                          }),
+                        ) === v.planCode}
+                        onSelect={selectVariantByCode}
+                      />
                     )
                   })}
-                </select>
+                </div>
               )}
             </>
           )}

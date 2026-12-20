@@ -1877,3 +1877,333 @@ export async function syncNombaCablePlans(
 
   return { fetched, ...counts }
 }
+
+// ============================================================================
+// mySubwallet (December 2026)
+// ============================================================================
+// Verified against https://docs.mysubwallet.ng (live OpenAPI pulled from
+// api.mysubwallet.ng/openapi.json). Unlike Inlomax's single /services dump,
+// mySubwallet exposes one catalog endpoint per service:
+//   GET /api/data-plan        -> { status, plan: [{ network, network_type, name, plan_id, amount }] }
+//   GET /api/cable-plans      -> { status, plan: [{ cable_name, plan_name, plan_price, plan_id }] }
+//   GET /api/exam-bodies      -> { status, plan: [{ exam_name, plan_id, amount: "₦5,350.00" }] }
+//   GET /api/cable-providers  -> { status, provider: [{ id, plan_id, cable_name }] }
+//   GET /api/discos           -> { status, bill: [{ plan_id, disco_name, logo }] }
+//   GET /api/betting-billers  -> { status, data: [{ id, name, logo, ... }] }
+//   GET /api/networks         -> { status, network: [{ network, plan_id }] }
+// Every response carries the string `status` envelope; 401 = bad token,
+// 402 = insufficient provider wallet balance. Auth is
+// `Authorization: Token <apiKey>` where apiKey is the AccessToken from
+// POST /api/user (stored as credentials.apiKey).
+//
+// Besides plan mappings, this sync writes four credential maps onto the
+// mysubwallet provider row (merged via updateVtuProviderConfig, never
+// overwriting the admin's apiKey/baseUrl/testMode):
+//   cableProviderIds   { GOTV: 1, DSTV: 2, STARTIME: 3, ... } (purchase + verification)
+//   discoIds           { IKEDC: 1, EKEDC: 2, ... } (purchase + verification)
+//   bettingBillerIds   { Bet9ja: 5, MSport: 2, ... } (purchase + verification)
+//   airtimeNetworkIds  { mtn: 1, airtel: 2, glo: 3, "9mobile": 4 } (fixed ids,
+//                      synced from /api/networks for verification/display)
+// Nothing is hardcoded in the adapter - a missing ID fails the purchase with
+// a "run the sync" message instead of guessing.
+
+// mySubwallet's exam catalog carries NO pin-type wording - just a board name
+// and a price ("WAEC" / ₦5,350.00). Inlomax has the same gap and the same
+// convention: assume result_checker, but say so loudly in the admin result so
+// the admin verifies against the provider dashboard before enabling the
+// service (registration pins cost far more than checkers).
+const MYSUBWALLET_EXAM_NOTE = "Their catalog shows one price per exam body with no pin type. We filed each as result_checker - verify each price against your mySubwallet dashboard before selling registration pins."
+
+// mySubwallet spells its cable provider "STARTIME" (no trailing S); our pages
+// and every other sync use "StarTimes". Everything else routes through
+// canonicalNetworkLabel (dstv/gotv/showmax are already in its map).
+function mySubwalletCableLabel(rawName: string): string {
+  const key = String(rawName ?? "").toLowerCase().replace(/[^a-z0-9]/g, "")
+  if (key === "startime" || key === "startimes") return "StarTimes"
+  return canonicalNetworkLabel(String(rawName ?? ""))
+}
+
+// disco_name keywords -> our short codes. Order matters: check "port
+// harcourt" before "harcourt" could match nothing, etc. Applied to
+// lowercase disco_name from /api/discos; anything unmatched is skipped
+// rather than guessed (the adapter fails loudly when a needed ID is absent).
+const DISCO_KEYWORD_MAP: { keyword: string; code: string }[] = [
+  { keyword: "ikeja", code: "IKEDC" },
+  { keyword: "eko", code: "EKEDC" },
+  { keyword: "abuja", code: "AEDC" },
+  { keyword: "port harcourt", code: "PHEDC" },
+  { keyword: "portharcourt", code: "PHEDC" },
+  { keyword: "phedc", code: "PHEDC" },
+  { keyword: "ibadan", code: "IBEDC" },
+  { keyword: "kano", code: "KEDCO" },
+  { keyword: "kaduna", code: "KAEDCO" },
+  { keyword: "jos", code: "JED" },
+  { keyword: "enugu", code: "EEDC" },
+  { keyword: "benin", code: "BEDC" },
+  { keyword: "yola", code: "YEDC" },
+]
+
+function mySubwalletDiscoCode(discoName: string): string | null {
+  const lower = String(discoName ?? "").toLowerCase()
+  for (const { keyword, code } of DISCO_KEYWORD_MAP) {
+    if (lower.includes(keyword)) return code
+  }
+  return null
+}
+
+// mySubwallet amounts arrive as display strings ("₦5,350.00", "194",
+// "4400.00") or numbers. Strip everything except digits and the dot.
+function parseMySubwalletNaira(raw: unknown): number {
+  if (typeof raw === "number") return raw
+  return parseFloat(String(raw ?? "").replace(/[^0-9.]/g, ""))
+}
+
+export interface MySubwalletSyncResult extends PlanSyncResult {
+  // Counts of credential-map entries written (not provider_plan_mappings
+  // rows, so kept out of fetched/created/updated/skipped, same as Inlomax's
+  // airtimeServiceIdsSynced).
+  cableProviderIdsSynced?: number
+  discoIdsSynced?: number
+  bettingBillerIdsSynced?: number
+  airtimeNetworkIdsSynced?: number
+  examPinTypeNote?: string
+}
+
+async function mySubwalletCatalogGet(
+  baseUrl: string,
+  apiKey: string,
+  path: string,
+  label: string,
+): Promise<any> {
+  const res = await fetchWithRetry(
+    `${baseUrl}${path}`,
+    { method: "GET", headers: { "Content-Type": "application/json", Authorization: `Token ${apiKey}` } },
+    { retries: 2, timeoutMs: 20_000, retryUnsafe: false },
+  )
+  const json = await parseJsonOrThrow(res, "mySubwallet", label)
+  if (String(json?.status ?? "").toLowerCase() === "fail") {
+    throw new Error(json?.message ?? `mySubwallet ${label} returned a failing status`)
+  }
+  return json
+}
+
+export async function syncMySubwalletPlans(
+  adminUserId: string,
+  credentials: { apiKey?: string; baseUrl?: string; testMode?: string } = {},
+  nativeDB?: any,
+): Promise<MySubwalletSyncResult> {
+  const testMode = credentials.testMode === "true" || credentials.testMode === "1"
+  const baseUrl =
+    credentials.baseUrl ||
+    process.env.MYSUBWALLET_BASE_URL ||
+    (testMode ? "https://sandbox.mysubwallet.ng" : "https://api.mysubwallet.ng")
+  const apiKey = credentials.apiKey || process.env.MYSUBWALLET_API_KEY
+  if (!apiKey) throw new Error("mySubwallet API key not configured")
+
+  let fetched = 0
+  let created = 0
+  let updated = 0
+  let skipped = 0
+
+  const rows: PlanMappingInput[] = []
+
+  // a) Data plans -> provider_plan_mappings (serviceType "data").
+  const dataJson = await mySubwalletCatalogGet(baseUrl, apiKey, "/api/data-plan", "data-plan")
+  const dataPlans: any[] = Array.isArray(dataJson?.plan) ? dataJson.plan : []
+  fetched += dataPlans.length
+  for (const plan of dataPlans) {
+    const planId = String(plan?.plan_id ?? "")
+    const network = canonicalNetworkLabel(String(plan?.network ?? ""))
+    const costKobo = Math.round(parseMySubwalletNaira(plan?.amount) * 100)
+    if (!planId || !network || Number.isNaN(costKobo) || costKobo <= 0) {
+      skipped++
+      continue
+    }
+    // network_type ("SME" / "GIFTING" / "VTU" / "AWOOF"...) disambiguates
+    // otherwise-identical plans, exactly like Inlomax's dataType.
+    const label = [plan?.name, plan?.network_type].filter(Boolean).join(" ")
+    rows.push({
+      serviceType: "data",
+      networkOrBiller: network,
+      planCode: canonicalizedPlanCode(String(plan?.name ?? ""), network, "data"),
+      providerKey: "mysubwallet",
+      providerPlanId: planId,
+      providerCostKobo: costKobo,
+      providerPlanLabel: label || null,
+    })
+  }
+
+  // b) Cable plans -> provider_plan_mappings (serviceType "cable").
+  const cableJson = await mySubwalletCatalogGet(baseUrl, apiKey, "/api/cable-plans", "cable-plans")
+  const cablePlans: any[] = Array.isArray(cableJson?.plan) ? cableJson.plan : []
+  fetched += cablePlans.length
+  for (const plan of cablePlans) {
+    const planId = String(plan?.plan_id ?? "")
+    const biller = mySubwalletCableLabel(String(plan?.cable_name ?? ""))
+    const costKobo = Math.round(parseMySubwalletNaira(plan?.plan_price) * 100)
+    if (!planId || !biller || Number.isNaN(costKobo) || costKobo <= 0) {
+      skipped++
+      continue
+    }
+    rows.push({
+      serviceType: "cable",
+      networkOrBiller: biller,
+      planCode: canonicalizedPlanCode(String(plan?.plan_name ?? ""), biller, "cable"),
+      providerKey: "mysubwallet",
+      providerPlanId: planId,
+      providerCostKobo: costKobo,
+      providerPlanLabel: plan?.plan_name ? String(plan.plan_name) : null,
+    })
+  }
+
+  // c) Exam bodies -> provider_plan_mappings (serviceType "exam_pin").
+  // plan_code MUST be our logical pin type ("registration" /
+  // "result_checker") - classifyExamPinType can't read a bare board name,
+  // so WAEC/NECO/NABTEB land on "result_checker" (same convention as
+  // Inlomax) with the verify-note surfaced to the admin.
+  const examJson = await mySubwalletCatalogGet(baseUrl, apiKey, "/api/exam-bodies", "exam-bodies")
+  const examBodies: any[] = Array.isArray(examJson?.plan) ? examJson.plan : []
+  fetched += examBodies.length
+  for (const plan of examBodies) {
+    const planId = String(plan?.plan_id ?? "")
+    const board = String(plan?.exam_name ?? "").trim().toUpperCase()
+    const costKobo = Math.round(parseMySubwalletNaira(plan?.amount) * 100)
+    const pinType = classifyExamPinType(String(plan?.exam_name ?? "")) ??
+      (["WAEC", "NECO", "NABTEB"].includes(board) ? "result_checker" : null)
+    if (!planId || !board || !pinType || Number.isNaN(costKobo) || costKobo <= 0) {
+      skipped++
+      continue
+    }
+    rows.push({
+      serviceType: "exam_pin",
+      networkOrBiller: board,
+      planCode: pinType,
+      providerKey: "mysubwallet",
+      providerPlanId: planId,
+      providerCostKobo: costKobo,
+      providerPlanLabel: String(plan?.exam_name ?? "") || null,
+    })
+  }
+
+  // One batched upsert per service type (same perf shape as syncInlomaxPlans),
+  // with per-type kept keys for the prune below. Data, cable and exam_pin all
+  // arrive from separate endpoints, but each is still a FULL catalog for its
+  // type, so per-type pruning is safe.
+  const keptByType: Record<string, Set<string>> = {
+    data: new Set(),
+    cable: new Set(),
+    exam_pin: new Set(),
+  }
+  for (const row of rows) {
+    keptByType[row.serviceType]?.add(`${row.networkOrBiller}\u0000${row.planCode}`)
+  }
+  const written = await batchUpsertPlanMappings(rows, adminUserId, nativeDB)
+  created += written.created
+  updated += written.updated
+
+  let deleted = 0
+  deleted += await prunePlanMappings("data", "mysubwallet", keptByType.data, nativeDB)
+  deleted += await prunePlanMappings("cable", "mysubwallet", keptByType.cable, nativeDB)
+  deleted += await prunePlanMappings("exam_pin", "mysubwallet", keptByType.exam_pin, nativeDB)
+
+  // d) Credential maps, written merged onto the provider row. A catalog that
+  // fails or comes back empty simply yields zero entries for that map (the
+  // adapter fails loudly at purchase time with a "run the sync" message), it
+  // never wipes what a previous sync wrote.
+
+  // cableProviderIds: /api/cable-providers { provider: [{ id, plan_id, cable_name }] }
+  const cableProvidersJson = await mySubwalletCatalogGet(baseUrl, apiKey, "/api/cable-providers", "cable-providers")
+  const cableProviders: any[] = Array.isArray(cableProvidersJson?.provider) ? cableProvidersJson.provider : []
+  const cableProviderIds: Record<string, string> = {}
+  for (const provider of cableProviders) {
+    const id = provider?.id
+    const name = String(provider?.cable_name ?? "")
+    if (id == null || !name) {
+      skipped++
+      continue
+    }
+    // Keyed by the letters+digits normalization the adapter reads ("GOTV",
+    // "DSTV", "STARTIME"/"STARTIMES" both -> "startime").
+    const key = name.toLowerCase().replace(/[^a-z0-9]/g, "")
+    cableProviderIds[key === "startimes" ? "startime" : key] = String(id)
+  }
+
+  // discoIds: /api/discos { bill: [{ plan_id, disco_name, logo }] }
+  const discosJson = await mySubwalletCatalogGet(baseUrl, apiKey, "/api/discos", "discos")
+  const discos: any[] = Array.isArray(discosJson?.bill) ? discosJson.bill : []
+  const discoIds: Record<string, string> = {}
+  for (const disco of discos) {
+    const planId = disco?.plan_id
+    const code = mySubwalletDiscoCode(String(disco?.disco_name ?? ""))
+    if (planId == null || !code) {
+      skipped++
+      continue
+    }
+    discoIds[code] = String(planId)
+  }
+
+  // bettingBillerIds: /api/betting-billers { data: [{ id, name, ... }] }
+  const bettingJson = await mySubwalletCatalogGet(baseUrl, apiKey, "/api/betting-billers", "betting-billers")
+  const bettingBillers: any[] = Array.isArray(bettingJson?.data) ? bettingJson.data : []
+  const bettingBillerIds: Record<string, string> = {}
+  for (const biller of bettingBillers) {
+    const id = biller?.id
+    const name = String(biller?.name ?? "")
+    if (id == null || !name) {
+      skipped++
+      continue
+    }
+    // Keyed by the display name ("Bet9ja", "MSport"); the adapter matches
+    // case-insensitively with punctuation stripped.
+    bettingBillerIds[name] = String(id)
+  }
+
+  // airtimeNetworkIds: fixed 1-4, but still confirmed live against
+  // /api/networks ({ network: [{ network, plan_id }] }) so a future change
+  // on their side is caught by the sync instead of silently wrong.
+  const airtimeNetworkIds: Record<string, string> = { mtn: "1", airtel: "2", glo: "3", "9mobile": "4" }
+  let airtimeNetworkIdsSynced = 0
+  try {
+    const networksJson = await mySubwalletCatalogGet(baseUrl, apiKey, "/api/networks", "networks")
+    const networks: any[] = Array.isArray(networksJson?.network) ? networksJson.network : []
+    for (const entry of networks) {
+      const name = String(entry?.network ?? "").toLowerCase().trim()
+      const planId = entry?.plan_id
+      if (!name || planId == null) continue
+      airtimeNetworkIds[name === "9mobile" || name === "9mob" ? "9mobile" : name] = String(planId)
+    }
+    airtimeNetworkIdsSynced = Object.keys(airtimeNetworkIds).length
+  } catch {
+    // /api/networks is a nice-to-have confirmation - the fixed map above is
+    // already correct, so a failure here never fails the whole sync.
+  }
+
+  if (Object.keys(cableProviderIds).length > 0 || Object.keys(discoIds).length > 0 || Object.keys(bettingBillerIds).length > 0) {
+    await updateVtuProviderConfig(
+      "mysubwallet",
+      {
+        credentials: {
+          ...(Object.keys(cableProviderIds).length ? { cableProviderIds: JSON.stringify(cableProviderIds) } : {}),
+          ...(Object.keys(discoIds).length ? { discoIds: JSON.stringify(discoIds) } : {}),
+          ...(Object.keys(bettingBillerIds).length ? { bettingBillerIds: JSON.stringify(bettingBillerIds) } : {}),
+          ...(airtimeNetworkIdsSynced > 0 ? { airtimeNetworkIds: JSON.stringify(airtimeNetworkIds) } : {}),
+        },
+      },
+      adminUserId,
+      nativeDB,
+    )
+  }
+
+  return {
+    fetched,
+    created,
+    updated,
+    skipped,
+    deleted,
+    cableProviderIdsSynced: Object.keys(cableProviderIds).length,
+    discoIdsSynced: Object.keys(discoIds).length,
+    bettingBillerIdsSynced: Object.keys(bettingBillerIds).length,
+    airtimeNetworkIdsSynced,
+    examPinTypeNote: MYSUBWALLET_EXAM_NOTE,
+  }
+}

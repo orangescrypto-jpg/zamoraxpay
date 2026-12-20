@@ -13,8 +13,16 @@
 import Link from "next/link"
 import { ArrowRight, Star } from "lucide-react"
 import { SERVICE_LINKS } from "@/components/dashboard/ServiceChrome"
+import { ServiceTile } from "@/components/dashboard/ServiceTile"
 
 const PINNED = ["/dashboard/services/airtime", "/dashboard/services/data"]
+
+// Maps each SERVICE_LINKS href to the ServiceTile gradient key (the last
+// path segment). Unknown hrefs fall back to the default gradient inside
+// ServiceTile, so the grid never breaks when a new service is added.
+function tileKey(href: string): string {
+  return href.split("/").filter(Boolean).pop() ?? href
+}
 
 const FAVORITES_KEY = "zamoraxpay:favorite-services"
 
@@ -54,9 +62,8 @@ export default function ServicesIndexPage() {
             href={href}
             className="group relative flex flex-col gap-3 rounded-2xl border border-primary/15 bg-primary/[0.04] p-4 transition-colors hover:border-primary/30 hover:bg-primary/[0.07]"
           >
-            <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary/10 text-primary">
-              <Icon className="h-5 w-5" aria-hidden="true" />
-            </span>
+            {/* Phase 10: coloured gradient tile per service. */}
+            <ServiceTile icon={Icon} serviceKey={tileKey(href)} />
             <span className="min-w-0">
               <span className="flex items-center gap-1.5 text-sm font-semibold text-secondary-text">
                 {label}
@@ -79,9 +86,7 @@ export default function ServicesIndexPage() {
             href={href}
             className="group relative flex flex-col gap-3 rounded-2xl border border-border bg-card p-4 transition-colors hover:border-primary/25 hover:bg-muted/40"
           >
-            <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-muted text-secondary-text">
-              <Icon className="h-5 w-5" aria-hidden="true" />
-            </span>
+            <ServiceTile icon={Icon} serviceKey={tileKey(href)} />
             <span className="min-w-0">
               <span className="block text-sm font-semibold text-secondary-text">{label}</span>
               <span className="mt-0.5 block text-xs leading-5 text-muted-foreground">{blurb}</span>

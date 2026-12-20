@@ -1,3 +1,4 @@
+// next.config.js
 /** @type {import('next').NextConfig} */
 // ZamoraxPay - VTU & Utility Bills Hub
 // Auth: Supabase (own project, separate from Zamorax Marketplace)
@@ -48,6 +49,12 @@ const nextConfig = {
         : []),
       { protocol: "https", hostname: "*.r2.dev" },
       { protocol: "https", hostname: "lh3.googleusercontent.com" },
+      // Dynamic catalog logos/flags (Phase 10 redesign): eSIM country flags
+      // come from flagcdn, mySubwallet biller/disco logos from their API
+      // host. Monogram fallbacks cover anything that fails to load.
+      { protocol: "https", hostname: "flagcdn.com" },
+      { protocol: "https", hostname: "api.mysubwallet.ng" },
+      { protocol: "https", hostname: "sandbox.mysubwallet.ng" },
     ],
     formats: ["image/avif", "image/webp"],
     minimumCacheTTL: 86400,

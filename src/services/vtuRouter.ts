@@ -39,6 +39,10 @@ const SERVICE_LABEL: Record<string, string> = {
   airtime: "airtime top-up",
   electricity: "electricity payment",
   betting: "betting wallet funding",
+  epin: "recharge card ePIN",
+  bulk_sms: "bulk SMS send",
+  esim: "eSIM bundle",
+  airtime_to_cash: "airtime to cash conversion",
 }
 
 function serviceUnavailableMessage(serviceType: string): string {
@@ -109,7 +113,10 @@ interface RouteCandidate {
 // specifically — because their purchase endpoint has no separate
 // plan/product-id field to carry the pin type. Pairgate: provider_id.
 // VTUGate: product_code (same shape — see vtugate.ts's exam_pin case).
-const EXAM_PIN_NETWORK_OVERRIDE_PROVIDERS = new Set(["pairgate", "vtugate", "inlomax"])
+// Inlomax and mySubwallet: their /education (Inlomax serviceID) and
+// /api/exam (mySubwallet plan_id) take the exam body id in that same
+// "which body" field rather than a plan field.
+const EXAM_PIN_NETWORK_OVERRIDE_PROVIDERS = new Set(["pairgate", "vtugate", "inlomax", "mysubwallet"])
 
 async function resolveCandidates(req: VtuPurchaseRequest, nativeDB?: any): Promise<RouteCandidate[]> {
   const activeProviders = await getActiveVtuProviders(req.serviceType, nativeDB)

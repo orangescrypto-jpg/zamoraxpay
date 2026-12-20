@@ -9,6 +9,7 @@ import { createClient } from "@/src/services/providers/supabase/client"
 import { formatNaira } from "@/lib/utils"
 import { ResultBanner } from "@/components/ui/result-banner"
 import { detectNetwork } from "@/lib/networkDetect"
+import { NetworkPicker } from "@/components/dashboard/NetworkPicker"
 
 const NETWORKS = ["MTN", "Airtel", "Glo", "9mobile"]
 
@@ -424,14 +425,8 @@ function BulkDataForm() {
 
           <div>
             <label className="mb-1 block text-sm font-medium text-secondary">Network</label>
-            <div className="grid grid-cols-4 gap-2">
-              {NETWORKS.map((n) => (
-                <button type="button" key={n} onClick={() => setNetwork(n)}
-                  className={`rounded-md border py-2 text-sm font-medium ${network === n ? "border-primary bg-primary/10 text-primary" : "border-border text-secondary"}`}>
-                  {n}
-                </button>
-              ))}
-            </div>
+            {/* Phase 10 redesign: brand logo tiles replace the text buttons. */}
+            <NetworkPicker value={network} onChange={setNetwork} ariaLabel="Select a network" />
           </div>
 
           <div>

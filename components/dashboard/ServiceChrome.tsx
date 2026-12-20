@@ -1,3 +1,4 @@
+// components/dashboard/ServiceChrome.tsx
 "use client"
 
 import Link from "next/link"
@@ -14,7 +15,9 @@ import {
   CreditCard,
   Globe2,
   Lightbulb,
+  MessageSquareText,
   Phone,
+  CardSim,
   Star,
   Smartphone,
   Users,
@@ -32,6 +35,22 @@ interface ServiceMeta {
 }
 
 const SERVICES: ServiceMeta[] = [
+  {
+    match: "/bulk-sms",
+    title: "Bulk SMS",
+    description: "Send SMS to many numbers at once with a live cost estimate and sender name.",
+    icon: MessageSquareText,
+    eyebrow: "Messaging",
+    steps: ["Compose", "Review", "Send"],
+  },
+  {
+    match: "/esim",
+    title: "eSIM Bundles",
+    description: "Buy travel eSIM data for any destination and install it with a QR code.",
+    icon: CardSim,
+    eyebrow: "Travel data",
+    steps: ["Country", "Package", "Install"],
+  },
   {
     match: "/airtime-to-cash",
     title: "Airtime to Cash",
@@ -141,6 +160,8 @@ export const SERVICE_LINKS = [
   { href: "/dashboard/services/betting", label: "Betting", icon: Banknote, blurb: "Fund your betting wallet" },
   { href: "/dashboard/services/exam-pin", label: "Exam PIN", icon: BadgePercent, blurb: "WAEC / NECO result checker PINs" },
   { href: "/dashboard/services/epin", label: "ePIN", icon: CreditCard, blurb: "Gift cards and digital vouchers" },
+  { href: "/dashboard/services/esim", label: "eSIM Bundles", icon: CardSim, blurb: "Travel data for 190+ destinations" },
+  { href: "/dashboard/services/bulk-sms", label: "Bulk SMS", icon: MessageSquareText, blurb: "Send SMS to many numbers at once" },
   { href: "/dashboard/services/international-topup", label: "International Top-up", icon: Globe2, blurb: "Send airtime abroad" },
   { href: "/dashboard/services/bulk-airtime", label: "Bulk Airtime", icon: Users, blurb: "One flow, many numbers" },
   { href: "/dashboard/services/bulk-data", label: "Bulk Data", icon: Users, blurb: "Data for groups and teams" },

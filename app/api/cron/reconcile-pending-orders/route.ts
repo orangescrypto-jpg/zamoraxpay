@@ -122,6 +122,27 @@ async function resolvePhase(): Promise<NextResponse> {
         failureReason: status === "failed" ? ((row.message as string) ?? undefined) : undefined,
       })
 
+      // mySubwallet (and any provider whose requery carries no pins/token):
+      // an exam pin or electricity order can resolve to success WITHOUT the
+      // PIN/token ever arriving (the webhook and requery both omit them).
+      // The customer sees "being processed" until this point; flag the order
+      // for manual delivery so it lands in Orders Needing Review instead of
+      // silently looking complete with nothing in it.
+      const needsManualDelivery =
+        status === "success" &&
+        (row.service_type === "exam_pin" || row.service_type === "electricity") &&
+        !row.delivered_data
+      if (needsManualDelivery) {
+        await d1Query(
+          `UPDATE vtu_orders SET failure_reason = ?, updated_at = datetime('now')
+            WHERE id = ? AND (delivered_data IS NULL OR delivered_data = '')`,
+          [
+            `NEEDS_REVIEW: delivered as success but no PIN/token arrived from ${row.provider_used ?? "the provider"} (their requery/webhook carry none). Retrieve it from the provider dashboard and deliver to the customer.`,
+            orderId,
+          ],
+        ).catch((err) => console.error("[reconcile-pending-orders] review flag failed:", orderId, err))
+      }
+
       if (status !== "failed") {
         // Genuinely confirmed successful - award cashback/referral,
         // same as the synchronous path in purchaseFlow.ts does for an

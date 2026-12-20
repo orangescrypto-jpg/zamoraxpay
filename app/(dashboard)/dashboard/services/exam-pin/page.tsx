@@ -1,4 +1,4 @@
-// app/(dashboard)/services/exam-pin/page.tsx
+// app/(dashboard)/dashboard/services/exam-pin/page.tsx
 "use client"
 
 import { useEffect, useMemo, useState } from "react"
@@ -8,6 +8,7 @@ import { formatNaira } from "@/lib/utils"
 import { ResultBanner } from "@/components/ui/result-banner"
 import { PinKeypad } from "@/components/ui/pin-keypad"
 import { PurchaseReviewDialog } from "@/components/dashboard/PurchaseReviewDialog"
+import { BillerPicker } from "@/components/dashboard/BillerPicker"
 
 const EXAM_BODIES = ["WAEC", "NECO", "JAMB", "NABTEB"]
 
@@ -199,14 +200,15 @@ export default function ExamPinPage() {
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
           <label className="mb-1 block text-sm font-medium text-secondary-text">Exam body</label>
-          <div className="grid grid-cols-4 gap-2">
-            {EXAM_BODIES.map((b) => (
-              <button type="button" key={b} onClick={() => setExamBody(b)}
-                className={`rounded-md border py-2 text-sm font-medium ${examBody === b ? "border-primary bg-primary/10 text-primary" : "border-border text-secondary-text"}`}>
-                {b}
-              </button>
-            ))}
-          </div>
+          {/* Phase 10 redesign: board logo tiles replace the text grid. */}
+          <BillerPicker
+            options={EXAM_BODIES.map((b) => ({ value: b, label: b }))}
+            value={examBody}
+            onChange={setExamBody}
+            logoKind="exam"
+            columns={4}
+            ariaLabel="Exam body"
+          />
         </div>
 
         <div>

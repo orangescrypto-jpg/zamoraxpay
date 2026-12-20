@@ -1,3 +1,4 @@
+// components/dashboard/PurchaseReviewDialog.tsx
 "use client"
 
 import { useEffect, useRef } from "react"
@@ -18,6 +19,8 @@ interface PurchaseReviewDialogProps {
   loading?: boolean
   onConfirm: () => void | Promise<void>
   onCancel: () => void
+  /** Optional extra controls rendered between the rows and the warning, e.g. the eSIM PIN keypad. */
+  children?: React.ReactNode
 }
 
 export function PurchaseReviewDialog({
@@ -29,6 +32,7 @@ export function PurchaseReviewDialog({
   loading = false,
   onConfirm,
   onCancel,
+  children,
 }: PurchaseReviewDialogProps) {
   const panelRef = useRef<HTMLElement>(null)
 
@@ -62,6 +66,7 @@ export function PurchaseReviewDialog({
         <dl className="mt-5 space-y-0 divide-y divide-border rounded-2xl border border-border bg-muted/30 px-4">
           {rows.map((row, index) => <div key={`${row.label}-${index}`} className="flex items-start justify-between gap-4 py-3"><dt className="text-sm text-muted-foreground">{row.label}</dt><dd className="max-w-[65%] break-words text-right text-sm font-semibold text-secondary">{row.value || "Not provided"}</dd></div>)}
         </dl>
+        {children}
         <p className="mt-3 flex items-start gap-2 rounded-xl bg-amber-50 px-3 py-2.5 text-xs leading-relaxed text-amber-900"><AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />Review the recipient and amount carefully. Do not confirm if any detail is incorrect.</p>
         <div className="mt-5 grid grid-cols-2 gap-2">
           <button type="button" disabled={loading} onClick={onCancel} className="min-h-11 rounded-xl border border-border px-4 py-2.5 text-sm font-semibold text-secondary transition hover:bg-muted disabled:opacity-50">Go back</button>

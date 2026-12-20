@@ -73,6 +73,9 @@ export type VtuServiceType =
   | "epin" // network recharge-card PINs (MTN/Glo/Airtel/9mobile) — distinct product from exam_pin
   | "betting"
   | "international_topup" // cross-border airtime/data top-up (country + operator + FX, not network_or_biller/recipient/plan_code — see international_topup_orders)
+  | "bulk_sms" // Bulk SMS via mySubwallet (own table bulk_sms_orders, own flow - see bulkSmsService.ts)
+  | "esim" // eSIM data bundles via mySubwallet (own tables esim_orders/esim_catalog_cache - see esimService.ts)
+  | "airtime_to_cash" // Airtime-to-Cash conversion via mySubwallet (own table a2c_transfers - see airtimeToCashService.ts)
 
 export interface VtuOrder {
   id: string
@@ -113,6 +116,7 @@ export type VtuProviderKey =
   | "clubkonnect"
   | "inlomax"
   | "nomba"
+  | "mysubwallet"
 export type PaymentProviderKey = "korapay" | "paystack" | "nomba"
 
 export interface VtuProviderConfig {

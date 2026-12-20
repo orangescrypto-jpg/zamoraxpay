@@ -13,6 +13,8 @@ import {
   Newspaper,
   ShieldCheck,
   Smartphone,
+  CardSim,
+  MessageSquareText,
   Ticket,
   Tv,
   Users,
@@ -34,6 +36,8 @@ const SERVICES: { href: string; label: string; desc: string; icon: LucideIcon; i
   { href: "/services/epin", label: "Buy ePIN", desc: "Instant PINs for redemption", icon: Ticket, iconClass: "bg-fuchsia-50 text-fuchsia-600" },
   { href: "/services/bulk-airtime", label: "Bulk Airtime", desc: "Send airtime to many numbers at once", icon: Users, iconClass: "bg-sky-50 text-sky-600" },
   { href: "/services/bulk-data", label: "Bulk Data", desc: "Send data to many numbers at once", icon: Users, iconClass: "bg-indigo-50 text-indigo-600" },
+  { href: "/services/bulk-sms", label: "Bulk SMS", desc: "Send SMS to many numbers at once", icon: MessageSquareText, iconClass: "bg-blue-50 text-blue-600" },
+  { href: "/services/esim", label: "eSIM Bundles", desc: "Travel data installed with a QR code", icon: CardSim, iconClass: "bg-violet-50 text-violet-600" },
   { href: "/services/international-topup", label: "International Airtime and Data", desc: "Top up a phone number in another country", icon: Globe2, iconClass: "bg-cyan-50 text-cyan-600" },
 ]
 

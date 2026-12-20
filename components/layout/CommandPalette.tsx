@@ -1,3 +1,4 @@
+// components/layout/CommandPalette.tsx
 "use client"
 
 import { useEffect, useMemo, useState } from "react"
@@ -14,6 +15,9 @@ const ITEMS = [
   { label: "Buy Exam PIN", href: "/dashboard/services/exam-pin", keywords: "waec jamb neco exam education" },
   { label: "Buy ePIN", href: "/dashboard/services/epin", keywords: "epin pin" },
   { label: "Betting", href: "/dashboard/services/betting", keywords: "bet bet9ja sport betting" },
+  { label: "eSIM Bundles", href: "/dashboard/services/esim", keywords: "esim travel data sim qr" },
+  { label: "My eSIMs", href: "/dashboard/services/esim/my", keywords: "esim my usage topup" },
+  { label: "Bulk SMS", href: "/dashboard/services/bulk-sms", keywords: "sms message bulk text sender" },
   { label: "International Top-up", href: "/dashboard/services/international-topup", keywords: "international recharge abroad" },
   { label: "Bulk Airtime", href: "/dashboard/services/bulk-airtime", keywords: "bulk airtime business" },
   { label: "Bulk Data", href: "/dashboard/services/bulk-data", keywords: "bulk data business" },

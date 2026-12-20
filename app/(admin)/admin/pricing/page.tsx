@@ -62,6 +62,7 @@ const PLAN_CODE_LABELS: Record<string, string> = {
 
 export default function AdminPricingPage() {
   const [rules, setRules] = useState<PricingRule[]>([])
+  const [discoveredBillers, setDiscoveredBillers] = useState<Record<string, string[]>>({})
   const [loading, setLoading] = useState(true)
   const [showAdd, setShowAdd] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -100,6 +101,10 @@ export default function AdminPricingPage() {
     const res = await fetch("/api/admin/pricing", { headers })
     const data = await res.json()
     setRules(data.rules ?? [])
+    // Billers the provider syncs discovered beyond the hardcoded lists
+    // above (e.g. mySubwallet's betting billers "MSport"/"Surebet", or
+    // "Showmax" for cable) - merged into the Network / Biller dropdown.
+    setDiscoveredBillers(data.discoveredBillers ?? {})
     setLoading(false)
   }
 
@@ -111,6 +116,15 @@ export default function AdminPricingPage() {
     setShowAdd(false)
     setEditingId(null)
     setDraft({ serviceType: "data", networkOrBiller: NETWORKS_OR_BILLERS["data"][0], planCode: "", retailPrice: "", wholesalePrice: "", convenienceFee: "" })
+  }
+
+  // Static canonical list + everything the provider syncs discovered (see
+  // GET /api/admin/pricing's discoveredBillers). Static entries stay first
+  // so the default ordering is stable; duplicates are dropped.
+  function billersForService(serviceType: string): string[] {
+    const base = NETWORKS_OR_BILLERS[serviceType] ?? []
+    const discovered = discoveredBillers[serviceType] ?? []
+    return Array.from(new Set([...base, ...discovered]))
   }
 
   function handleServiceTypeChange(serviceType: string) {
@@ -482,9 +496,9 @@ export default function AdminPricingPage() {
                 onChange={(e) => setDraft({ ...draft, networkOrBiller: e.target.value })}
                 className="w-full rounded-md border border-border px-3 py-2 text-sm"
               >
-                {(NETWORKS_OR_BILLERS[draft.serviceType] ?? []).map((n) => (
+              {(billersForService(draft.serviceType).map((n) => (
                   <option key={n} value={n}>{n}</option>
-                ))}
+                )))}
                 {draft.networkOrBiller && !(NETWORKS_OR_BILLERS[draft.serviceType] ?? []).includes(draft.networkOrBiller) && (
                   <option value={draft.networkOrBiller}>{draft.networkOrBiller} (legacy value - pick a valid one above and save)</option>
                 )}

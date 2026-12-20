@@ -1,4 +1,4 @@
-// app/(dashboard)/services/airtime/page.tsx
+// app/(dashboard)/dashboard/services/airtime/page.tsx
 "use client"
 
 import { useCallback, useEffect, useState } from "react"
@@ -11,6 +11,7 @@ import { formatNaira } from "@/lib/utils"
 import { useAuth } from "@/hooks/useAuth"
 import { detectNetwork, matchesSelectedNetwork, type NetworkName } from "@/lib/networkDetect"
 import { PurchaseReviewDialog } from "@/components/dashboard/PurchaseReviewDialog"
+import { NetworkPicker } from "@/components/dashboard/NetworkPicker"
 import { ResultBanner } from "@/components/ui/result-banner"
 import { AmountChips } from "@/components/ui/amount-chips"
 import { PinKeypad } from "@/components/ui/pin-keypad"
@@ -232,20 +233,10 @@ export default function AirtimePage() {
       <form onSubmit={handleSubmit} className={`space-y-4 ${result && !result.success ? "zpx-shake" : ""}`}>
         <div>
           <label className="mb-1 block text-sm font-medium text-secondary-text">Network</label>
-          <div className="grid grid-cols-4 gap-2">
-            {NETWORKS.map((n) => (
-              <button
-                type="button"
-                key={n}
-                onClick={() => selectNetwork(n)}
-                className={`rounded-md border py-2 text-sm font-medium transition active:scale-95 ${
-                  network === n ? "border-primary bg-primary/10 text-primary" : "border-border text-secondary-text"
-                }`}
-              >
-                {n}
-              </button>
-            ))}
-          </div>
+          {/* Phase 10 redesign: brand logo tiles (selected ring, focus ring,
+              alt text) replace the old text-only grid. Same selection state,
+              same localStorage persistence, same deep-link behavior. */}
+          <NetworkPicker value={network} onChange={selectNetwork} ariaLabel="Select a network" />
         </div>
 
         <div>

@@ -272,7 +272,9 @@ export async function getOrdersNeedingReview(limit = 100, nativeDB?: any) {
     `SELECT id, user_id, service_type, network_or_biller, recipient, amount_kobo,
             provider_attempts, failure_reason, created_at
        FROM vtu_orders
-      WHERE status = 'pending' AND failure_reason LIKE 'NEEDS_REVIEW:%'
+      WHERE failure_reason LIKE 'NEEDS_REVIEW:%'
+        AND (status = 'pending'
+             OR (status = 'success' AND (delivered_data IS NULL OR delivered_data = '')))
       ORDER BY created_at ASC
       LIMIT ?`,
     [limit],

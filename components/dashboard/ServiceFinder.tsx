@@ -1,3 +1,4 @@
+// components/dashboard/ServiceFinder.tsx
 "use client"
 
 import Link from "next/link"
@@ -8,8 +9,10 @@ import {
   CircleDollarSign,
   Globe2,
   Lightbulb,
+  MessageSquareText,
   Phone,
   Search,
+  CardSim,
   Smartphone,
   X,
 } from "lucide-react"
@@ -30,6 +33,8 @@ const SERVICES: FinderService[] = [
   { href: "/dashboard/services/airtime", label: "Airtime", description: "Top up a number", icon: Phone },
   { href: "/dashboard/services/electricity", label: "Electricity", description: "Pay your power bill", icon: Lightbulb },
   { href: "/dashboard/services/cable", label: "Cable TV", description: "Renew your subscription", icon: Cable },
+  { href: "/dashboard/services/esim", label: "eSIM Bundles", description: "Travel data with a QR install", icon: CardSim },
+  { href: "/dashboard/services/bulk-sms", label: "Bulk SMS", description: "SMS to many numbers at once", icon: MessageSquareText },
   { href: "/dashboard/services/airtime-to-cash", label: "Airtime to Cash", description: "Convert eligible airtime", icon: CircleDollarSign },
   { href: "/dashboard/services/international-topup", label: "International Top-up", description: "Top up supported countries", icon: Globe2 },
 ]

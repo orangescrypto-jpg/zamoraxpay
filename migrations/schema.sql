@@ -1,5 +1,6 @@
+-- migrations/schema.sql
 -- =====================================================================
--- ZamoraxPay D1 — Full Schema (single file)
+-- ZamoraxPay D1 - Full Schema (single file)
 -- =====================================================================
 -- Everything lives in ONE file: table definitions AND default seed data
 -- (feature flags, provider configs, legal page content). Run this once
@@ -12,7 +13,7 @@
 -- use IF NOT EXISTS and seed inserts use INSERT OR IGNORE, so re-running
 -- this whole file against an existing database is safe).
 --
--- This database is entirely separate from Zamorax Marketplace's D1 —
+-- This database is entirely separate from Zamorax Marketplace's D1 -
 -- no shared tables, no cross-database queries. The only conceptual link
 -- is that both use a Supabase UUID as their user identifier convention,
 -- but ZamoraxPay uses its OWN Supabase project, so these are independent
@@ -23,13 +24,13 @@
 -- only creates it once). If vtu_orders already exists in your deployed
 -- D1 and you're picking up the new delivered_data column, run this
 -- ONE-TIME statement yourself first (safe to run even if it's already
--- there — D1/SQLite will error harmlessly on a duplicate column, which
+-- there - D1/SQLite will error harmlessly on a duplicate column, which
 -- you can ignore):
 --
 --   ALTER TABLE vtu_orders ADD COLUMN delivered_data TEXT;
 --
 -- Same applies to the new vtu_webhook_events table added alongside
--- delivered_data — CREATE TABLE IF NOT EXISTS only takes effect on a
+-- delivered_data - CREATE TABLE IF NOT EXISTS only takes effect on a
 -- database that doesn't already have vtu_orders et al.; on an existing
 -- deployed D1, run the CREATE TABLE statement for vtu_webhook_events
 -- (copy it from this file) by hand once.
@@ -72,9 +73,9 @@ CREATE TABLE IF NOT EXISTS wallets (
   id                TEXT PRIMARY KEY,
   user_id           TEXT NOT NULL UNIQUE REFERENCES users(id),
   balance_kobo      INTEGER NOT NULL DEFAULT 0,      -- TOTAL spendable balance (funded + cashback + referral, all spend the same way)
-  cashback_kobo     INTEGER NOT NULL DEFAULT 0,      -- lifetime cashback earned (informational, NOT withdrawable — spend-only)
-  funded_withdrawable_kobo   INTEGER NOT NULL DEFAULT 0, -- portion of balance_kobo that came from deposits — withdrawable
-  referral_withdrawable_kobo INTEGER NOT NULL DEFAULT 0, -- portion of balance_kobo that came from referral bonuses — withdrawable
+  cashback_kobo     INTEGER NOT NULL DEFAULT 0,      -- lifetime cashback earned (informational, NOT withdrawable - spend-only)
+  funded_withdrawable_kobo   INTEGER NOT NULL DEFAULT 0, -- portion of balance_kobo that came from deposits - withdrawable
+  referral_withdrawable_kobo INTEGER NOT NULL DEFAULT 0, -- portion of balance_kobo that came from referral bonuses - withdrawable
   low_balance_alert_threshold_kobo INTEGER NOT NULL DEFAULT 50000, -- ₦500 default
   created_at        TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at        TEXT NOT NULL DEFAULT (datetime('now'))
@@ -102,7 +103,7 @@ CREATE INDEX IF NOT EXISTS idx_wallet_tx_reference ON wallet_transactions(refere
 -- from the Korapay/Paystack/Nomba webhook payload when available. This is
 -- the guardrail source of truth for withdrawals: a withdrawal's
 -- destination account must match an account that appears here for
--- that user — you can only withdraw to a bank account you've actually
+-- that user - you can only withdraw to a bank account you've actually
 -- funded from before.
 CREATE TABLE IF NOT EXISTS funding_source_accounts (
   id                TEXT PRIMARY KEY,
@@ -152,7 +153,7 @@ CREATE INDEX IF NOT EXISTS idx_user_va_account_number ON user_virtual_accounts(a
 
 -- Withdrawal requests. Only 'funded' and 'referral_bonus' wallet
 -- balance is withdrawable (tracked via wallet_transactions.type, not
--- a separate balance column) — cashback is spend-only and never
+-- a separate balance column) - cashback is spend-only and never
 -- reaches this table. See src/services/withdrawals.ts for the
 -- eligible-balance calculation.
 CREATE TABLE IF NOT EXISTS withdrawals (
@@ -166,7 +167,7 @@ CREATE TABLE IF NOT EXISTS withdrawals (
   account_name          TEXT NOT NULL,
   bank_code             TEXT,
   matched_funding_source_id TEXT REFERENCES funding_source_accounts(id), -- proof the guardrail was satisfied
-  payout_method         TEXT,           -- 'manual' | 'korapay' | 'paystack' — set when admin processes it
+  payout_method         TEXT,           -- 'manual' | 'korapay' | 'paystack' - set when admin processes it
   provider_transfer_reference TEXT,     -- Korapay/Paystack transfer reference, if automated
   proof_url             TEXT,           -- admin-uploaded proof of manual transfer
   status                TEXT NOT NULL DEFAULT 'pending', -- 'pending' | 'approved' | 'paid' | 'rejected' | 'failed'
@@ -201,7 +202,7 @@ CREATE TABLE IF NOT EXISTS vtu_webhook_events (
 );
 
 -- International airtime/data top-ups (Reloadly-backed, currently only
--- exposed by VTUGate's /international/* endpoints — ConnectBridge does
+-- exposed by VTUGate's /international/* endpoints - ConnectBridge does
 -- not offer this service today). Deliberately its own table, not a row
 -- in vtu_orders: the shape is fundamentally different (country/operator/
 -- FX-rate instead of network_or_biller/recipient/plan_code), and the
@@ -211,7 +212,7 @@ CREATE TABLE IF NOT EXISTS vtu_webhook_events (
 -- Provider-neutral by design even though only one adapter implements it
 -- today: provider_key is a normal column (not hardcoded 'vtugate' in
 -- code), and which provider handles a given purchase is resolved the
--- same way as every other service — via vtu_provider_configs rows whose
+-- same way as every other service - via vtu_provider_configs rows whose
 -- supports_services includes 'international_topup', ordered by
 -- priority. Adding a second provider later (e.g. if ConnectBridge adds
 -- this) means writing its adapter + seeding its config row; this table
@@ -243,6 +244,124 @@ CREATE TABLE IF NOT EXISTS international_topup_orders (
 CREATE INDEX IF NOT EXISTS idx_intl_topup_user ON international_topup_orders(user_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_intl_topup_reference ON international_topup_orders(internal_reference);
 
+-- Bulk SMS (mySubwallet /api/bulksms). Its own vertical slice, same
+-- reasoning as international_topup_orders: the shape is a message to a
+-- LIST of recipients (not one network_or_biller/recipient pair) and the
+-- charge is estimated units x a per-unit price, not a pricing_rules row.
+CREATE TABLE IF NOT EXISTS bulk_sms_orders (
+  id                TEXT PRIMARY KEY,
+  user_id           TEXT NOT NULL REFERENCES users(id),
+  provider_key      TEXT NOT NULL,            -- 'mysubwallet'
+  sender            TEXT NOT NULL,            -- max 11 chars, alphanumeric
+  recipients_json   TEXT NOT NULL,            -- JSON array of normalized "2347..." strings
+  recipient_count   INTEGER NOT NULL,
+  message           TEXT NOT NULL,
+  estimated_units   INTEGER NOT NULL,         -- units x recipients quoted before the send
+  units             INTEGER,                  -- REAL units the provider reported back
+  charged_kobo      INTEGER NOT NULL,         -- what the wallet was actually debited
+  status            TEXT NOT NULL DEFAULT 'pending', -- 'pending' | 'success' | 'failed' | 'refunded' | 'needs_review'
+  provider_reference TEXT,                    -- the request-id we sent (ZPBULK-<orderId>)
+  failure_reason    TEXT,
+  created_at        TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at        TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_bulk_sms_user ON bulk_sms_orders(user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_bulk_sms_status ON bulk_sms_orders(status);
+
+-- eSIM bundles (mySubwallet /api/esim/*). Own tables, not vtu_orders:
+-- the product is a country/package with an activation QR code, priced
+-- live from the provider at buy time x a markup, with a provisioning
+-- lifecycle (plan_status 0 -> 1) and optional top-ups parented to the
+-- original eSIM.
+CREATE TABLE IF NOT EXISTS esim_orders (
+  id                TEXT PRIMARY KEY,
+  user_id           TEXT NOT NULL REFERENCES users(id),
+  provider_key      TEXT NOT NULL,            -- 'mysubwallet'
+  provider_esim_id  TEXT,                     -- mySubwallet data.id (set once the buy responds)
+  transid           TEXT,                     -- mySubwallet data.transid
+  package_id        TEXT NOT NULL,
+  package_name      TEXT NOT NULL,
+  package_type      TEXT NOT NULL,            -- 'DATA-ONLY' | 'DATA-VOICE-SMS'
+  country_code      TEXT,                     -- 'ES' etc; NULL for global packages
+  country_name      TEXT,                     -- 'Spain' or 'Global'
+  iccid             TEXT,
+  universal_link    TEXT,                     -- SECRET: Apple install link. Never logged.
+  activation_code   TEXT,                     -- SECRET: LPA string. Never logged.
+  plan_status       INTEGER,                  -- provider's own provisioning flag (0 -> 1)
+  sim_applied       INTEGER,                  -- 1 when the vendor provisioned instantly
+  provider_price_kobo INTEGER NOT NULL,       -- provider price_ngn re-quoted at buy time x 100
+  charged_kobo      INTEGER NOT NULL,         -- what the wallet was debited (price + markup)
+  status            TEXT NOT NULL DEFAULT 'pending', -- 'pending' | 'success' | 'failed' | 'refunded' | 'needs_review' | 'provisioning'
+  parent_order_id   TEXT REFERENCES esim_orders(id), -- set when this row IS a top-up
+  expires_at        TEXT,
+  failure_reason    TEXT,
+  created_at        TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at        TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_esim_orders_user ON esim_orders(user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_esim_orders_status ON esim_orders(status);
+CREATE INDEX IF NOT EXISTS idx_esim_orders_parent ON esim_orders(parent_order_id);
+
+-- eSIM catalog cache: countries and packages are read on EVERY page view
+-- of the Buy eSIM screen, so they are cached here (refreshed by the daily
+-- catalog sync / admin Sync button) instead of hitting mySubwallet each
+-- time. Prices in this table are DISPLAY ONLY - buy time always re-quotes
+-- live (see esimService.ts), never charges from this cache.
+CREATE TABLE IF NOT EXISTS esim_catalog_cache (
+  id                TEXT PRIMARY KEY,         -- 'country:<id>' or 'package:<provider package id>'
+  kind              TEXT NOT NULL,            -- 'country' | 'package'
+  country_id        TEXT,                     -- provider country id (packages)
+  country_code      TEXT,
+  country_name      TEXT,
+  image_url         TEXT,
+  package_id        TEXT,
+  name              TEXT,
+  data_quantity     REAL,
+  data_unit         TEXT,
+  package_validity  INTEGER,
+  package_validity_unit TEXT,
+  price_ngn         REAL,
+  package_type      TEXT,
+  is_global         INTEGER NOT NULL DEFAULT 0,
+  last_synced_at    TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_esim_cache_kind ON esim_catalog_cache(kind, country_id);
+
+-- Airtime-to-Cash transfers (mySubwallet /api/cash + Glo flow + claims).
+-- A row tracks ONE transfer attempt end to end (OTP -> convert -> webhook
+-- -> wallet credit) so the credit is idempotent per transid and the admin
+-- can see stuck conversions.
+CREATE TABLE IF NOT EXISTS a2c_transfers (
+  id                TEXT PRIMARY KEY,
+  user_id           TEXT NOT NULL REFERENCES users(id),
+  provider_key      TEXT NOT NULL,            -- 'mysubwallet'
+  network           TEXT NOT NULL,            -- 'MTN' | 'AIRTEL' | 'GLO'
+  phone             TEXT NOT NULL,            -- the sending line
+  amount_naira      INTEGER NOT NULL,
+  credited_kobo     INTEGER NOT NULL DEFAULT 0, -- what the user's wallet was credited
+  credit_rate_percent INTEGER NOT NULL DEFAULT 80, -- admin-set rate snapshot at convert time
+  step              TEXT NOT NULL DEFAULT 'otp_requested', -- 'otp_requested' | 'otp_confirmed' | 'converted' | 'glo_link_sent' | 'claim_submitted' | 'done' | 'failed'
+  data_token        TEXT,                     -- provider's opaque step token: step 1 returns it, step 2 returns the one step 3 needs
+  transid           TEXT,                     -- mySubwallet transid (unique per transfer; credit idempotency key)
+  reference         TEXT,                     -- Glo flow reference
+  dial_code         TEXT,                     -- Glo flow: the code the customer dials
+  glo_link          TEXT,                     -- Glo flow: one-time sign-in URL
+  glo_link_expires_at TEXT,
+  callback_url      TEXT,
+  claim_id          INTEGER,                  -- debit-SMS claim id when one was filed
+  status            TEXT NOT NULL DEFAULT 'pending', -- 'pending' | 'success' | 'failed' | 'claimed' | 'needs_review'
+  failure_reason    TEXT,
+  created_at        TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at        TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_a2c_user ON a2c_transfers(user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_a2c_transid ON a2c_transfers(transid);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_a2c_credit_transid ON a2c_transfers(transid) WHERE status = 'success';
+
 CREATE TABLE IF NOT EXISTS vtu_orders (
   id                TEXT PRIMARY KEY,
   user_id           TEXT NOT NULL REFERENCES users(id),
@@ -265,7 +384,7 @@ CREATE TABLE IF NOT EXISTS vtu_orders (
   failure_reason    TEXT,
   is_auto_reload    INTEGER NOT NULL DEFAULT 0,
   auto_reload_rule_id TEXT,
-  actual_provider_cost_kobo INTEGER, -- real cost of whichever provider fulfilled THIS order (null if failed / unmapped fallback) — compare against amount_kobo for real per-order margin
+  actual_provider_cost_kobo INTEGER, -- real cost of whichever provider fulfilled THIS order (null if failed / unmapped fallback) - compare against amount_kobo for real per-order margin
   created_at        TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at        TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -301,7 +420,7 @@ CREATE TABLE IF NOT EXISTS auto_reload_rules (
 
 CREATE INDEX IF NOT EXISTS idx_auto_reload_next_run ON auto_reload_rules(next_run_at, is_active);
 
--- Bulk purchase — a user saves a named group of phone numbers once,
+-- Bulk purchase - a user saves a named group of phone numbers once,
 -- then reuses it to buy airtime/data for everyone in the group in a
 -- single flow, instead of re-entering numbers every time.
 CREATE TABLE IF NOT EXISTS contact_batches (
@@ -325,9 +444,9 @@ CREATE TABLE IF NOT EXISTS contact_batch_numbers (
 
 CREATE INDEX IF NOT EXISTS idx_contact_batch_numbers_batch ON contact_batch_numbers(batch_id);
 
--- One row per bulk purchase run — a parent record tying together the
+-- One row per bulk purchase run - a parent record tying together the
 -- individual vtu_orders rows created for each number in the batch, so
--- history/receipts can show "Bulk data — Family Group — 12 numbers"
+-- history/receipts can show "Bulk data - Family Group - 12 numbers"
 -- as one entry instead of 12 unrelated orders.
 CREATE TABLE IF NOT EXISTS bulk_purchase_runs (
   id                TEXT PRIMARY KEY,
@@ -350,7 +469,7 @@ CREATE TABLE IF NOT EXISTS bulk_purchase_runs (
 CREATE INDEX IF NOT EXISTS idx_bulk_purchase_runs_user ON bulk_purchase_runs(user_id);
 
 -- Links each per-number result back to its parent run and to the
--- underlying vtu_orders row (when one was created — a pre-flight
+-- underlying vtu_orders row (when one was created - a pre-flight
 -- validation failure, e.g. bad phone number, never reaches vtuOrders).
 CREATE TABLE IF NOT EXISTS bulk_purchase_items (
   id                TEXT PRIMARY KEY,
@@ -366,12 +485,12 @@ CREATE TABLE IF NOT EXISTS bulk_purchase_items (
 
 CREATE INDEX IF NOT EXISTS idx_bulk_purchase_items_run ON bulk_purchase_items(run_id);
 
--- BVN confirmation — in-platform, independent of Zamorax Marketplace.
+-- BVN confirmation - in-platform, independent of Zamorax Marketplace.
 -- Sensitive fields never stored raw; only a masked reference + result.
 CREATE TABLE IF NOT EXISTS reseller_bvn_verifications (
   id                TEXT PRIMARY KEY,
   user_id           TEXT NOT NULL UNIQUE REFERENCES users(id),
-  bvn_masked        TEXT NOT NULL,     -- e.g. '***_****_1234' — never store full BVN in plaintext
+  bvn_masked        TEXT NOT NULL,     -- e.g. '***_****_1234' - never store full BVN in plaintext
   provider_used     TEXT NOT NULL DEFAULT 'stub', -- 'stub' | actual provider name once configured
   status            TEXT NOT NULL DEFAULT 'pending', -- 'pending' | 'verified' | 'failed'
   verified_at       TEXT,
@@ -392,7 +511,7 @@ CREATE TABLE IF NOT EXISTS referrals (
 -- FROM, captured off the Korapay/Paystack webhook payload at funding
 -- time. This is the whitelist withdrawal requests are checked against:
 -- a user may only withdraw to an account that appears here. We store
--- what each provider actually gives us — for card funding that's
+-- what each provider actually gives us - for card funding that's
 -- typically last4 + bank; for bank-transfer funding it can be a full
 -- account number. Never store full card numbers or CVV (Paystack/
 -- Korapay never send us those either).
@@ -418,7 +537,7 @@ CREATE INDEX IF NOT EXISTS idx_funding_sources_user ON funding_sources(user_id);
 CREATE TABLE IF NOT EXISTS withdrawals (
   id                TEXT PRIMARY KEY,
   user_id           TEXT NOT NULL REFERENCES users(id),
-  source_type       TEXT NOT NULL,       -- 'funded' | 'referral_bonus' | 'ambassador_earnings' — which wallet bucket this draws from (this duplicate block is DEAD on fresh DBs: the FIRST withdrawals block above wins; see migrations/2026-12-ambassadors.sql §8 for the live-DB story)
+  source_type       TEXT NOT NULL,       -- 'funded' | 'referral_bonus' | 'ambassador_earnings' - which wallet bucket this draws from (this duplicate block is DEAD on fresh DBs: the FIRST withdrawals block above wins; see migrations/2026-12-ambassadors.sql §8 for the live-DB story)
   amount_kobo       INTEGER NOT NULL,
   fee_kobo          INTEGER NOT NULL DEFAULT 0,
   net_amount_kobo   INTEGER NOT NULL,    -- amount_kobo - fee_kobo, what actually gets paid out
@@ -428,7 +547,7 @@ CREATE TABLE IF NOT EXISTS withdrawals (
   bank_code         TEXT,
   matched_funding_source_id TEXT REFERENCES funding_sources(id), -- proof this account was verified as a real deposit source
   status            TEXT NOT NULL DEFAULT 'pending', -- 'pending' | 'approved' | 'paid' | 'rejected'
-  payout_method     TEXT,                 -- 'manual' | 'korapay' | 'paystack' — set when approved
+  payout_method     TEXT,                 -- 'manual' | 'korapay' | 'paystack' - set when approved
   provider_transfer_reference TEXT,
   proof_url         TEXT,                 -- admin-uploaded proof for manual payouts
   rejection_reason  TEXT,
@@ -445,7 +564,7 @@ CREATE INDEX IF NOT EXISTS idx_withdrawals_status ON withdrawals(status);
 
 -- =====================================================================
 -- SECTION 2: ADMIN-CONTROLLED CONFIGURATION TABLES
--- Feature flags, provider toggles/priority, pricing, banners, pages —
+-- Feature flags, provider toggles/priority, pricing, banners, pages -
 -- everything an admin can change at runtime with no redeploy.
 -- =====================================================================
 
@@ -458,7 +577,7 @@ CREATE TABLE IF NOT EXISTS feature_flags (
   updated_at        TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
--- Generic admin-editable key-value settings — for numeric/text config
+-- Generic admin-editable key-value settings - for numeric/text config
 -- that isn't a simple on/off flag (feature_flags is for booleans; this
 -- is for values like "how many posts to show on the homepage").
 -- value_type tells the admin UI how to render/parse the input.
@@ -476,7 +595,7 @@ CREATE TABLE IF NOT EXISTS site_settings (
 -- each of the 4 VTU adapters. Credentials here OVERRIDE env vars when
 -- present, so admin can rotate/add keys without a redeploy.
 CREATE TABLE IF NOT EXISTS vtu_provider_configs (
-  provider_key      TEXT PRIMARY KEY,   -- 'cheapdatahub' | 'pairgate' | 'vtpass' | 'vtung' | 'vtugate' | 'connectbridge'
+  provider_key      TEXT PRIMARY KEY,   -- 'cheapdatahub' | 'pairgate' | 'vtpass' | 'vtung' | 'vtugate' | 'connectbridge' | 'clubkonnect' | 'inlomax' | 'nomba' | 'mysubwallet'
   label             TEXT NOT NULL,
   is_enabled        INTEGER NOT NULL DEFAULT 0,
   priority          INTEGER NOT NULL DEFAULT 99,  -- lower = tried first
@@ -548,17 +667,17 @@ CREATE INDEX IF NOT EXISTS idx_pricing_service ON pricing_rules(service_type, ne
 -- This is what lets the router pick the cheapest provider for a given
 -- plan instead of always trying providers in a fixed priority order:
 -- e.g. our "MTN 200MB / 1 Day" plan might be Pairgate's plan_id "12"
--- costing ₦92, and CheapDataHub's bundle_id "45" costing ₦100 — the
+-- costing ₦92, and CheapDataHub's bundle_id "45" costing ₦100 - the
 -- router asks this table for all provider-side options mapped to our
 -- plan, sorted by provider_cost_kobo ascending, and tries the
 -- cheapest ENABLED provider first, falling through to the next
--- cheapest on failure (still sequential — never parallel).
+-- cheapest on failure (still sequential - never parallel).
 CREATE TABLE IF NOT EXISTS provider_plan_mappings (
   id                  TEXT PRIMARY KEY,
   service_type        TEXT NOT NULL,          -- 'data' | 'cable' (any plan-coded service)
-  network_or_biller   TEXT NOT NULL,           -- 'MTN', 'DSTV', ... — matches pricing_rules
-  plan_code           TEXT NOT NULL,           -- OUR plan code — matches pricing_rules.plan_code
-  provider_key        TEXT NOT NULL,           -- 'pairgate' | 'cheapdatahub' | 'vtpass' | 'vtung' | 'vtugate' | 'connectbridge'
+  network_or_biller   TEXT NOT NULL,           -- 'MTN', 'DSTV', ... - matches pricing_rules
+  plan_code           TEXT NOT NULL,           -- OUR plan code - matches pricing_rules.plan_code
+  provider_key        TEXT NOT NULL,           -- 'pairgate' | 'cheapdatahub' | 'vtpass' | 'vtung' | 'vtugate' | 'connectbridge' | 'clubkonnect' | 'inlomax' | 'nomba' | 'mysubwallet'
   provider_plan_id    TEXT NOT NULL,           -- that provider's own plan_id / variation_id / bundle_id
   provider_cost_kobo  INTEGER NOT NULL,        -- what THIS provider charges us for this plan
   provider_plan_label TEXT,                    -- optional human-readable label from the provider (for admin display/debugging)
@@ -614,7 +733,7 @@ CREATE TABLE IF NOT EXISTS cookie_consents (
   created_at        TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
--- Blog categories — admin-manageable, referenced by blog_posts.category
+-- Blog categories - admin-manageable, referenced by blog_posts.category
 -- (by slug, kept as free text on blog_posts for simplicity, not a
 -- foreign key, so a category can be renamed/removed without touching
 -- existing posts).
@@ -626,7 +745,7 @@ CREATE TABLE IF NOT EXISTS blog_categories (
   created_at        TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
--- Blog — SEO content + Marketplace cross-promotion articles.
+-- Blog - SEO content + Marketplace cross-promotion articles.
 -- Admin-authored, admin-editable, publicly readable when published.
 CREATE TABLE IF NOT EXISTS blog_posts (
   id                TEXT PRIMARY KEY,
@@ -687,7 +806,7 @@ CREATE INDEX IF NOT EXISTS idx_audit_log_admin ON admin_audit_log(admin_user_id,
 
 
 -- =====================================================================
--- SECTION 3: SEED DATA — default feature flags
+-- SECTION 3: SEED DATA - default feature flags
 -- =====================================================================
 
 INSERT OR IGNORE INTO feature_flags (key, label, description, is_enabled) VALUES
@@ -698,6 +817,9 @@ INSERT OR IGNORE INTO feature_flags (key, label, description, is_enabled) VALUES
   ('service_exam_pin',     'Exam PINs',               'Allow users to buy WAEC/NECO/JAMB PINs',              1),
   ('service_betting',      'Betting Wallet Funding',  'Allow users to fund sportsbook wallets',              1),
   ('service_international_topup', 'International Airtime/Data', 'Allow users to send international airtime/data top-ups', 1),
+  ('service_bulk_sms', 'Bulk SMS', 'Allow users to send bulk SMS from their wallet', 1),
+  ('service_esim', 'eSIM Bundles', 'Allow users to buy and top up international eSIM data bundles', 1),
+  ('service_airtime_to_cash', 'Airtime to Cash', 'Allow users to convert airtime to wallet cash through the API flow (falls back to the info page when no provider is enabled)', 1),
   ('auto_reload',          'Auto-Reload',             'Allow users to schedule recurring purchases',         1),
   ('cashback',             'Cashback Rewards',        'Credit a % of each successful purchase back to wallet', 1),
   ('deposit_bonus',        'Deposit Bonus',           'Credit a bonus to wallet when a user funds their wallet', 1),
@@ -706,15 +828,15 @@ INSERT OR IGNORE INTO feature_flags (key, label, description, is_enabled) VALUES
   ('bvn_verification',     'BVN Verification',        'Require BVN confirmation for higher reseller limits', 1),
   ('low_balance_alerts',   'Low Balance Alerts',      'Notify users when wallet balance is low',             1),
   ('marketplace_cross_promo', 'Marketplace Cross-Promotion', 'Show banners/prompts promoting Zamorax Marketplace', 1),
-  ('airtime_to_cash', 'Airtime to Cash', 'Show the Airtime to Cash info page (off-platform exchange — no wallet transaction)', 1);
+  ('airtime_to_cash', 'Airtime to Cash', 'Show the Airtime to Cash info page (off-platform exchange - no wallet transaction)', 1);
 
 
 -- =====================================================================
--- SECTION 3b: SEED DATA — default site settings (numeric/text config)
+-- SECTION 3b: SEED DATA - default site settings (numeric/text config)
 -- =====================================================================
 
 INSERT OR IGNORE INTO site_settings (key, label, description, value, value_type) VALUES
-  ('international_topup_markup_pct', 'International Top-up: Markup %', 'Percentage added on top of the provider''s wholesale NGN quote (which already includes their own fee) to get the amount charged to the user — e.g. 5 = 5%', '5', 'number'),
+  ('international_topup_markup_pct', 'International Top-up: Markup %', 'Percentage added on top of the provider''s wholesale NGN quote (which already includes their own fee) to get the amount charged to the user - e.g. 5 = 5%', '5', 'number'),
   ('adsense_enabled', 'Google AdSense Enabled', 'Master on/off switch for Google AdSense ad units', 'false', 'boolean'),
   ('adsense_client_id', 'Google AdSense Publisher ID', 'Your AdSense publisher ID, e.g. ca-pub-8830559839401006 (used for site verification and to load the AdSense script)', '', 'text'),
   ('adsense_homepage_footer_slot', 'AdSense Slot: Homepage Footer', 'Ad unit slot ID shown at the bottom of the homepage, above the footer', '', 'text'),
@@ -722,14 +844,14 @@ INSERT OR IGNORE INTO site_settings (key, label, description, value, value_type)
   ('homepage_post_count', 'Homepage: Latest Posts to Show', 'How many latest blog posts appear on the homepage', '6', 'number'),
   ('related_post_count',  'Blog: Related Posts to Show', 'How many related posts appear at the bottom of a blog post', '4', 'number'),
   ('cashback_enabled',    'Cashback Enabled', 'Master on/off switch for cashback (also gated by the cashback feature flag)', 'true', 'boolean'),
-  ('cashback_min_amount_kobo', 'Cashback: Minimum Purchase Amount', 'Minimum purchase amount (in kobo) required to earn cashback — e.g. 50000 = ₦500', '50000', 'number'),
-  ('cashback_type', 'Cashback: Calculation Type', 'Either "percentage" or "flat" — which of the two values below is used', 'percentage', 'text'),
+  ('cashback_min_amount_kobo', 'Cashback: Minimum Purchase Amount', 'Minimum purchase amount (in kobo) required to earn cashback - e.g. 50000 = ₦500', '50000', 'number'),
+  ('cashback_type', 'Cashback: Calculation Type', 'Either "percentage" or "flat" - which of the two values below is used', 'percentage', 'text'),
   ('cashback_percentage', 'Cashback: Percentage Rate', 'Percentage of the purchase amount credited back as cashback, when cashback_type is "percentage" (e.g. 2 = 2%)', '2', 'number'),
   ('cashback_flat_amount_kobo', 'Cashback: Flat Amount', 'Flat kobo amount credited back as cashback, when cashback_type is "flat" (e.g. 10000 = ₦100 flat)', '10000', 'number'),
-  ('cashback_max_amount_kobo', 'Cashback: Maximum Cap Per Purchase', 'Upper limit on cashback earned from a single purchase, in kobo — prevents runaway percentage cashback on large purchases (0 = no cap)', '50000', 'number'),
+  ('cashback_max_amount_kobo', 'Cashback: Maximum Cap Per Purchase', 'Upper limit on cashback earned from a single purchase, in kobo - prevents runaway percentage cashback on large purchases (0 = no cap)', '50000', 'number'),
   ('deposit_bonus_enabled', 'Deposit Bonus Enabled', 'Master on/off switch for deposit bonus (also gated by the deposit_bonus feature flag)', 'false', 'boolean'),
   ('deposit_bonus_min_amount_kobo', 'Deposit Bonus: Minimum Deposit Amount', 'Minimum wallet funding amount (in kobo) required to earn a deposit bonus', '0', 'number'),
-  ('deposit_bonus_type', 'Deposit Bonus: Calculation Type', 'Either "percentage" or "flat" — which of the two values below is used', 'percentage', 'text'),
+  ('deposit_bonus_type', 'Deposit Bonus: Calculation Type', 'Either "percentage" or "flat" - which of the two values below is used', 'percentage', 'text'),
   ('deposit_bonus_percentage', 'Deposit Bonus: Percentage Rate', 'Percentage of the deposit amount credited as a bonus, when deposit_bonus_type is "percentage" (e.g. 2 = 2%)', '0', 'number'),
   ('deposit_bonus_flat_amount_kobo', 'Deposit Bonus: Flat Amount', 'Flat kobo amount credited as a bonus, when deposit_bonus_type is "flat"', '0', 'number'),
   ('deposit_bonus_max_amount_kobo', 'Deposit Bonus: Maximum Cap Per Deposit', 'Upper limit on the bonus earned from a single deposit, in kobo (0 = no cap)', '0', 'number'),
@@ -739,16 +861,21 @@ INSERT OR IGNORE INTO site_settings (key, label, description, value, value_type)
   ('referral_bonus_amount_kobo', 'Referral: Bonus Amount', 'Amount credited to both the referrer and the new user when a referral''s first purchase completes, in kobo', '20000', 'number'),
   ('reseller_upgrade_fee_kobo', 'Reseller: Upgrade Fee', 'One-time fee deducted from a user''s wallet when they upgrade from retail to reseller tier, in kobo (e.g. 300000 = ₦3,000)', '300000', 'number'),
   ('airtime_to_cash_discount_percent', 'Airtime to Cash: Discount %', 'Percentage of airtime face value the user is paid in cash, shown on the info page (e.g. 80 = 80%)', '80', 'number'),
-  ('airtime_to_cash_contact_phone', 'Airtime to Cash: Contact Phone', 'Phone/WhatsApp number shown to users on the Airtime to Cash page — the exchange happens off-platform via this contact', '', 'text'),
-  ('airtime_to_cash_contact_email', 'Airtime to Cash: Contact Email', 'Email address shown to users on the Airtime to Cash page — the exchange happens off-platform via this contact', '', 'text');
+  ('airtime_to_cash_contact_phone', 'Airtime to Cash: Contact Phone', 'Phone/WhatsApp number shown to users on the Airtime to Cash page - the exchange happens off-platform via this contact', '', 'text'),
+  ('airtime_to_cash_contact_email', 'Airtime to Cash: Contact Email', 'Email address shown to users on the Airtime to Cash page - the exchange happens off-platform via this contact', '', 'text'),
+  ('bulk_sms_price_per_unit_kobo', 'Bulk SMS: Price Per Unit', 'What one SMS unit costs the customer, in kobo (e.g. 400 = ₦4.00 per unit)', '400', 'number'),
+  ('bulk_sms_max_recipients', 'Bulk SMS: Max Recipients Per Send', 'Upper cap on how many numbers one bulk SMS request may carry (mySubwallet does not publish a limit, so this is our own guard)', '500', 'number'),
+  ('esim_markup_pct', 'eSIM: Markup %', 'Percentage added on top of the provider''s live price_ngn re-quote at buy time (e.g. 5 = 5%). The customer is NEVER charged from the cached catalog price', '5', 'number'),
+  ('mysubwallet_low_balance_threshold_kobo', 'mySubwallet: Low Balance Alert Threshold', 'When the provider wallet balance (kobo) drops below this, an alert fires through the admin notification path (0 = alerts off)', '5000000', 'number'),
+  ('mysubwallet_low_balance_notified_at', 'mySubwallet: Last Low Balance Alert', 'Internal marker: when the last low-balance alert fired, so the daily check does not repeat it every run', '', 'text');
 
 
 -- =====================================================================
--- SECTION 3c: SEED DATA — blog categories
+-- SECTION 3c: SEED DATA - blog categories
 -- =====================================================================
 
 INSERT OR IGNORE INTO blog_categories (slug, label, description, sort_order) VALUES
-  ('guides',        'Guides',        'How-to articles — checking exam results, choosing data plans, paying bills',  1),
+  ('guides',        'Guides',        'How-to articles - checking exam results, choosing data plans, paying bills',  1),
   ('announcements', 'Announcements', 'Product updates, new features, and platform news',                             2),
   ('promotions',    'Promotions',    'Discounts, cashback campaigns, and limited-time offers',                       3),
   ('network-news',  'Network News',  'Airtime/data price changes, network outages, and provider updates',            4),
@@ -758,7 +885,7 @@ INSERT OR IGNORE INTO blog_categories (slug, label, description, sort_order) VAL
 
 
 -- =====================================================================
--- SECTION 4: SEED DATA — VTU provider configs (all 6, disabled by
+-- SECTION 4: SEED DATA - VTU provider configs (all 6, disabled by
 -- default until admin adds real credentials and toggles them on)
 -- =====================================================================
 
@@ -778,11 +905,27 @@ INSERT OR IGNORE INTO vtu_provider_configs (provider_key, label, is_enabled, pri
   -- router from ever sending those to Nomba. Keep this array exactly in
   -- sync with nombaAdapter.supportsServices in
   -- src/services/providers/vtu/nomba.ts.
-  ('nomba',        'Nomba',        0, 9, '["airtime","data","cable","electricity","betting"]');
+  ('nomba',        'Nomba',        0, 9, '["airtime","data","cable","electricity","betting"]'),
+  -- ClubKonnect and Inlomax adapters are registered in registry.ts but
+  -- were never given seed rows here (an admin could only create them by
+  -- hand); seeded alongside mySubwallet so every registered adapter has a
+  -- row. ClubKonnect supports betting and ePINs; Inlomax is airtime/data/
+  -- cable/electricity/exam_pin per its adapter.
+  ('clubkonnect',  'ClubKonnect',  0, 7, '["airtime","data","cable","electricity","betting","exam_pin","epin"]'),
+  ('inlomax',      'Inlomax',      0, 8, '["airtime","data","cable","electricity","exam_pin"]'),
+  -- mySubwallet (2026-12): verified against docs.mysubwallet.ng. Covers the
+  -- six regular VTU services through vtu_orders plus bulk SMS, eSIM and
+  -- airtime_to_cash, which are their own vertical slices that resolve the
+  -- provider through vtu_provider_configs the same way international_topup
+  -- does. Keep this array in sync with mysubwalletAdapter.supportsServices
+  -- in src/services/providers/vtu/mysubwallet.ts (the three extra service
+  -- keys here are consumed by bulkSmsService.ts / esimService.ts /
+  -- airtimeToCashService.ts, not the VTU router).
+  ('mysubwallet',  'mySubwallet',  0, 10, '["airtime","data","cable","electricity","exam_pin","betting","bulk_sms","esim","airtime_to_cash"]');
 
 
 -- =====================================================================
--- SECTION 5: SEED DATA — Payment provider configs
+-- SECTION 5: SEED DATA - Payment provider configs
 -- =====================================================================
 
 INSERT OR IGNORE INTO payment_provider_configs (provider_key, label, is_enabled, priority) VALUES
@@ -799,8 +942,8 @@ INSERT OR IGNORE INTO payment_provider_configs (provider_key, label, is_enabled,
 
 
 -- =====================================================================
--- SECTION 6: SEED DATA — Legal & informational pages
--- Real, complete starting content — not placeholder text. Every word
+-- SECTION 6: SEED DATA - Legal & informational pages
+-- Real, complete starting content - not placeholder text. Every word
 -- remains editable from the Admin Panel afterward.
 -- =====================================================================
 
@@ -818,7 +961,7 @@ ZamoraxPay ("we", "us", "our") provides an online platform for purchasing airtim
 
 - **Account information:** phone number, email address, and full name provided at signup.
 - **Transaction information:** service purchases, wallet funding history, recipient phone/meter/smartcard numbers you enter, and payment references.
-- **Identity verification information (resellers only):** if you choose to upgrade to a reseller account, we collect a Bank Verification Number (BVN) solely to confirm your identity and unlock wholesale pricing limits. We store only a masked reference and verification result — we do not retain your full BVN in plain text.
+- **Identity verification information (resellers only):** if you choose to upgrade to a reseller account, we collect a Bank Verification Number (BVN) solely to confirm your identity and unlock wholesale pricing limits. We store only a masked reference and verification result - we do not retain your full BVN in plain text.
 - **Device and usage information:** IP address, browser type, and general usage patterns, collected automatically to help secure your account and improve the service.
 - **Cookies:** see our separate Cookie Policy for details on cookies and similar technologies.
 
@@ -955,11 +1098,11 @@ Questions about our use of cookies can be directed to us via our Contact page.',
   'About ZamoraxPay',
   '# About ZamoraxPay
 
-ZamoraxPay is a fast, reliable platform for everyday digital payments in Nigeria — airtime, data, cable TV, electricity tokens, exam PINs, and sportsbook wallet funding, all from a single wallet.
+ZamoraxPay is a fast, reliable platform for everyday digital payments in Nigeria - airtime, data, cable TV, electricity tokens, exam PINs, and sportsbook wallet funding, all from a single wallet.
 
 ## Our Approach
 
-We route every transaction through multiple independent service providers, automatically falling back to the next available provider if one is delayed or unavailable — so your purchase goes through even when a single provider has an outage.
+We route every transaction through multiple independent service providers, automatically falling back to the next available provider if one is delayed or unavailable - so your purchase goes through even when a single provider has an outage.
 
 ## Part of the Zamorax Family
 
@@ -1015,7 +1158,7 @@ For any refund-related question, please reach out via our Contact page with your
 
 
 -- =====================================================================
--- SECTION 7: SEED DATA — Starter blog posts
+-- SECTION 7: SEED DATA - Starter blog posts
 -- =====================================================================
 
 INSERT OR IGNORE INTO blog_posts (id, slug, title, excerpt, content_markdown, category, status, author_name, meta_description, published_at) VALUES
@@ -1023,7 +1166,7 @@ INSERT OR IGNORE INTO blog_posts (id, slug, title, excerpt, content_markdown, ca
   'seed-blog-001',
   'welcome-to-zamoraxpay',
   'Welcome to ZamoraxPay',
-  'Airtime, data, bills, and more — all from one fast, reliable wallet.',
+  'Airtime, data, bills, and more - all from one fast, reliable wallet.',
   '# Welcome to ZamoraxPay
 
 We built ZamoraxPay to solve one simple frustration: VTU purchases that fail when you need them most. Our platform routes every transaction through multiple independent providers, so if one is slow or down, your purchase still goes through.
@@ -1092,7 +1235,7 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
 
 CREATE INDEX IF NOT EXISTS idx_push_subscriptions_user_id ON push_subscriptions(user_id);
 
--- One row per (user, trigger, day) send — the UNIQUE constraint is what
+-- One row per (user, trigger, day) send - the UNIQUE constraint is what
 -- makes claimTriggerSlot() in reEngagementNotifications.ts safe to call
 -- repeatedly: a second cron run the same day for the same user/trigger
 -- fails the insert and is treated as "already sent, skip".
@@ -1123,7 +1266,7 @@ INSERT OR IGNORE INTO site_settings (key, label, description, value, value_type)
 
 
 -- =====================================================================
--- SPIN & WIN — spin tickets, per-source prize tables, spin log, prize
+-- SPIN & WIN - spin tickets, per-source prize tables, spin log, prize
 -- vouchers / discount coupons, streak shields and loyalty-tier bonuses.
 --
 -- Every knob here is admin-editable from /admin/spin with no redeploy.
@@ -1167,7 +1310,7 @@ CREATE TABLE IF NOT EXISTS daily_streak_tiers (
 );
 
 -- One row per ticket source. config_json holds the source-specific knobs
--- (milestone days, minimum amounts, weekdays...) — see spinConfig.ts.
+-- (milestone days, minimum amounts, weekdays...) - see spinConfig.ts.
 CREATE TABLE IF NOT EXISTS spin_sources (
   source_key             TEXT PRIMARY KEY,   -- 'streak_milestone' | 'anytime' | 'purchase' | 'deposit' | 'referral' | 'first_purchase_of_day' | 'spend_milestone' | 'weekend' | 'admin_gift'
   label                  TEXT NOT NULL,

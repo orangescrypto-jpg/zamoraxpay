@@ -1,4 +1,9 @@
-// app/(dashboard)/services/electricity/page.tsx
+// app/(dashboard)/dashboard/services/electricity/page.tsx
+// Phase 10 redesign: disco logo grid (BillerPicker), prepaid/postpaid
+// toggle, and a provider-backed verified-name + address card (mySubwallet
+// meter validation via our authenticated /api/verify/meter route) shown
+// before the PIN step. Every previous behavior is kept: live fee quote,
+// recurring schedule, token display, review dialog.
 "use client"
 
 import { useEffect, useRef, useState } from "react"
@@ -7,6 +12,8 @@ import { PinKeypad } from "@/components/ui/pin-keypad"
 import Link from "next/link"
 import { createClient } from "@/src/services/providers/supabase/client"
 import { PurchaseReviewDialog } from "@/components/dashboard/PurchaseReviewDialog"
+import { BillerPicker } from "@/components/dashboard/BillerPicker"
+import { BadgeCheck, ShieldAlert } from "lucide-react"
 
 const BILLERS = ["IKEDC", "EKEDC", "AEDC", "PHEDC", "IBEDC", "KEDCO"]
 const FREQUENCIES = [
@@ -21,6 +28,14 @@ interface DeliveredData {
   deliveryNote?: string
 }
 
+interface MeterVerification {
+  available: boolean
+  verified?: boolean
+  name?: string
+  address?: string
+  message?: string
+}
+
 export default function ElectricityPage() {
   const [biller, setBiller] = useState(BILLERS[0])
   const [meterNumber, setMeterNumber] = useState("")
@@ -31,6 +46,12 @@ export default function ElectricityPage() {
   const [reviewOpen, setReviewOpen] = useState(false)
   const [result, setResult] = useState<{ success: boolean; message: string } | null>(null)
   const [deliveredData, setDeliveredData] = useState<DeliveredData | null>(null)
+
+  // Provider-backed verification (Phase 5): mySubwallet meter validation
+  // through OUR authenticated route, debounced while typing. Optional - a
+  // failed verification warns but never blocks (other providers stay usable).
+  const [verification, setVerification] = useState<MeterVerification | null>(null)
+  const [verifying, setVerifying] = useState(false)
 
   // Recurring/scheduled payment options - lets a user set this bill up
   // to run automatically instead of paying manually every cycle, the
@@ -52,6 +73,31 @@ export default function ElectricityPage() {
     const { data: { session } } = await supabase.auth.getSession()
     return { Authorization: `Bearer ${session?.access_token}` }
   }
+
+  useEffect(() => {
+    const digits = meterNumber.replace(/\D/g, "")
+    setVerification(null)
+    if (digits.length < 8) return
+    const handle = setTimeout(async () => {
+      setVerifying(true)
+      try {
+        const headers = await getAuthHeader()
+        const res = await fetch("/api/verify/meter", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...headers },
+          body: JSON.stringify({ biller, meterNumber: digits, meterType }),
+        })
+        if (res.ok) setVerification(await res.json())
+        else setVerification(null)
+      } catch {
+        setVerification(null)
+      } finally {
+        setVerifying(false)
+      }
+    }, 600)
+    return () => clearTimeout(handle)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [meterNumber, biller, meterType])
 
   useEffect(() => {
     let active = true
@@ -160,6 +206,7 @@ export default function ElectricityPage() {
         setMeterNumber("")
         setAmount("")
         setPin("")
+        setVerification(null)
       }
     } catch (error) {
       setResult({ success: false, message: error instanceof Error ? error.message : "A connection error occurred. Please try again." })
@@ -228,10 +275,15 @@ export default function ElectricityPage() {
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
           <label className="mb-1 block text-sm font-medium text-secondary">Distribution company</label>
-          <select value={biller} onChange={(e) => setBiller(e.target.value)}
-            className="w-full rounded-md border border-border px-3 py-2 text-sm">
-            {BILLERS.map((b) => <option key={b} value={b}>{b}</option>)}
-          </select>
+          {/* Phase 10 redesign: disco logo grid replaces the select. */}
+          <BillerPicker
+            options={BILLERS.map((b) => ({ value: b, label: b }))}
+            value={biller}
+            onChange={setBiller}
+            logoKind="disco"
+            columns={3}
+            ariaLabel="Electricity distribution company"
+          />
         </div>
 
         <div>
@@ -239,7 +291,7 @@ export default function ElectricityPage() {
           <div className="grid grid-cols-2 gap-2">
             {(["prepaid", "postpaid"] as const).map((t) => (
               <button type="button" key={t} onClick={() => setMeterType(t)}
-                className={`rounded-md border py-2 text-sm font-medium capitalize ${meterType === t ? "border-primary bg-primary/10 text-primary" : "border-border text-secondary"}`}>
+                className={`rounded-md border py-2 text-sm font-medium capitalize transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary active:scale-95 ${meterType === t ? "border-primary bg-primary/10 text-primary ring-1 ring-primary" : "border-border text-secondary"}`}>
                 {t}
               </button>
             ))}
@@ -248,8 +300,28 @@ export default function ElectricityPage() {
 
         <div>
           <label className="mb-1 block text-sm font-medium text-secondary">Meter number</label>
-          <input required value={meterNumber} onChange={(e) => setMeterNumber(e.target.value)}
+          <input required value={meterNumber} onChange={(e) => setMeterNumber(e.target.value)} inputMode="numeric"
             className="w-full rounded-md border border-border px-3 py-2 text-sm" />
+          {verifying && (
+            <p className="mt-1 text-xs text-muted-foreground">Checking this meter number...</p>
+          )}
+          {verification?.available && verification.verified && verification.name && (
+            <div className="mt-2 rounded-md border border-emerald-300 bg-emerald-50 p-2.5 text-sm text-emerald-900 dark:border-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-100">
+              <p className="flex items-center gap-2">
+                <BadgeCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>
+                  Verified: <span className="font-semibold">{verification.name}</span> ({biller}, {meterType})
+                </span>
+              </p>
+              {verification.address && <p className="mt-1 pl-6 text-xs text-emerald-800 dark:text-emerald-200">{verification.address}</p>}
+            </div>
+          )}
+          {verification?.available && verification.verified === false && verification.message && (
+            <div className="mt-2 flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-2.5 text-xs text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100">
+              <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>{verification.message} Double-check the number before you pay.</span>
+            </div>
+          )}
         </div>
 
         <div>
@@ -257,7 +329,7 @@ export default function ElectricityPage() {
           <input required type="number" value={amount} onChange={(e) => setAmount(e.target.value)}
             className="w-full rounded-md border border-border px-3 py-2 text-sm" />
           {quoteLoading && (
-            <p className="mt-1 text-xs text-muted-foreground">Calculating total…</p>
+            <p className="mt-1 text-xs text-muted-foreground">Calculating total...</p>
           )}
           {!quoteLoading && quote && (
             <div className="mt-2 space-y-1 rounded-md bg-muted/50 p-2 text-xs text-secondary">
@@ -332,6 +404,7 @@ export default function ElectricityPage() {
         description="Confirm the meter details and charge before paying."
         rows={[
           { label: "Distribution company", value: biller },
+          { label: "Customer", value: verification?.available && verification.verified && verification.name ? verification.name : "Not verified" },
           { label: "Meter number", value: meterNumber.trim() },
           { label: "Meter type", value: meterType },
           { label: "Amount", value: amount.trim() ? `₦${Number(amount).toLocaleString()}` : "Not provided" },

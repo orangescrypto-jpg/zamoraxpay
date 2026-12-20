@@ -16,6 +16,17 @@ interface VtuProvider {
   lastHealthStatus: string | null
 }
 
+interface ProviderBalance {
+  providerKey: string
+  balance?: { balance: number; bonusBalance: number; airtimeToCashBalance: number; currency: string }
+  balanceKobo?: number
+  thresholdKobo?: number
+  lowBalance?: boolean
+  lastHealthStatus?: string | null
+  isEnabled?: boolean
+  error?: string
+}
+
 interface PaymentProvider {
   providerKey: string
   label: string
@@ -32,11 +43,30 @@ export default function AdminProvidersPage() {
   const [credsFields, setCredsFields] = useState<Record<string, string>>({})
   const [visibleFields, setVisibleFields] = useState<Record<string, boolean>>({})
   const [credsLoading, setCredsLoading] = useState(false)
+  // Provider balance card (mySubwallet): balance + low-balance flag + the
+  // stored health status, so a 401 (bad token) or insufficient-balance error
+  // shows up here too.
+  const [providerBalance, setProviderBalance] = useState<ProviderBalance | null>(null)
+  const [balanceLoading, setBalanceLoading] = useState(false)
 
   async function getAuthHeader() {
     const supabase = createClient()
     const { data: { session } } = await supabase.auth.getSession()
     return { Authorization: `Bearer ${session?.access_token}` }
+  }
+
+  async function loadProviderBalance() {
+    setBalanceLoading(true)
+    try {
+      const headers = await getAuthHeader()
+      const res = await fetch("/api/admin/providers/vtu/balance?providerKey=mysubwallet", { headers })
+      const data = await res.json()
+      setProviderBalance(res.ok ? { ...data, providerKey: "mysubwallet" } : { providerKey: "mysubwallet", error: data.error ?? "Could not read the balance" })
+    } catch {
+      setProviderBalance({ providerKey: "mysubwallet", error: "Could not read the balance" })
+    } finally {
+      setBalanceLoading(false)
+    }
   }
 
   async function load() {
@@ -50,6 +80,7 @@ export default function AdminProvidersPage() {
     setVtuProviders(vtuData.providers ?? [])
     setPaymentProviders(paymentData.providers ?? [])
     setLoading(false)
+    loadProviderBalance()
   }
 
   useEffect(() => {
@@ -115,6 +146,8 @@ export default function AdminProvidersPage() {
       "One API Key authenticates every Inlomax service. Your webhook URL for Inlomax is set separately on their own dashboard (inlomax.com/app/developer), not here - paste your ZamoraxPay webhook endpoint there, pointing at /api/webhooks/inlomax.",
     nomba:
       "Nomba uses OAuth2, not a single API key: accountId, clientId and clientSecret all come from your Nomba dashboard (Developer > API Keys). The same credentials power wallet funding (virtual accounts) AND bill vending, and are stored separately for the two provider rows below. The Webhook Signature Key is the extra key you set when registering the webhook URL on Nomba's dashboard (Developer > Webhook Setup) - it is NOT one of the three API keys.",
+    mysubwallet:
+      "mySubwallet's API key is a token you generate ONCE: POST /api/user with HTTP Basic auth (your dashboard username:password) returns an AccessToken. Save ONLY that token here - never your dashboard password. Set Test Mode to true (or paste an sk_test_ key) to point at sandbox.mysubwallet.ng, where nothing is charged. The callback URL is set on THEIR dashboard (app.mysubwallet.ng), not here: paste https://<your-domain>/api/vtu/webhooks/mysubwallet/<MYSUBWALLET_WEBHOOK_SECRET> into the Callback URL field on their dashboard. After saving the key, press Sync on the Provider Plan Mappings page to load data plans, cable/exam IDs, discos and betting billers. Optional Sandbox Status field: set it to fail to simulate failures while testing in sandbox.",
   }
 
   const VTU_CRED_FIELDS: Record<string, { key: string; label: string; secret?: boolean; placeholder?: string }[]> = {
@@ -161,6 +194,12 @@ export default function AdminProvidersPage() {
       { key: "clientId", label: "Client ID", secret: true },
       { key: "clientSecret", label: "Client Secret", secret: true },
       { key: "baseUrl", label: "Base URL (leave blank for default)", placeholder: "https://api.nomba.com" },
+    ],
+    mysubwallet: [
+      { key: "apiKey", label: "API Key (AccessToken from POST /api/user)", secret: true },
+      { key: "baseUrl", label: "Base URL (leave blank for default)", placeholder: "https://api.mysubwallet.ng" },
+      { key: "testMode", label: "Test Mode (\"true\" or \"false\")", placeholder: "false" },
+      { key: "sandboxStatus", label: "Sandbox Status (\"fail\" simulates failures in sandbox)", placeholder: "success" },
     ],
   }
   // Neither Korapay nor Paystack has a separate "webhook secret" - both
@@ -272,6 +311,9 @@ export default function AdminProvidersPage() {
     "epin",
     "betting",
     "international_topup",
+    "bulk_sms",
+    "esim",
+    "airtime_to_cash",
   ] as const
 
   async function toggleService(p: VtuProvider, service: string) {
@@ -300,6 +342,53 @@ export default function AdminProvidersPage() {
         <p className="text-muted-foreground">Loading...</p>
       ) : (
         <>
+          <div className="mb-6 max-w-3xl rounded-lg border border-border bg-white p-4">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h2 className="font-heading font-semibold text-secondary-text">mySubwallet balance</h2>
+                <p className="text-xs text-muted-foreground">
+                  Provider wallet balance (GET /api/balance). Alerts fire through the daily catalog cron when it drops
+                  below the threshold in Settings.
+                </p>
+              </div>
+              <button
+                onClick={loadProviderBalance}
+                disabled={balanceLoading}
+                className="shrink-0 rounded-md border border-border px-3 py-1.5 text-sm hover:bg-muted/40 disabled:opacity-50"
+              >
+                {balanceLoading ? "Checking..." : "Refresh"}
+              </button>
+            </div>
+            <div className="mt-3">
+              {balanceLoading && !providerBalance ? (
+                <p className="text-sm text-muted-foreground">Loading...</p>
+              ) : providerBalance?.error ? (
+                <p className="text-sm text-destructive">
+                  {providerBalance.error}
+                  {providerBalance.lastHealthStatus ? ` (health: ${providerBalance.lastHealthStatus})` : ""}
+                </p>
+              ) : providerBalance?.balance ? (
+                <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+                  <p className={`text-2xl font-heading font-bold ${providerBalance.lowBalance ? "text-destructive" : "text-secondary-text"}`}>
+                    {providerBalance.balance.currency} {providerBalance.balance.balance.toLocaleString()}
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    Bonus {providerBalance.balance.bonusBalance.toLocaleString()} · A2C wallet{" "}
+                    {providerBalance.balance.airtimeToCashBalance.toLocaleString()}
+                    {providerBalance.lastHealthStatus ? ` · health: ${providerBalance.lastHealthStatus}` : ""}
+                  </p>
+                  {providerBalance.lowBalance && (
+                    <p className="w-full text-xs font-medium text-amber-700">
+                      Below the low-balance threshold. Top up the provider wallet to avoid failed purchases.
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <p className="text-sm text-muted-foreground">No balance loaded yet - press Refresh.</p>
+              )}
+            </div>
+          </div>
+
           <h2 className="mb-3 font-heading font-semibold text-secondary-text">
             VTU Providers <span className="text-xs font-normal text-muted-foreground">(fallback order - lower number tried first)</span>
           </h2>

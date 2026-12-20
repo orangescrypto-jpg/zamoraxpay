@@ -1,28 +1,35 @@
 // app/api/airtime-to-cash/route.ts
-// Public route — the "Airtime to Cash" page reads its on/off state,
-// discount rate, and contact info from here. No purchase flow, no
-// wallet ledger entry: the actual airtime-for-cash exchange happens
-// off-platform between the user and the contact below. This route
-// only tells the frontend what to display.
+// The "Airtime to Cash" page reads its on/off state, discount rate, contact
+// info, and (new) whether the on-platform API flow is active from here.
 //
-// Requires no auth since the page itself needs to render the same
-// way for any logged-in user, and there's no sensitive data here —
-// same posture as /api/whatsapp-support.
+// TWO MODES:
+//   - apiMode = false (default): the off-platform info page. The exchange
+//     happens directly with the admin-set contact; nothing touches wallets.
+//   - apiMode = true: mySubwallet is enabled for airtime_to_cash, so the
+//     page renders the guided API flow (OTP -> convert, or the Glo link
+//     flow) and wallets are credited automatically at the admin-set rate.
+//
+// Requires no auth for the config read since the page itself needs to
+// render the same way for any logged-in user - same posture as before.
 
 import { NextResponse } from "next/server"
 import { d1Query } from "@/lib/d1"
+import { getActiveVtuProviders } from "@/src/services/config"
+import { isFeatureEnabled } from "@/src/services/config"
 
 // Renders per request: reads D1 at runtime, not at build time.
 export const dynamic = "force-dynamic"
 
 export async function GET() {
-  const [flagResult, settingsResult] = await Promise.all([
+  const [flagResult, settingsResult, a2cFlag, activeProviders] = await Promise.all([
     d1Query("SELECT is_enabled FROM feature_flags WHERE key = 'airtime_to_cash'", []),
     d1Query(
       `SELECT key, value FROM site_settings
        WHERE key IN ('airtime_to_cash_discount_percent', 'airtime_to_cash_contact_phone', 'airtime_to_cash_contact_email')`,
       [],
     ),
+    isFeatureEnabled("service_airtime_to_cash"),
+    getActiveVtuProviders("airtime_to_cash"),
   ])
 
   // Same default-to-enabled posture as isFeatureEnabled() in
@@ -38,8 +45,13 @@ export async function GET() {
   const contactPhone = rows.find((r: any) => r.key === "airtime_to_cash_contact_phone")?.value ?? ""
   const contactEmail = rows.find((r: any) => r.key === "airtime_to_cash_contact_email")?.value ?? ""
 
+  // API mode: a provider is enabled for airtime_to_cash AND the new service
+  // flag is on. mysubwallet is the only adapter wired today.
+  const apiMode = a2cFlag && activeProviders.some((p) => p.providerKey === "mysubwallet")
+
   return NextResponse.json({
     enabled,
+    apiMode,
     discountPercent: Number.isFinite(discountPercent) ? discountPercent : 80,
     contactPhone,
     contactEmail,

@@ -30,7 +30,9 @@ export async function GET(req: NextRequest) {
             u.full_name, u.email, u.phone
        FROM vtu_orders o
        JOIN users u ON u.id = o.user_id
-      WHERE o.status = 'pending' AND o.failure_reason LIKE 'NEEDS_REVIEW:%'
+      WHERE o.failure_reason LIKE 'NEEDS_REVIEW:%'
+        AND (o.status = 'pending'
+             OR (o.status = 'success' AND (o.delivered_data IS NULL OR o.delivered_data = '')))
       ORDER BY o.created_at ASC
       LIMIT ?`,
     [limit],

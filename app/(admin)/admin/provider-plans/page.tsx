@@ -95,11 +95,12 @@ export default function ProviderPlanMappingsPage() {
     | "cheapdatahub-exam-pin"
     | "inlomax"
     | "nomba"
+    | "mysubwallet"
   const [syncingProvider, setSyncingProvider] = useState<SyncKey | null>(null)
   const [syncResults, setSyncResults] = useState<
     Record<
       SyncKey,
-      { fetched?: number; created?: number; updated?: number; skipped?: number; deleted?: number; error?: string } | null
+      { fetched?: number; created?: number; updated?: number; skipped?: number; deleted?: number; error?: string; cableProviderIdsSynced?: number; discoIdsSynced?: number; bettingBillerIdsSynced?: number; airtimeNetworkIdsSynced?: number; examPinTypeNote?: string; esimCountries?: number; esimGlobalPackages?: number; esimError?: string } | null
     >
   >({
     clubkonnect: null,
@@ -113,6 +114,7 @@ export default function ProviderPlanMappingsPage() {
     "cheapdatahub-exam-pin": null,
     inlomax: null,
     nomba: null,
+    mysubwallet: null,
   })
 
   // VTUGate cable sync needs a real smartcard per biller (no
@@ -484,6 +486,9 @@ export default function ProviderPlanMappingsPage() {
               <option value="vtugate">VTUGate</option>
               <option value="connectbridge">ConnectBridge</option>
               <option value="clubkonnect">ClubKonnect</option>
+              <option value="inlomax">Inlomax</option>
+              <option value="nomba">Nomba</option>
+              <option value="mysubwallet">mySubwallet</option>
             </select>
           </label>
           <label className="text-xs text-muted-foreground">
@@ -681,6 +686,59 @@ export default function ProviderPlanMappingsPage() {
       </div>
 
       <div className="mb-8 grid max-w-4xl gap-4 sm:grid-cols-2">
+        <div className="rounded-lg border border-border bg-white p-4">
+          <h2 className="mb-1 font-heading font-semibold text-secondary-text">Sync live plans - mySubwallet</h2>
+          <p className="mb-3 text-xs text-muted-foreground">
+            Pulls mySubwallet&apos;s full catalog (data plans, cable packages, exam bodies) plus the ID maps the purchase
+            adapter needs (cable providers, discos, betting billers, network IDs) and refreshes the eSIM country and
+            global package cache. Prices are then reconciled into Pricing Rules for data, cable and exam pins. Requires
+            the mySubwallet API key saved on the Providers page.
+          </p>
+          <button
+            onClick={() => syncProvider("mysubwallet")}
+            disabled={syncingProvider === "mysubwallet"}
+            className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50"
+          >
+            {syncingProvider === "mysubwallet" ? "Syncing..." : "Sync from mySubwallet"}
+          </button>
+
+          {syncResults.mysubwallet && (
+            <div className="mt-4 rounded-md bg-muted/40 p-3 text-sm">
+              {syncResults.mysubwallet.error ? (
+                <p className="text-destructive">{syncResults.mysubwallet.error}</p>
+              ) : (
+                <div className="font-medium text-secondary-text">
+                  <p>
+                    Fetched {syncResults.mysubwallet.fetched} plans - {syncResults.mysubwallet.created} new,{" "}
+                    {syncResults.mysubwallet.updated} updated
+                    {syncResults.mysubwallet.skipped ? `, ${syncResults.mysubwallet.skipped} skipped` : ""}
+                    {syncResults.mysubwallet.deleted ? `, ${syncResults.mysubwallet.deleted} removed` : ""}.
+                  </p>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Credential maps: {syncResults.mysubwallet.cableProviderIdsSynced ?? 0} cable providers,{" "}
+                    {syncResults.mysubwallet.discoIdsSynced ?? 0} discos,{" "}
+                    {syncResults.mysubwallet.bettingBillerIdsSynced ?? 0} betting billers,{" "}
+                    {syncResults.mysubwallet.airtimeNetworkIdsSynced ?? 0} network IDs.
+                    {syncResults.mysubwallet.esimError ? (
+                      <span className="block text-destructive">eSIM catalog: {syncResults.mysubwallet.esimError}</span>
+                    ) : (
+                      <span className="block">
+                        eSIM catalog: {syncResults.mysubwallet.esimCountries ?? 0} countries,{" "}
+                        {syncResults.mysubwallet.esimGlobalPackages ?? 0} global packages.
+                      </span>
+                    )}
+                  </p>
+                  {syncResults.mysubwallet.examPinTypeNote && (
+                    <p className="mt-2 rounded-md border border-amber-300 bg-amber-50 p-2 text-xs font-normal text-amber-900">
+                      Verify pin type: {syncResults.mysubwallet.examPinTypeNote}
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
         <div className="rounded-lg border border-border bg-white p-4">
           <h2 className="mb-1 font-heading font-semibold text-secondary-text">Sync live plans - ClubKonnect</h2>
           <p className="mb-3 text-xs text-muted-foreground">

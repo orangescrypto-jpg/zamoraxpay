@@ -57,6 +57,9 @@ const GROUPS: { title: string; keys: string[] }[] = [
     title: "Airtime to Cash",
     keys: ["airtime_to_cash_discount_percent", "airtime_to_cash_contact_phone", "airtime_to_cash_contact_email"],
   },
+  { title: "Bulk SMS", keys: ["bulk_sms_price_per_unit_kobo", "bulk_sms_max_recipients"] },
+  { title: "eSIM", keys: ["esim_markup_pct"] },
+  { title: "mySubwallet", keys: ["mysubwallet_low_balance_threshold_kobo"] },
   {
     title: "Daily Streak",
     keys: ["daily_streak_enabled", "daily_streak_grace_days_per_week"],

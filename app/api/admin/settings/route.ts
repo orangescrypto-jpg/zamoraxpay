@@ -4,6 +4,28 @@ import { revalidatePath } from "next/cache"
 import { requireAdmin } from "@/lib/auth-server"
 import { getAllSettings, updateSetting } from "@/src/services/siteSettings"
 
+// Guard rails for the settings that drive money on the newer services. The
+// generic endpoint accepts any string, so a typo here (a negative price, a
+// payout rate of 0 or 800) would go straight into live charges and credits.
+const NUMERIC_RULES: Record<string, { min: number; max?: number; integer?: boolean; label: string }> = {
+  bulk_sms_price_per_unit_kobo: { min: 0, integer: true, label: "Bulk SMS price per unit" },
+  bulk_sms_max_recipients: { min: 1, max: 5000, integer: true, label: "Bulk SMS max recipients" },
+  esim_markup_pct: { min: 0, max: 200, label: "eSIM markup" },
+  airtime_to_cash_discount_percent: { min: 1, max: 100, label: "Airtime to Cash payout rate" },
+  mysubwallet_low_balance_threshold_kobo: { min: 0, integer: true, label: "mySubwallet low balance threshold" },
+}
+
+function validateNumericSetting(key: string, value: unknown): string | null {
+  const rule = NUMERIC_RULES[key]
+  if (!rule) return null
+  const n = Number(value)
+  if (!Number.isFinite(n)) return `${rule.label} must be a number`
+  if (n < rule.min) return `${rule.label} cannot be below ${rule.min}`
+  if (rule.max !== undefined && n > rule.max) return `${rule.label} cannot be above ${rule.max}`
+  if (rule.integer && !Number.isInteger(n)) return `${rule.label} must be a whole number`
+  return null
+}
+
 export async function GET(req: NextRequest) {
   const auth = await requireAdmin(req)
   if (!auth.ok) return auth.error
@@ -27,6 +49,11 @@ export async function PATCH(req: NextRequest) {
     // generic endpoint means there is exactly one path that can change them.
     if (typeof key === "string" && key.startsWith("retention_")) {
       return NextResponse.json({ error: "Retention settings are edited on the Data Retention page" }, { status: 400 })
+    }
+
+    const invalid = typeof key === "string" ? validateNumericSetting(key, value) : null
+    if (invalid) {
+      return NextResponse.json({ error: invalid }, { status: 400 })
     }
 
     await updateSetting(key, String(value), auth.uid)

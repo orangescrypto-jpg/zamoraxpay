@@ -17,6 +17,7 @@ const NUMERIC_RULES: Record<string, { min: number; max?: number; integer?: boole
   a2c_withdrawal_fee_kobo: { min: 0, integer: true, label: "A2C withdrawal fee" },
   rewards_withdrawal_min_amount_kobo: { min: 0, integer: true, label: "Rewards withdrawal minimum amount" },
   rewards_withdrawal_fee_kobo: { min: 0, integer: true, label: "Rewards withdrawal fee" },
+  refund_withdrawal_monthly_limit: { min: 0, integer: true, label: "Refund withdrawal monthly request limit" },
 }
 
 function validateNumericSetting(key: string, value: unknown): string | null {

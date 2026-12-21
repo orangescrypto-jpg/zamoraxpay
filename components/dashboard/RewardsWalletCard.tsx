@@ -37,6 +37,7 @@ interface RewardsWithdrawalRow {
 
 export default function RewardsWalletCard() {
   const [rewardsBalanceKobo, setRewardsBalanceKobo] = useState<number | null>(null)
+  const [feeKobo, setFeeKobo] = useState<number | null>(null)
   const [history, setHistory] = useState<RewardsWithdrawalRow[]>([])
   const [sources, setSources] = useState<FundingSource[]>([])
   const [selectedAccount, setSelectedAccount] = useState("")
@@ -72,6 +73,7 @@ export default function RewardsWalletCard() {
       const statusData = await statusRes.json().catch(() => ({}))
 
       setRewardsBalanceKobo(rewardsData.rewardsBalanceKobo ?? 0)
+      setFeeKobo(typeof rewardsData.feeKobo === "number" ? rewardsData.feeKobo : null)
       setHistory(rewardsData.withdrawals ?? [])
       setSources(sourcesData.sources ?? [])
       setWithdrawalEnabled(statusData.enabled ?? true)
@@ -240,6 +242,11 @@ export default function RewardsWalletCard() {
                   aria-label="Withdrawal amount in naira"
                 />
               </div>
+              {feeKobo != null && feeKobo > 0 && (
+                <p className="text-[11px] text-white/60">
+                  Withdrawal charge: {formatNaira(feeKobo)}. This charge is set by the admin and may change.
+                </p>
+              )}
               <div>
                 <label className="mb-1 block text-xs font-medium text-white/80">Transaction PIN</label>
                 <PinKeypad value={pin} onChange={setPin} />
@@ -289,6 +296,8 @@ export default function RewardsWalletCard() {
             return s ? `${s.bank_name ?? "Bank"} · ${s.account_number}` : "-"
           })() },
           { label: "Amount", value: amountKobo ? formatNaira(amountKobo) : "-" },
+          { label: "Withdrawal charge", value: feeKobo != null ? formatNaira(feeKobo) : "-" },
+          { label: "You will receive", value: amountKobo ? formatNaira(Math.max(0, amountKobo - (feeKobo ?? 0))) : "-" },
           { label: "Arrival", value: "Up to 48 hours (bank processing)" },
         ]}
         confirmLabel="Request withdrawal"

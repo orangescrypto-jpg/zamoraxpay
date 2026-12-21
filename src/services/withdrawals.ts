@@ -788,6 +788,57 @@ export async function getWithdrawalLimits(
   return { minAmountKobo, feeKobo }
 }
 
+/**
+ * REFUND MONTHLY REQUEST CAP (admin-configurable, 'funded' source ONLY):
+ * admin sets how many refund withdrawal REQUESTS a user may submit per
+ * calendar month via the 'refund_withdrawal_monthly_limit' setting (0 =
+ * unlimited). Once a user has reached that count this month, they must
+ * wait for next month to request again - this counts REQUESTS made
+ * (pending, approved, rejected, paid, cancelled all count: the cap is on
+ * how often someone can ask, not on how many succeed), not approvals.
+ * Ambassador/A2C/Rewards withdrawals are a different source and are
+ * never subject to this - they can be requested at any time, as before.
+ */
+const REFUND_MONTHLY_LIMIT_SETTING_KEY = "refund_withdrawal_monthly_limit"
+
+export interface RefundMonthlyUsage {
+  limit: number // 0 means unlimited
+  usedThisMonth: number
+  remaining: number | null // null when unlimited
+}
+
+/** Start of the current calendar month, UTC, as a 'YYYY-MM-DD HH:MM:SS' D1/SQLite datetime string. */
+function startOfCurrentMonthSql(): string {
+  const now = new Date()
+  const y = now.getUTCFullYear()
+  const m = String(now.getUTCMonth() + 1).padStart(2, "0")
+  return `${y}-${m}-01 00:00:00`
+}
+
+/**
+ * How many 'funded' (refund) withdrawal requests this user has already
+ * made this calendar month, against the admin-set limit. Used both to
+ * gate new requests server-side and to show the user/admin where they
+ * stand.
+ */
+export async function getRefundWithdrawalMonthlyUsage(userId: string, nativeDB?: any): Promise<RefundMonthlyUsage> {
+  const limit = await getSettingNumber(REFUND_MONTHLY_LIMIT_SETTING_KEY, 5, nativeDB)
+  const columns = await getWithdrawalsColumns(nativeDB)
+  const sourceExpr = withdrawalSourceSql("w", columns.includes("source_type"))
+  const result = await d1Query(
+    `SELECT COUNT(*) AS cnt FROM withdrawals w
+      WHERE w.user_id = ? AND w.created_at >= ? AND ${sourceExpr} = 'funded'`,
+    [userId, startOfCurrentMonthSql()],
+    nativeDB,
+  )
+  const usedThisMonth = Number(result.results?.[0]?.cnt) || 0
+  return {
+    limit,
+    usedThisMonth,
+    remaining: limit > 0 ? Math.max(0, limit - usedThisMonth) : null,
+  }
+}
+
 /** Pool balance a given withdrawal source draws from. */
 async function getSourceWithdrawableBalance(source: WithdrawalSource, userId: string, nativeDB?: any): Promise<number> {
   if (source === "ambassador_earnings") return getAmbassadorWithdrawableBalance(userId, nativeDB)
@@ -848,6 +899,19 @@ async function requestWithdrawalInternal(
   const minAmount = await getSettingNumber(sourceConfig.minSettingKey, sourceConfig.minFallbackKobo, nativeDB)
   if (params.amountKobo < minAmount) {
     return { success: false, message: `Minimum amount is ₦${(minAmount / 100).toLocaleString()}` }
+  }
+
+  // REFUND MONTHLY REQUEST CAP - 'funded' source only. Ambassador/A2C/
+  // Rewards withdrawals are a different source and can be requested at
+  // any time, uncapped by this setting.
+  if (source === "funded") {
+    const usage = await getRefundWithdrawalMonthlyUsage(params.userId, nativeDB)
+    if (usage.limit > 0 && usage.usedThisMonth >= usage.limit) {
+      return {
+        success: false,
+        message: `You've reached the limit of ${usage.limit} refund withdrawal request${usage.limit === 1 ? "" : "s"} this month. You can request again next month.`,
+      }
+    }
   }
 
   const withdrawable = await getSourceWithdrawableBalance(source, params.userId, nativeDB)

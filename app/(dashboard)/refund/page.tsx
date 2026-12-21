@@ -58,6 +58,7 @@ export default function RefundPage() {
   const [pool, setPool] = useState<Pool>("funded")
   const [balanceKobo, setBalanceKobo] = useState<number | null>(null)
   const [minAmountKobo, setMinAmountKobo] = useState<number | null>(null)
+  const [feeKobo, setFeeKobo] = useState<number | null>(null)
   const [history, setHistory] = useState<WithdrawalRow[]>([])
   const [sources, setSources] = useState<FundingSource[]>([])
   const [selectedAccount, setSelectedAccount] = useState("")
@@ -110,6 +111,7 @@ export default function RefundPage() {
 
       setBalanceKobo(poolData[current.balanceField] ?? 0)
       setMinAmountKobo(typeof poolData.minAmountKobo === "number" ? poolData.minAmountKobo : null)
+      setFeeKobo(typeof poolData.feeKobo === "number" ? poolData.feeKobo : null)
       setHistory(poolData.withdrawals ?? [])
       setSources(sourcesData.sources ?? [])
       setWithdrawalEnabled(statusData.enabled ?? true)
@@ -132,6 +134,7 @@ export default function RefundPage() {
     setPin("")
     setBalanceKobo(null)
     setMinAmountKobo(null)
+    setFeeKobo(null)
     setHistory([])
     setResult(null)
   }
@@ -235,6 +238,11 @@ export default function RefundPage() {
         <p className="mt-2 text-xs text-white/50">{activePool.blurb}</p>
         {minAmountKobo != null && minAmountKobo > 0 && (
           <p className="mt-2 text-xs text-white/60">Minimum withdrawal: {formatNaira(minAmountKobo)}</p>
+        )}
+        {feeKobo != null && feeKobo > 0 && (
+          <p className="mt-2 text-xs text-white/60">
+            Withdrawal charge: {formatNaira(feeKobo)}. This charge is set by the admin and may change.
+          </p>
         )}
       </div>
 
@@ -362,6 +370,8 @@ export default function RefundPage() {
           { label: "Pay out to", value: selectedSource ? `${selectedSource.bank_name || manualBank?.name || "Bank"} · ${selectedSource.account_number}` : "-" },
           { label: "Source", value: activePool.label },
           { label: "Amount", value: amount ? formatNaira(amountKobo) : "-" },
+          { label: "Withdrawal charge", value: feeKobo != null ? formatNaira(feeKobo) : "-" },
+          { label: "You will receive", value: amount ? formatNaira(Math.max(0, amountKobo - (feeKobo ?? 0))) : "-" },
           { label: "Arrival", value: "Up to 48 hours (bank processing)" },
         ]}
         confirmLabel={`Request ${activePool.label.toLowerCase()}`}

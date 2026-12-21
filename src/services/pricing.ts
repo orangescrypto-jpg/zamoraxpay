@@ -150,7 +150,7 @@ function splitPlanCodeForGrouping(planCode: string, networkOrBiller: string): { 
   if (sizeMatch) {
     ;[, base, suffixPart] = sizeMatch as unknown as [string, string, string]
   } else {
-    const familyMatch = planCode.match(/^([a-z][a-z0-9]*-\d+d)((?:-[a-z_+]+)*)$/i)
+    const familyMatch = planCode.match(/^([a-z0-9]+-\d+d)((?:-[a-z_+]+)*)$/i)
     if (!familyMatch) return { groupKey: `${networkOrBiller}:${planCode}`, category: "standard" }
     ;[, base, suffixPart] = familyMatch as unknown as [string, string, string]
   }

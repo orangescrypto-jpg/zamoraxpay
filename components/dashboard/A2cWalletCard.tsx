@@ -43,6 +43,7 @@ type Mode = "idle" | "transfer" | "withdraw"
 
 export default function A2cWalletCard({ compact = false }: { compact?: boolean }) {
   const [a2cBalanceKobo, setA2cBalanceKobo] = useState<number | null>(null)
+  const [feeKobo, setFeeKobo] = useState<number | null>(null)
   const [mainBalanceKobo, setMainBalanceKobo] = useState<number | null>(null)
   const [history, setHistory] = useState<A2cWithdrawalRow[]>([])
   const [sources, setSources] = useState<FundingSource[]>([])
@@ -79,6 +80,7 @@ export default function A2cWalletCard({ compact = false }: { compact?: boolean }
       const statusData = await statusRes.json().catch(() => ({}))
 
       setA2cBalanceKobo(a2cData.a2cBalanceKobo ?? 0)
+      setFeeKobo(typeof a2cData.feeKobo === "number" ? a2cData.feeKobo : null)
       setHistory(a2cData.withdrawals ?? [])
       setSources(sourcesData.sources ?? [])
       setWithdrawalEnabled(statusData.enabled ?? true)
@@ -328,6 +330,11 @@ export default function A2cWalletCard({ compact = false }: { compact?: boolean }
                       aria-label="Withdrawal amount in naira"
                     />
                   </div>
+                  {feeKobo != null && feeKobo > 0 && (
+                    <p className="text-[11px] text-white/60">
+                      Withdrawal charge: {formatNaira(feeKobo)}. This charge is set by the admin and may change.
+                    </p>
+                  )}
                   <div>
                     <label className="mb-1 block text-xs font-medium text-white/80">Transaction PIN</label>
                     <PinKeypad value={pin} onChange={setPin} />
@@ -379,6 +386,8 @@ export default function A2cWalletCard({ compact = false }: { compact?: boolean }
                 return s ? `${s.bank_name ?? "Bank"} · ${s.account_number}` : "-"
               })() },
               { label: "Amount", value: amountKobo ? formatNaira(amountKobo) : "-" },
+              { label: "Withdrawal charge", value: feeKobo != null ? formatNaira(feeKobo) : "-" },
+              { label: "You will receive", value: amountKobo ? formatNaira(Math.max(0, amountKobo - (feeKobo ?? 0))) : "-" },
               { label: "Arrival", value: "Up to 48 hours (bank processing)" },
             ]}
             confirmLabel="Request withdrawal"

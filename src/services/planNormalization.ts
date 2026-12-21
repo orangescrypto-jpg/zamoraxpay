@@ -89,6 +89,10 @@ const BUNDLE_TAG_PATTERNS: Array<{ key: string; re: RegExp }> = [
   { key: "binge", re: /\bbinge[\s-]*(plan|bundle)?\b/i },
   { key: "youtube", re: /\byoutube\b/i },
   { key: "night", re: /\bnight[\s-]*(plan|bundle)?\b/i },
+  // MTN sells the same speed plan twice at different prices: a regular one
+  // and a "(New Activation)" one for fresh lines. Without this tag both
+  // collapsed to the same plan_code and one overwrote the other.
+  { key: "new_activation", re: /\bnew[\s-]*activation\b/i },
 ]
 
 function extractBundleTag(text: string): string | null {
@@ -358,6 +362,16 @@ const DATA_PLAN_FAMILY_PATTERNS: Array<{ key: string; re: RegExp }> = [
 ]
 
 function extractPlanFamily(text: string): string | null {
+  // Speed plans ("50MBPS", "100 Mbps") and voice minute plans ("150Mins")
+  // carry their number in the family key, because the number IS the product:
+  // 50mbps and 100mbps are different plans, not one family with a size.
+  // "mbps" is checked first so the "mb" inside it is never read as a size
+  // (extractSizeMB already refuses it, since "mbps" has no word boundary
+  // after "mb").
+  const speed = text.match(/\b(\d+)\s*mbps\b/i)
+  if (speed) return `${parseInt(speed[1], 10)}mbps`
+  const minutes = text.match(/\b(\d+)\s*(?:mins?|minutes?)\b/i)
+  if (minutes) return `${parseInt(minutes[1], 10)}min`
   for (const { key, re } of DATA_PLAN_FAMILY_PATTERNS) {
     if (re.test(text)) return key
   }

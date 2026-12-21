@@ -1,7 +1,7 @@
 // app/api/wallet/withdraw/route.ts
 import { NextRequest, NextResponse } from "next/server"
 import { requireAuth } from "@/lib/auth-server"
-import { requestWithdrawal, getWithdrawableBalance } from "@/src/services/withdrawals"
+import { requestWithdrawal, getWithdrawableBalance, getWithdrawalLimits } from "@/src/services/withdrawals"
 import { isFeatureEnabled } from "@/src/services/config"
 import { d1Query } from "@/lib/d1"
 
@@ -9,14 +9,17 @@ export async function GET(req: NextRequest) {
   const auth = await requireAuth(req)
   if (!auth.ok) return auth.error
 
-  const [withdrawableBalance, history] = await Promise.all([
+  const [withdrawableBalance, history, limits] = await Promise.all([
     getWithdrawableBalance(auth.uid),
     d1Query("SELECT * FROM withdrawals WHERE user_id = ? ORDER BY created_at DESC LIMIT 50", [auth.uid]),
+    getWithdrawalLimits("funded"),
   ])
 
   return NextResponse.json({
     withdrawableBalanceKobo: withdrawableBalance,
     withdrawals: history.results ?? [],
+    minAmountKobo: limits.minAmountKobo,
+    feeKobo: limits.feeKobo,
   })
 }
 
@@ -56,4 +59,3 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: err instanceof Error ? err.message : "Withdrawal request failed" }, { status: 500 })
   }
 }
-

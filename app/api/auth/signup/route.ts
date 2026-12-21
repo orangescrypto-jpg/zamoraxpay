@@ -19,19 +19,19 @@ import { createServiceRoleClient } from "@/src/services/providers/supabase/serve
 import { d1Query } from "@/lib/d1"
 import { sendWelcomeEmail } from "@/src/services/email"
 import { awardSignupBonus } from "@/src/services/signupBonus"
+import { isFeatureEnabled } from "@/src/services/config"
 
 function generateReferralCode(): string {
   return "ZP" + Math.random().toString(36).slice(2, 8).toUpperCase()
 }
 
-// REGISTRATION DISABLED (server-side): new account creation is turned
-// off at this endpoint — no new users can register no matter what the
-// client sends. Existing users are unaffected; this only blocks the
-// signup route. To re-enable, remove this early return.
-const REGISTRATION_DISABLED = true
-
 export async function POST(req: NextRequest) {
-  if (REGISTRATION_DISABLED) {
+  // Admin-controlled on/off switch (Admin > Feature Flags >
+  // "New User Registration", key: new_user_registration). Seeded ON
+  // in migrations/2026-12-registration-flag.sql; isFeatureEnabled()
+  // defaults to true if the row is ever missing, so a bad migration
+  // run never silently locks out new users.
+  if (!(await isFeatureEnabled("new_user_registration"))) {
     return NextResponse.json(
       { error: "New registrations are currently closed." },
       { status: 403 },

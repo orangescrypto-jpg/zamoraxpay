@@ -291,10 +291,16 @@ export default function A2cWalletCard({ compact = false }: { compact?: boolean }
 
           {mode === "withdraw" && (
             withdrawalEnabled ? (
-              sources.length === 0 ? (
+              minAmountKobo != null && (a2cBalanceKobo ?? 0) < minAmountKobo ? (
                 <p className="mt-4 rounded-xl bg-white/10 p-3 text-sm text-white/80">
-                  You need to fund your wallet at least once before withdrawing. Payouts can only go to a bank account
-                  you&apos;ve previously funded from.
+                  Your Airtime-to-Cash balance ({formatNaira(a2cBalanceKobo ?? 0)}) is below the {formatNaira(minAmountKobo)}{" "}
+                  minimum withdrawal. Convert more airtime to reach it, or transfer it to your main wallet to spend
+                  anytime, no minimum.
+                </p>
+              ) : sources.length === 0 ? (
+                <p className="mt-4 rounded-xl bg-white/10 p-3 text-sm text-white/80">
+                  To withdraw your Airtime-to-Cash balance, you need a bank account on file. Add one by funding your
+                  wallet from it at least once, then come back here.
                 </p>
               ) : (
                 <form onSubmit={handleWithdrawSubmit} className="mt-4 space-y-3 rounded-xl bg-white/10 p-3.5">

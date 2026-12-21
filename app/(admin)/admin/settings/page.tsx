@@ -15,7 +15,12 @@ const GROUPS: { title: string; keys: string[] }[] = [
   { title: "Reseller", keys: ["reseller_upgrade_fee_kobo"] },
   {
     title: "Withdrawal",
-    keys: ["withdrawal_min_amount_kobo", "withdrawal_fee_kobo", "withdrawal_payout_method"],
+    keys: [
+      "withdrawal_min_amount_kobo",
+      "withdrawal_fee_kobo",
+      "withdrawal_payout_method",
+      "refund_withdrawal_monthly_limit",
+    ],
   },
   {
     title: "A2C Withdrawal",

@@ -654,6 +654,24 @@ const WITHDRAWAL_SOURCE_CONFIG: Record<WithdrawalSource, WithdrawalSourceConfig>
 
 export type WithdrawalSource = "funded" | "ambassador_earnings" | "a2c_earnings" | "rewards_earnings"
 
+/**
+ * Admin-set minimum and fee for a given pool, in kobo. Exposed so the
+ * withdraw page can show and enforce the correct minimum per pool BEFORE
+ * the user fills in a PIN and submits, instead of only finding out from
+ * a server rejection after the fact.
+ */
+export async function getWithdrawalLimits(
+  source: WithdrawalSource,
+  nativeDB?: any,
+): Promise<{ minAmountKobo: number; feeKobo: number }> {
+  const config = WITHDRAWAL_SOURCE_CONFIG[source]
+  const [minAmountKobo, feeKobo] = await Promise.all([
+    getSettingNumber(config.minSettingKey, config.minFallbackKobo, nativeDB),
+    getSettingNumber(config.feeSettingKey, config.feeFallbackKobo, nativeDB),
+  ])
+  return { minAmountKobo, feeKobo }
+}
+
 /** Pool balance a given withdrawal source draws from. */
 async function getSourceWithdrawableBalance(source: WithdrawalSource, userId: string, nativeDB?: any): Promise<number> {
   if (source === "ambassador_earnings") return getAmbassadorWithdrawableBalance(userId, nativeDB)

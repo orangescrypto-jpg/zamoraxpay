@@ -30,13 +30,25 @@ interface WithdrawalRow {
 
 type Pool = "funded" | "rewards" | "a2c"
 
-const POOLS: { key: Pool; label: string; endpoint: string; balanceField: string; blurb: string }[] = [
+const POOLS: {
+  key: Pool
+  label: string
+  endpoint: string
+  balanceField: string
+  blurb: string
+  transferEndpoint: string | null
+  newBalanceField: string | null
+}[] = [
   {
     key: "funded",
     label: "Refund",
     endpoint: "/api/wallet/withdraw",
     balanceField: "withdrawableBalanceKobo",
     blurb: "Deposited funds only. Cashback and referral bonus can't be refunded here, they can only be used for purchases.",
+    // Already part of the main wallet balance, so there is nothing to
+    // transfer here, it is already spendable on purchases.
+    transferEndpoint: null,
+    newBalanceField: null,
   },
   {
     key: "rewards",
@@ -44,6 +56,8 @@ const POOLS: { key: Pool; label: string; endpoint: string; balanceField: string;
     endpoint: "/api/wallet/withdraw/rewards",
     balanceField: "rewardsBalanceKobo",
     blurb: "Claimed cashback, referral bonus, and daily check in rewards you've claimed to your wallet.",
+    transferEndpoint: "/api/wallet/rewards-transfer",
+    newBalanceField: "newRewardsKobo",
   },
   {
     key: "a2c",
@@ -51,6 +65,8 @@ const POOLS: { key: Pool; label: string; endpoint: string; balanceField: string;
     endpoint: "/api/wallet/withdraw/a2c",
     balanceField: "a2cBalanceKobo",
     blurb: "Money converted from airtime through Airtime to Cash.",
+    transferEndpoint: "/api/wallet/a2c-transfer",
+    newBalanceField: "newA2cKobo",
   },
 ]
 
@@ -71,6 +87,10 @@ export default function RefundPage() {
   const [reviewOpen, setReviewOpen] = useState(false)
   const [result, setResult] = useState<{ success: boolean; message: string } | null>(null)
   const [withdrawalEnabled, setWithdrawalEnabled] = useState(true)
+  const [showTransferForm, setShowTransferForm] = useState(false)
+  const [transferAmount, setTransferAmount] = useState("")
+  const [transferPin, setTransferPin] = useState("")
+  const [transferBusy, setTransferBusy] = useState(false)
 
   const activePool = POOLS.find((p) => p.key === pool) ?? POOLS[0]
   const selectedSource = sources.find((s) => s.id === selectedAccount)
@@ -130,6 +150,35 @@ export default function RefundPage() {
     load()
   }, [load])
 
+  async function submitTransfer() {
+    if (!activePool.transferEndpoint) return
+    setTransferBusy(true)
+    setResult(null)
+    try {
+      const headers = await getAuthHeader()
+      const res = await fetch(activePool.transferEndpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify({
+          amountKobo: Math.round(parseFloat(transferAmount || "0") * 100),
+          transactionPin: transferPin,
+        }),
+      })
+      const data = await res.json()
+      setResult({ success: Boolean(data.success), message: data.message ?? data.error ?? "" })
+      if (data.success) {
+        setTransferAmount("")
+        setTransferPin("")
+        setShowTransferForm(false)
+        load()
+      }
+    } catch (err) {
+      setResult({ success: false, message: err instanceof Error ? err.message : "Transfer failed" })
+    } finally {
+      setTransferBusy(false)
+    }
+  }
+
   function switchPool(next: Pool) {
     if (next === pool) return
     setPool(next)
@@ -138,6 +187,9 @@ export default function RefundPage() {
     setBalanceKobo(null)
     setMinAmountKobo(null)
     setFeeKobo(null)
+    setShowTransferForm(false)
+    setTransferAmount("")
+    setTransferPin("")
     setHistory([])
     setResult(null)
   }
@@ -254,7 +306,68 @@ export default function RefundPage() {
             Withdrawal charge: {formatNaira(feeKobo)}. This charge is set by the admin and may change.
           </p>
         )}
+        {activePool.transferEndpoint && !showTransferForm && (
+          <button
+            type="button"
+            onClick={() => { setShowTransferForm(true); setResult(null) }}
+            disabled={!balanceKobo}
+            className="mt-3 rounded-md border border-white/25 bg-white/10 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-white/20 disabled:opacity-40"
+          >
+            Transfer to main wallet
+          </button>
+        )}
       </div>
+
+      {activePool.transferEndpoint && showTransferForm && (
+        <div className="mb-6 space-y-3 rounded-lg border border-border p-4">
+          <p className="text-sm text-secondary-text">
+            Move this balance into your main wallet instantly so you can use it for purchases. No admin approval
+            needed.
+          </p>
+          <div>
+            <label className="mb-1 block text-sm font-medium text-secondary-text">Amount in naira (₦)</label>
+            <input
+              type="number"
+              inputMode="decimal"
+              max={balanceKobo != null ? balanceKobo / 100 : undefined}
+              placeholder={`Max ${formatNaira(balanceKobo ?? 0)}`}
+              value={transferAmount}
+              onChange={(e) => setTransferAmount(e.target.value)}
+              className="w-full rounded-md border border-border px-3 py-2 text-sm"
+            />
+            <p className="mt-1 text-xs text-muted-foreground">
+              Available to transfer: up to {formatNaira(balanceKobo ?? 0)}
+            </p>
+          </div>
+          <div>
+            <label className="mb-1 block text-sm font-medium text-secondary-text">Transaction PIN</label>
+            <PinKeypad value={transferPin} onChange={setTransferPin} />
+          </div>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={submitTransfer}
+              disabled={
+                transferBusy ||
+                !transferAmount ||
+                !transferPin ||
+                Math.round(parseFloat(transferAmount || "0") * 100) <= 0 ||
+                (balanceKobo != null && Math.round(parseFloat(transferAmount || "0") * 100) > balanceKobo)
+              }
+              className="flex-1 rounded-md bg-primary py-2.5 text-sm font-medium text-primary-foreground disabled:opacity-50"
+            >
+              {transferBusy ? "Transferring..." : "Transfer now"}
+            </button>
+            <button
+              type="button"
+              onClick={() => { setShowTransferForm(false); setTransferAmount(""); setTransferPin("") }}
+              className="rounded-md border border-border px-3 py-2.5 text-sm font-medium text-secondary-text"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
 
       {loadError && (
         <div className="mb-6 rounded-lg border border-destructive/30 bg-destructive/10 p-4 text-sm text-destructive" role="alert">

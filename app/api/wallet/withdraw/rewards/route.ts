@@ -7,19 +7,25 @@
 // feature-flag guardrail as the funded refund and A2C withdrawal).
 import { NextRequest, NextResponse } from "next/server"
 import { requireAuth } from "@/lib/auth-server"
-import { requestRewardsWithdrawal, getRewardsWithdrawableBalance, listWithdrawalsBySource } from "@/src/services/withdrawals"
+import { requestRewardsWithdrawal, getRewardsWithdrawableBalance, listWithdrawalsBySource, getWithdrawalLimits } from "@/src/services/withdrawals"
 import { isFeatureEnabled } from "@/src/services/config"
 
 export async function GET(req: NextRequest) {
   const auth = await requireAuth(req)
   if (!auth.ok) return auth.error
 
-  const [rewardsBalanceKobo, withdrawals] = await Promise.all([
+  const [rewardsBalanceKobo, withdrawals, limits] = await Promise.all([
     getRewardsWithdrawableBalance(auth.uid),
     listWithdrawalsBySource(auth.uid, "rewards_earnings", 10),
+    getWithdrawalLimits("rewards_earnings"),
   ])
 
-  return NextResponse.json({ rewardsBalanceKobo, withdrawals })
+  return NextResponse.json({
+    rewardsBalanceKobo,
+    withdrawals,
+    minAmountKobo: limits.minAmountKobo,
+    feeKobo: limits.feeKobo,
+  })
 }
 
 export async function POST(req: NextRequest) {

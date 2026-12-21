@@ -38,6 +38,7 @@ interface RewardsWithdrawalRow {
 export default function RewardsWalletCard() {
   const [rewardsBalanceKobo, setRewardsBalanceKobo] = useState<number | null>(null)
   const [feeKobo, setFeeKobo] = useState<number | null>(null)
+  const [minAmountKobo, setMinAmountKobo] = useState<number | null>(null)
   const [history, setHistory] = useState<RewardsWithdrawalRow[]>([])
   const [sources, setSources] = useState<FundingSource[]>([])
   const [selectedAccount, setSelectedAccount] = useState("")
@@ -74,6 +75,7 @@ export default function RewardsWalletCard() {
 
       setRewardsBalanceKobo(rewardsData.rewardsBalanceKobo ?? 0)
       setFeeKobo(typeof rewardsData.feeKobo === "number" ? rewardsData.feeKobo : null)
+      setMinAmountKobo(typeof rewardsData.minAmountKobo === "number" ? rewardsData.minAmountKobo : null)
       setHistory(rewardsData.withdrawals ?? [])
       setSources(sourcesData.sources ?? [])
       setWithdrawalEnabled(statusData.enabled ?? true)
@@ -101,6 +103,14 @@ export default function RewardsWalletCard() {
     setResult(null)
     if (!sources.find((s) => s.id === selectedAccount)) {
       setResult({ success: false, message: "Please select an account you've funded from before" })
+      return
+    }
+    if (belowMinimum && minAmountKobo != null) {
+      setResult({ success: false, message: `Minimum amount is ${formatNaira(minAmountKobo)}` })
+      return
+    }
+    if (aboveBalance) {
+      setResult({ success: false, message: `You can only withdraw up to ${formatNaira(rewardsBalanceKobo ?? 0)}` })
       return
     }
     setReviewOpen(true)
@@ -137,7 +147,11 @@ export default function RewardsWalletCard() {
   }
 
   const amountKobo = Math.round(parseFloat(amount || "0") * 100)
+  const belowMinimum = minAmountKobo != null && amountKobo > 0 && amountKobo < minAmountKobo
+  const aboveBalance = rewardsBalanceKobo != null && amountKobo > 0 && amountKobo > rewardsBalanceKobo
   const canWithdraw = withdrawalEnabled && Boolean(rewardsBalanceKobo && rewardsBalanceKobo > 0)
+  const canSubmitWithdraw =
+    !busy && !!selectedAccount && !!amount && amountKobo > 0 && !!pin && !belowMinimum && !aboveBalance
 
   return (
     <section
@@ -237,10 +251,24 @@ export default function RewardsWalletCard() {
                   value={amount}
                   onChange={(e) => setAmount(e.target.value)}
                   inputMode="decimal"
+                  min={minAmountKobo != null ? minAmountKobo / 100 : undefined}
+                  max={rewardsBalanceKobo != null ? rewardsBalanceKobo / 100 : undefined}
                   className="w-full rounded-md border border-white/25 bg-white/10 px-3 py-2 text-sm text-white placeholder-white/40 outline-none focus:border-white/50"
                   placeholder={`Max ${formatNaira(rewardsBalanceKobo ?? 0)}`}
                   aria-label="Withdrawal amount in naira"
                 />
+                <p className="mt-1 text-[11px] text-white/60">
+                  Available to withdraw: up to {formatNaira(rewardsBalanceKobo ?? 0)}
+                  {minAmountKobo != null && minAmountKobo > 0 ? ` · Minimum ${formatNaira(minAmountKobo)}` : ""}
+                </p>
+                {belowMinimum && minAmountKobo != null && (
+                  <p className="mt-1 text-[11px] text-red-200">Minimum amount is {formatNaira(minAmountKobo)}</p>
+                )}
+                {aboveBalance && (
+                  <p className="mt-1 text-[11px] text-red-200">
+                    You can only withdraw up to {formatNaira(rewardsBalanceKobo ?? 0)}
+                  </p>
+                )}
               </div>
               {feeKobo != null && feeKobo > 0 && (
                 <p className="text-[11px] text-white/60">
@@ -254,7 +282,7 @@ export default function RewardsWalletCard() {
               <div className="flex gap-2">
                 <button
                   type="submit"
-                  disabled={busy || !selectedAccount || !amount || !pin}
+                  disabled={!canSubmitWithdraw}
                   className="flex-1 rounded-lg bg-white py-2.5 text-sm font-semibold text-indigo-900 disabled:opacity-50"
                 >
                   {busy ? "Submitting..." : "Request withdrawal"}

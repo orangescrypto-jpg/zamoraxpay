@@ -79,12 +79,15 @@ export default function RefundPage() {
 
   const amountKobo = amount ? Math.round(parseFloat(amount) * 100) : 0
   const belowMinimum = minAmountKobo != null && amountKobo > 0 && amountKobo < minAmountKobo
+  const aboveBalance = balanceKobo != null && amountKobo > 0 && amountKobo > balanceKobo
   const canSubmit =
     !loading &&
     !!selectedAccount &&
     !!amount &&
+    amountKobo > 0 &&
     !!pin &&
     !belowMinimum &&
+    !aboveBalance &&
     (!needsManualBank || !!manualBankCode)
 
   async function getAuthHeader() {
@@ -153,6 +156,10 @@ export default function RefundPage() {
     }
     if (belowMinimum && minAmountKobo != null) {
       setResult({ success: false, message: `Minimum amount is ${formatNaira(minAmountKobo)}` })
+      return
+    }
+    if (aboveBalance) {
+      setResult({ success: false, message: `You can only withdraw up to ${formatNaira(balanceKobo ?? 0)}` })
       return
     }
 
@@ -236,6 +243,9 @@ export default function RefundPage() {
           )}
         </p>
         <p className="mt-2 text-xs text-white/50">{activePool.blurb}</p>
+        <p className="mt-2 text-xs text-white/60">
+          Available to withdraw: up to {formatNaira(balanceKobo ?? 0)}
+        </p>
         {minAmountKobo != null && minAmountKobo > 0 && (
           <p className="mt-2 text-xs text-white/60">Minimum withdrawal: {formatNaira(minAmountKobo)}</p>
         )}
@@ -333,14 +343,23 @@ export default function RefundPage() {
               type="number"
               inputMode="decimal"
               min={minAmountKobo != null ? minAmountKobo / 100 : undefined}
+              max={balanceKobo != null ? balanceKobo / 100 : undefined}
               placeholder={minAmountKobo != null ? `Minimum ${formatNaira(minAmountKobo)}` : "Enter amount"}
               value={amount}
               onChange={(e) => setAmount(e.target.value)}
               className="w-full rounded-md border border-border px-3 py-2 text-sm"
             />
+            <p className="mt-1 text-xs text-muted-foreground">
+              Available to withdraw: up to {formatNaira(balanceKobo ?? 0)}
+            </p>
             {belowMinimum && minAmountKobo != null && (
               <p className="mt-1 text-xs text-destructive">
                 Minimum amount is {formatNaira(minAmountKobo)}
+              </p>
+            )}
+            {aboveBalance && (
+              <p className="mt-1 text-xs text-destructive">
+                You can only withdraw up to {formatNaira(balanceKobo ?? 0)}
               </p>
             )}
           </div>

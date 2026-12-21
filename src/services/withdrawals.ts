@@ -180,6 +180,10 @@ export const A2C_TRANSFER_IN_REFERENCE_PREFIX = "ZPA2CXFERIN-"
 export const A2C_WITHDRAWAL_REFUND_PREFIX = "ZPA2CWDREF-"
 export const A2C_TRANSFER_UNDO_PREFIX = "ZPA2CXFERUNDO-"
 
+export const REWARDS_TRANSFER_OUT_REFERENCE_PREFIX = "ZPRWXFER-"
+export const REWARDS_TRANSFER_IN_REFERENCE_PREFIX = "ZPRWXFERIN-"
+export const REWARDS_TRANSFER_UNDO_PREFIX = "ZPRWXFERUNDO-"
+
 // Reference prefixes for REWARDS withdrawal holds and their refunds.
 export const REWARDS_WITHDRAWAL_REFERENCE_PREFIX = "ZPRWWD-"
 export const REWARDS_WITHDRAWAL_REFUND_PREFIX = "ZPRWWDREF-"
@@ -597,6 +601,118 @@ export async function transferA2cToWallet(
     transferredKobo: amountKobo,
     newBalanceKobo,
     newA2cKobo,
+  }
+}
+
+export interface RewardsTransferResult {
+  success: boolean
+  message: string
+  transferredKobo?: number
+  newBalanceKobo?: number
+  newRewardsKobo?: number
+}
+
+/**
+ * Moves some or all of the user's Rewards balance (claimed cashback +
+ * referral bonus + daily-streak rewards) into their main spendable
+ * wallet, instantly and with no admin step - mirrors transferA2cToWallet
+ * exactly, just against the Rewards pool.
+ *
+ * Mechanics: debit the Rewards pool ('rewards_withdrawal', reference
+ * ZPRWXFER-<id>) and credit the main wallet as a REAL funding credit
+ * ('funding', reference ZPRWXFERIN-<id>) so the transferred money
+ * follows normal funded-deposit withdrawal rules afterward. The
+ * ZPRWXFER- debit is foreign to the funded pool, so the two legs net
+ * out exactly: funded pool +X, Rewards pool -X, balance unchanged.
+ *
+ * Ordering is debit-first, and if the credit leg throws after the debit
+ * applied, the debit is undone with its own replay-safe ZPRWXFERUNDO-
+ * credit so a failed transfer cannot silently strand Rewards money.
+ * PIN-gated like every other wallet debit path.
+ */
+export async function transferRewardsToWallet(
+  userId: string,
+  amountKobo: number,
+  transactionPin: string,
+  nativeDB?: any,
+): Promise<RewardsTransferResult> {
+  if (!Number.isInteger(amountKobo) || amountKobo <= 0) {
+    return { success: false, message: "Enter the amount to transfer to your wallet" }
+  }
+
+  const userResult = await d1Query("SELECT transaction_pin_hash FROM users WHERE id = ?", [userId], nativeDB)
+  const user = userResult.results?.[0]
+  if (!user) return { success: false, message: "User not found" }
+  if (!user.transaction_pin_hash) {
+    return { success: false, message: "Please set a transaction PIN before moving money" }
+  }
+  const pinCheck = await checkPinWithLimit(userId, transactionPin, user.transaction_pin_hash, nativeDB)
+  if (!pinCheck.ok) {
+    return { success: false, message: pinCheck.message }
+  }
+
+  const rewardsBalance = await getRewardsWithdrawableBalance(userId, nativeDB)
+  if (amountKobo > rewardsBalance) {
+    return {
+      success: false,
+      message: `You can transfer up to ₦${(rewardsBalance / 100).toLocaleString()} of your Rewards balance right now.`,
+    }
+  }
+
+  const transferId = randomUUID()
+  const debit = await debitWallet(
+    {
+      userId,
+      amountKobo,
+      type: "rewards_withdrawal",
+      reference: `${REWARDS_TRANSFER_OUT_REFERENCE_PREFIX}${transferId}`,
+      metadata: { kind: "rewards_transfer_to_wallet", transferId },
+    },
+    nativeDB,
+  )
+  if (!debit.success) {
+    return { success: false, message: debit.message ?? "Insufficient Rewards balance" }
+  }
+
+  try {
+    await creditWallet(
+      {
+        userId,
+        amountKobo,
+        type: "funding",
+        reference: `${REWARDS_TRANSFER_IN_REFERENCE_PREFIX}${transferId}`,
+        metadata: { kind: "rewards_transfer_in", transferId },
+      },
+      nativeDB,
+    )
+  } catch (err) {
+    // The main-wallet credit failed after the Rewards debit applied.
+    // Undo the debit (own replay-safe reference) so nothing is
+    // stranded, then surface the error.
+    await creditWallet(
+      {
+        userId,
+        amountKobo,
+        type: "rewards_withdrawal",
+        reference: `${REWARDS_TRANSFER_UNDO_PREFIX}${transferId}`,
+        metadata: { kind: "rewards_transfer_undo", transferId },
+      },
+      nativeDB,
+    ).catch((undoErr) => console.error("[withdrawals] rewards transfer undo failed:", transferId, undoErr))
+    throw err
+  }
+
+  const [newBalanceKobo, newRewardsKobo] = await Promise.all([
+    getWalletBalance(userId, nativeDB),
+    getRewardsWithdrawableBalance(userId, nativeDB),
+  ])
+
+  return {
+    success: true,
+    message: "Transferred to your main wallet.",
+    transferredKobo: amountKobo,
+    newBalanceKobo,
+    newRewardsKobo,
   }
 }
 

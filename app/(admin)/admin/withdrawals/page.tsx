@@ -20,13 +20,28 @@ interface WithdrawalRow {
   bank_code: string | null
   status: string
   created_at: string
-  // 1 when this request draws from the ambassador earnings pool
-  // (source_type column when present, ZPAMBWD- ledger tag otherwise)
-  is_ambassador_payout?: number
+  // Which pool this request draws from, computed by the API:
+  // 'funded' | 'ambassador_earnings' | 'a2c_earnings' | 'rewards_earnings'
+  source?: string
+}
+
+// Badge chip per pool, so an admin can tell at a glance whether a
+// pending request is a funded-wallet refund, an ambassador payout, an
+// A2C withdrawal, or a rewards withdrawal.
+const SOURCE_BADGES: Record<string, { label: string; className: string }> = {
+  funded: { label: "Funded refund", className: "bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300" },
+  ambassador_earnings: { label: "Ambassador payout", className: "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300" },
+  a2c_earnings: { label: "A2C withdrawal", className: "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300" },
+  rewards_earnings: { label: "Rewards withdrawal", className: "bg-violet-100 text-violet-700 dark:bg-violet-950/60 dark:text-violet-300" },
+}
+
+function sourceBadge(source?: string) {
+  return SOURCE_BADGES[source ?? "funded"] ?? SOURCE_BADGES.funded
 }
 
 export default function AdminWithdrawalsPage() {
   const [statusFilter, setStatusFilter] = useState("pending")
+  const [sourceFilter, setSourceFilter] = useState("all")
   const [withdrawals, setWithdrawals] = useState<WithdrawalRow[]>([])
   const [payoutMethod, setPayoutMethod] = useState<"manual" | "automatic">("manual")
   const [loading, setLoading] = useState(true)
@@ -44,7 +59,7 @@ export default function AdminWithdrawalsPage() {
   async function load() {
     setLoading(true)
     const headers = await getAuthHeader()
-    const res = await fetch(`/api/admin/withdrawals?status=${statusFilter}`, { headers })
+    const res = await fetch(`/api/admin/withdrawals?status=${statusFilter}&source=${sourceFilter}`, { headers })
     const data = await res.json()
     setWithdrawals(data.withdrawals ?? [])
     setPayoutMethod(data.payoutMethod ?? "manual")
@@ -54,7 +69,7 @@ export default function AdminWithdrawalsPage() {
   useEffect(() => {
     load()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [statusFilter])
+  }, [statusFilter, sourceFilter])
 
   async function handleReject(id: string) {
     const reason = prompt("Reason for rejecting this withdrawal (the amount will be refunded to their wallet):")
@@ -128,17 +143,31 @@ export default function AdminWithdrawalsPage() {
         can still choose manual or automated per-withdrawal below regardless of that default.
       </p>
 
-      <div className="mb-4 flex items-center gap-4">
+      <div className="mb-4 flex flex-wrap items-center gap-4">
         <select
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value)}
           className="rounded-md border border-border px-3 py-1.5 text-sm"
+          aria-label="Filter by status"
         >
           <option value="pending">Pending</option>
           <option value="approved">Approved</option>
           <option value="paid">Paid</option>
           <option value="rejected">Rejected</option>
           <option value="failed">Failed</option>
+        </select>
+
+        <select
+          value={sourceFilter}
+          onChange={(e) => setSourceFilter(e.target.value)}
+          className="rounded-md border border-border px-3 py-1.5 text-sm"
+          aria-label="Filter by pool"
+        >
+          <option value="all">All pools</option>
+          <option value="funded">Funded refunds</option>
+          <option value="ambassador_earnings">Ambassador payouts</option>
+          <option value="a2c_earnings">A2C withdrawals</option>
+          <option value="rewards_earnings">Rewards withdrawals</option>
         </select>
 
         {statusFilter === "pending" && (
@@ -168,11 +197,14 @@ export default function AdminWithdrawalsPage() {
                 <div>
                   <p className="text-sm font-medium text-secondary-text">
                     {w.full_name} · {w.phone}
-                    {w.is_ambassador_payout === 1 && (
-                      <span className="ml-2 rounded bg-emerald-100 px-1.5 py-0.5 text-xs font-semibold text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
-                        Ambassador payout
-                      </span>
-                    )}
+                    {(() => {
+                      const badge = sourceBadge(w.source)
+                      return (
+                        <span className={`ml-2 rounded px-1.5 py-0.5 text-xs font-semibold ${badge.className}`}>
+                          {badge.label}
+                        </span>
+                      )
+                    })()}
                   </p>
                   <p className="text-xs text-muted-foreground">{w.email} · {formatDate(w.created_at)}</p>
                 </div>

@@ -50,6 +50,15 @@ export type WalletTransactionType =
   | "ambassador_commission"
   | "ambassador_tier_bonus"
   | "ambassador_payout"
+  // Airtime-to-Cash: conversions credit this type (its own withdrawable
+  // pool, never part of the funded-deposit pool); the same type in the
+  // debit direction marks an A2C withdrawal hold (ZPA2CWD-) or a
+  // transfer to the main wallet (ZPA2CXFER-). See withdrawals.ts.
+  | "a2c_credit"
+  // Rewards withdrawals: the debit direction is a rewards withdrawal
+  // hold (ZPRWWD-); the credit direction is only ever a rejected
+  // withdrawal's refund riding its own pool type. See withdrawals.ts.
+  | "rewards_withdrawal"
 
 export interface WalletTransaction {
   id: string

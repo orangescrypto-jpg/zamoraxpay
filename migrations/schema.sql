@@ -84,7 +84,7 @@ CREATE TABLE IF NOT EXISTS wallets (
 CREATE TABLE IF NOT EXISTS wallet_transactions (
   id                TEXT PRIMARY KEY,
   user_id           TEXT NOT NULL REFERENCES users(id),
-  type              TEXT NOT NULL,   -- 'funding' | 'purchase' | 'refund' | 'cashback' | 'referral_bonus' | 'reseller_upgrade' | 'admin_adjustment' | 'signup_bonus' | 'weekend_bonus' | 'daily_streak' | 'deposit_bonus' | 'spin_reward' | 'korapay_charge' | 'ambassador_commission' | 'ambassador_tier_bonus' | 'ambassador_payout' (see migrations/2026-12-ambassadors.sql)
+  type              TEXT NOT NULL,   -- 'funding' | 'purchase' | 'refund' | 'cashback' | 'referral_bonus' | 'reseller_upgrade' | 'admin_adjustment' | 'signup_bonus' | 'weekend_bonus' | 'daily_streak' | 'deposit_bonus' | 'spin_reward' | 'korapay_charge' | 'ambassador_commission' | 'ambassador_tier_bonus' | 'ambassador_payout' (see migrations/2026-12-ambassadors.sql) | 'a2c_credit' | 'rewards_withdrawal' (see migrations/2026-12-pools.sql)
   direction         TEXT NOT NULL,   -- 'credit' | 'debit'
   amount_kobo       INTEGER NOT NULL,
   balance_after_kobo INTEGER NOT NULL,
@@ -151,14 +151,27 @@ CREATE TABLE IF NOT EXISTS user_virtual_accounts (
 
 CREATE INDEX IF NOT EXISTS idx_user_va_account_number ON user_virtual_accounts(account_number);
 
--- Withdrawal requests. Only 'funded' and 'referral_bonus' wallet
--- balance is withdrawable (tracked via wallet_transactions.type, not
--- a separate balance column) - cashback is spend-only and never
--- reaches this table. See src/services/withdrawals.ts for the
--- eligible-balance calculation.
+-- Withdrawal requests. Only 'funded' wallet balance is withdrawable from
+-- the main wallet (tracked via wallet_transactions.type, not a separate
+-- balance column) - cashback is spend-only and never reaches this table.
+-- Ambassador payouts, Airtime-to-Cash withdrawals, and Rewards
+-- withdrawals flow through this SAME table and this SAME admin review
+-- queue, tagged by source_type (see src/services/withdrawals.ts for the
+-- eligible-balance calculation of every pool).
+--
+-- SINGLE SOURCE OF TRUTH: this block used to be duplicated further down
+-- the file with a DIFFERENT column set (the duplicate carried
+-- source_type NOT NULL, reviewed_by, reviewed_at, paid_at, updated_at).
+-- Only the FIRST block wins on a fresh D1, so the duplicate was dead
+-- weight and a live-DB hazard; it has been deleted. source_type is
+-- nullable here so the one remaining writer (requestWithdrawalInternal)
+-- stays valid on every schema, and code detects the column at runtime
+-- via getWithdrawalsColumns() for databases built before it existed
+-- (migrations/2026-12-ambassadors.sql §8 documents the live-DB story).
 CREATE TABLE IF NOT EXISTS withdrawals (
   id                    TEXT PRIMARY KEY,
   user_id               TEXT NOT NULL REFERENCES users(id),
+  source_type           TEXT,           -- 'funded' | 'ambassador_earnings' | 'a2c_earnings' | 'rewards_earnings' - which wallet pool this draws from. Nullable: rows written before the column existed are classified by their ZPAMBWD-/ZPA2CWD-/ZPRWWD- ledger reference instead.
   amount_kobo           INTEGER NOT NULL,
   fee_kobo              INTEGER NOT NULL DEFAULT 0,
   net_amount_kobo       INTEGER NOT NULL,
@@ -170,7 +183,7 @@ CREATE TABLE IF NOT EXISTS withdrawals (
   payout_method         TEXT,           -- 'manual' | 'korapay' | 'paystack' - set when admin processes it
   provider_transfer_reference TEXT,     -- Korapay/Paystack transfer reference, if automated
   proof_url             TEXT,           -- admin-uploaded proof of manual transfer
-  status                TEXT NOT NULL DEFAULT 'pending', -- 'pending' | 'approved' | 'paid' | 'rejected' | 'failed'
+  status                TEXT NOT NULL DEFAULT 'pending', -- 'pending' | 'approved' | 'paid' | 'rejected' | 'failed' | 'cancelled'
   rejection_reason      TEXT,
   processed_by          TEXT,           -- admin user id
   created_at            TEXT NOT NULL DEFAULT (datetime('now')),
@@ -530,36 +543,11 @@ CREATE TABLE IF NOT EXISTS funding_sources (
 
 CREATE INDEX IF NOT EXISTS idx_funding_sources_user ON funding_sources(user_id);
 
--- Withdrawal requests. Admin reviews and approves/rejects; payout is
--- either manual (admin sends the transfer by hand and marks paid) or
--- automated via Korapay/Paystack Transfer API, chosen per-request by
--- whichever mode the admin has enabled platform-wide.
-CREATE TABLE IF NOT EXISTS withdrawals (
-  id                TEXT PRIMARY KEY,
-  user_id           TEXT NOT NULL REFERENCES users(id),
-  source_type       TEXT NOT NULL,       -- 'funded' | 'referral_bonus' | 'ambassador_earnings' - which wallet bucket this draws from (this duplicate block is DEAD on fresh DBs: the FIRST withdrawals block above wins; see migrations/2026-12-ambassadors.sql §8 for the live-DB story)
-  amount_kobo       INTEGER NOT NULL,
-  fee_kobo          INTEGER NOT NULL DEFAULT 0,
-  net_amount_kobo   INTEGER NOT NULL,    -- amount_kobo - fee_kobo, what actually gets paid out
-  bank_name         TEXT NOT NULL,
-  account_number    TEXT NOT NULL,
-  account_name      TEXT NOT NULL,
-  bank_code         TEXT,
-  matched_funding_source_id TEXT REFERENCES funding_sources(id), -- proof this account was verified as a real deposit source
-  status            TEXT NOT NULL DEFAULT 'pending', -- 'pending' | 'approved' | 'paid' | 'rejected'
-  payout_method     TEXT,                 -- 'manual' | 'korapay' | 'paystack' - set when approved
-  provider_transfer_reference TEXT,
-  proof_url         TEXT,                 -- admin-uploaded proof for manual payouts
-  rejection_reason  TEXT,
-  reviewed_by       TEXT,
-  reviewed_at       TEXT,
-  paid_at           TEXT,
-  created_at        TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at        TEXT NOT NULL DEFAULT (datetime('now'))
-);
-
-CREATE INDEX IF NOT EXISTS idx_withdrawals_user ON withdrawals(user_id);
-CREATE INDEX IF NOT EXISTS idx_withdrawals_status ON withdrawals(status);
+-- NOTE: the withdrawals table is defined ONCE above (see the "SINGLE
+-- SOURCE OF TRUTH" note there). A second CREATE TABLE IF NOT EXISTS
+-- withdrawals block with a different column set used to live here; it
+-- was dead on fresh databases (only the first block wins) and a
+-- hazard on live ones, so it has been removed.
 
 
 -- =====================================================================

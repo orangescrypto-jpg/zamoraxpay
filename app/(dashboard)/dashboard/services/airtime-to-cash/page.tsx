@@ -18,6 +18,7 @@ import { formatNaira } from "@/lib/utils"
 import { ResultBanner } from "@/components/ui/result-banner"
 import { BillerPicker } from "@/components/dashboard/BillerPicker"
 import { StepHeader } from "@/components/dashboard/StepHeader"
+import A2cWalletCard from "@/components/dashboard/A2cWalletCard"
 import { Phone, Mail, Info, ExternalLink, Upload, CheckCircle2, Clock3 } from "lucide-react"
 
 interface A2cConfig {
@@ -297,8 +298,14 @@ export default function AirtimeToCashPage() {
     <div className="container max-w-md py-8">
       <h1 className="mb-1 text-2xl font-heading font-bold text-secondary">Airtime to Cash</h1>
       <p className="mb-4 text-sm text-secondary/70">
-        Convert airtime from your line straight into your wallet - you get {config.discountPercent}% of the face value.
+        Convert airtime from your line straight into cash - you get {config.discountPercent}% of the face value, credited to
+        your Airtime-to-Cash balance below.
       </p>
+
+      {/* The A2C balance is its own withdrawable pool, separate from the
+          main wallet. Withdraw to bank or transfer to the main wallet
+          right here. */}
+      <A2cWalletCard />
 
       <StepHeader
         steps={flow === "glo" ? ["Link", "Dial code", "Credited"] : ["OTP", "Share PIN", "Credited"]}

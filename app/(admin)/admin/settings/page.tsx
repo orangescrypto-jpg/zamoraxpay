@@ -18,6 +18,14 @@ const GROUPS: { title: string; keys: string[] }[] = [
     keys: ["withdrawal_min_amount_kobo", "withdrawal_fee_kobo", "withdrawal_payout_method"],
   },
   {
+    title: "A2C Withdrawal",
+    keys: ["a2c_withdrawal_min_amount_kobo", "a2c_withdrawal_fee_kobo"],
+  },
+  {
+    title: "Rewards Withdrawal",
+    keys: ["rewards_withdrawal_min_amount_kobo", "rewards_withdrawal_fee_kobo"],
+  },
+  {
     title: "Cashback",
     keys: [
       "cashback_enabled",

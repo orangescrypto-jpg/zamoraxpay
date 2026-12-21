@@ -23,6 +23,7 @@ import { r2Put, r2Delete } from "@/lib/r2/client"
 import { getSettingBoolean, getSettingNumber } from "@/src/services/siteSettings"
 import { runInChunks } from "@/lib/concurrency"
 import { AMBASSADOR_PAYOUT_REFERENCE_PREFIX } from "@/src/services/ambassador"
+import { FUNDED_WITHDRAWAL_REFERENCE_PREFIX, REWARDS_POOL_CREDIT_TYPES } from "@/src/services/withdrawals"
 
 // ── Job catalogue ────────────────────────────────────────────────────
 
@@ -53,6 +54,7 @@ export type RetentionJobKey =
   | "ambassador_commissions"
   | "ambassador_tier_payouts"
   | "ambassador_payouts_closed"
+  | "withdrawals_closed"
 
 export interface RetentionJobDef {
   key: RetentionJobKey
@@ -104,6 +106,7 @@ export const RETENTION_JOBS: RetentionJobDef[] = [
   { key: "ambassador_commissions", label: "Ambassador: credited commission rows", settingKey: "retention_ambassador_commissions_days", defaultDays: 365, minDays: 90, action: "delete", keeps: "Totals are folded into the ambassador commission rollup before deletion, so dashboard lifetime earnings never shrink. Uncredited rows are never touched - they are money the award path has not finished paying yet." },
   { key: "ambassador_tier_payouts", label: "Ambassador: tier payout rows", settingKey: "retention_ambassador_tier_payouts_days", defaultDays: 730, minDays: 365, action: "delete", keeps: "The current month's rows are never deleted: their UNIQUE(ambassador, tier, period) guard is what stops a re-run of the payout job from double-paying. The wallet credit reference stays replay-safe forever regardless." },
   { key: "ambassador_payouts_closed", label: "Ambassador: cancelled/rejected cash-out requests", settingKey: "retention_ambassador_payouts_closed_days", defaultDays: 180, minDays: 30, action: "delete", keeps: "Only withdrawals rows that are an ambassador payout (ZPAMBWD- ledger tag) AND already closed out (status 'cancelled' or 'rejected') are deleted. Pending, approved and paid rows are never touched. The money was already credited back to the wallet when it cancelled or was rejected - this only clears the old request row itself; nothing here touches the wallet ledger or the commission/tier totals the dashboard reads." },
+  { key: "withdrawals_closed", label: "Withdrawal requests: closed out (every pool)", settingKey: "retention_withdrawals_days", defaultDays: 180, minDays: 90, action: "delete", keeps: "Withdrawals rows of EVERY pool (funded refunds, ambassador payouts, A2C and rewards withdrawals) whose status is terminal ('paid', 'rejected', 'failed' or 'cancelled') and past the window are deleted; these are financial audit records, so the window defaults long and never goes below 90 days. Pending and approved rows are NEVER touched, whatever their age - they are unresolved money. No rollup is needed first: after the 2026-12 pool consolidation every pool balance is computed from the wallet ledger (wallet_transactions + its rollups), and nothing reads the withdrawals table for money math, so deleting old request rows cannot move a balance." },
 ]
 
 export function getJobDef(key: string): RetentionJobDef | undefined {
@@ -555,20 +558,53 @@ async function applyRowToRollup(row: any, ctx: RunContext): Promise<"applied" | 
   const funding = isCompleted && row.direction === "credit" && row.type === "funding" ? amount : 0
   const debits = isCompleted && row.direction === "debit" ? amount : 0
 
+  // Pool-specific folds, into pool_wallet_rollup via its own atomic
+  // apply table + trigger (migrations/2026-12-pools.sql). Without these,
+  // archiving a foreign-pool hold (ambassador payout, A2C withdrawal or
+  // transfer, rewards withdrawal, funded withdrawal hold) would deflate
+  // the pools whose math excludes it, and archiving old a2c/reward
+  // credits would deflate those pools. Classification is by ledger type
+  // (and the ZPWD- prefix for funded holds), the same keys the runtime
+  // pool math uses - see withdrawals.ts.
+  const isCompletedDebit = isCompleted && row.direction === "debit"
+  const isCompletedCredit = isCompleted && row.direction === "credit"
+  const ambassadorDebit = isCompletedDebit && row.type === "ambassador_payout" ? amount : 0
+  const a2cDebit = isCompletedDebit && row.type === "a2c_credit" ? amount : 0
+  const rewardsDebit = isCompletedDebit && row.type === "rewards_withdrawal" ? amount : 0
+  const fundedHold =
+    isCompletedDebit && typeof row.reference === "string" && row.reference.startsWith(FUNDED_WITHDRAWAL_REFERENCE_PREFIX) ? amount : 0
+  const a2cCredit = isCompletedCredit && row.type === "a2c_credit" ? amount : 0
+  const rewardsCredit = isCompletedCredit && REWARDS_POOL_CREDIT_TYPES.includes(row.type) ? amount : 0
+
   try {
     await d1Query(
       `INSERT INTO wallet_rollup_apply (reference, user_id, funding_credits_kobo, total_debits_kobo) VALUES (?, ?, ?, ?)`,
       [row.reference, row.user_id, funding, debits],
       ctx.nativeDB,
     )
-    return "applied"
   } catch (err) {
     // A primary-key violation means this reference was already applied on an
-    // earlier run: safe to proceed to delete. Anything else is a real error.
+    // earlier run: fine, the fold is already in. Anything else is real.
     const msg = err instanceof Error ? err.message : String(err)
-    if (/UNIQUE|constraint|PRIMARY/i.test(msg)) return "already"
-    throw err
+    if (!/UNIQUE|constraint|PRIMARY/i.test(msg)) throw err
   }
+  // Each fold is independently replay-safe by its own PRIMARY KEY, so a
+  // failure (or crash) between the two statements retries ONLY the
+  // missing one on the next run, and the batch's delete never runs
+  // unless both succeeded.
+  try {
+    await d1Query(
+      `INSERT INTO pool_wallet_rollup_apply
+        (reference, user_id, ambassador_debits_kobo, a2c_debits_kobo, rewards_debits_kobo, funded_holds_kobo, a2c_credits_kobo, rewards_credits_kobo)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [row.reference, row.user_id, ambassadorDebit, a2cDebit, rewardsDebit, fundedHold, a2cCredit, rewardsCredit],
+      ctx.nativeDB,
+    )
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    if (!/UNIQUE|constraint|PRIMARY/i.test(msg)) throw err
+  }
+  return "applied"
 }
 
 /**
@@ -861,6 +897,45 @@ async function jobAmbassadorPayoutsClosed(ctx: RunContext, days: number): Promis
 
 // ── Dispatcher ───────────────────────────────────────────────────────
 
+/**
+ * CLOSED-OUT WITHDRAWAL REQUESTS (every pool) - deletes withdrawals
+ * rows of ALL source types (funded refunds, ambassador payouts, A2C and
+ * rewards withdrawals) whose status is TERMINAL ('paid', 'rejected',
+ * 'failed' or 'cancelled') and whose processed (or created) time is
+ * older than the window. NEVER touches 'pending' or 'approved' rows
+ * regardless of age - those are unresolved money in flight, matching
+ * the other jobs' rule of never deleting active state.
+ *
+ * NO FOLD NEEDED, and this is the load-bearing property: since the
+ * 2026-12 pool consolidation in withdrawals.ts, every pool balance
+ * (funded, ambassador, a2c, rewards) is computed from the wallet
+ * LEDGER (wallet_transactions + wallet_ledger_rollup +
+ * pool_wallet_rollup + ambassador rollups) and reads NOTHING from the
+ * withdrawals table - the old funded-pool exclusion that joined the
+ * withdrawals table on the ZPAMBWD- reference was replaced by
+ * type-based exclusion folded into pool_wallet_rollup before any
+ * ledger row is archived. So deleting an old request row cannot move
+ * a balance, silently inflate a pool, or break an exclusion: the
+ * ledger is the money, this table is only the request history.
+ * (isAmbassadorPayoutWithdrawal's prefix fallback can still hit for
+ * PENDING rows on source_type-less schemas - and pending rows are
+ * never deleted here.)
+ *
+ * The age anchor is processed_at where stamped, falling back to
+ * created_at (paid/rejected/cancelled rows are always stamped by the
+ * admin actions; the fallback only covers odd legacy shapes).
+ */
+async function jobWithdrawalsClosed(ctx: RunContext, days: number): Promise<JobResult> {
+  const r = await deleteInBatches(
+    ctx,
+    "withdrawals",
+    "id",
+    "status IN ('paid', 'rejected', 'failed', 'cancelled') AND COALESCE(processed_at, created_at) < ?",
+    [cutoffSql(days, ctx.now)],
+  )
+  return result("withdrawals_closed", r.deleted, r.finished, "Closed-out withdrawal requests deleted")
+}
+
 async function dispatch(job: RetentionJobDef, ctx: RunContext, days: number): Promise<JobResult> {
   switch (job.key) {
     case "spin_tickets": return jobSpinTickets(ctx, days)
@@ -889,6 +964,7 @@ async function dispatch(job: RetentionJobDef, ctx: RunContext, days: number): Pr
     case "ambassador_commissions": return jobAmbassadorCommissions(ctx, days)
     case "ambassador_tier_payouts": return jobAmbassadorTierPayouts(ctx, days)
     case "ambassador_payouts_closed": return jobAmbassadorPayoutsClosed(ctx, days)
+    case "withdrawals_closed": return jobWithdrawalsClosed(ctx, days)
   }
 }
 
@@ -916,11 +992,12 @@ export async function runRetentionJob(
   // Runs are no longer stored in D1 (that log grew forever), so a failure must
   // be visible somewhere: your host's function logs. Successes are not logged.
   if (res.status === "error") console.error(`[retention] job "${key}" (${source}) failed: ${res.message}`)
-  // Ambassador jobs DO write one row per run into retention_runs (the
-  // table exists for exactly this and these jobs run at most a few
-  // times a day, so the log stays tiny). A logging failure is swallowed:
-  // it must never break or retry the cleanup itself.
-  if (key.startsWith("ambassador_")) {
+  // Ambassador jobs AND the withdrawals cleanup DO write one row per
+  // run into retention_runs (the table exists for exactly this and
+  // these jobs run at most a few times a day, so the log stays tiny).
+  // A logging failure is swallowed: it must never break or retry the
+  // cleanup itself.
+  if (key.startsWith("ambassador_") || key === "withdrawals_closed") {
     await d1Query(
       `INSERT INTO retention_runs (id, job_key, trigger_source, rows_affected, status, message, finished_at)
        VALUES (?, ?, ?, ?, ?, ?, datetime('now'))`,
@@ -992,6 +1069,10 @@ const PREVIEW_SQL: Record<RetentionJobKey, { sql: string; table: string }> = {
            WHERE w.status IN ('cancelled', 'rejected')
              AND w.processed_at IS NOT NULL AND w.processed_at < ?
              AND EXISTS (SELECT 1 FROM wallet_transactions wt WHERE wt.reference = '${AMBASSADOR_PAYOUT_REFERENCE_PREFIX}' || w.id)`,
+  },
+  withdrawals_closed: {
+    table: "withdrawals",
+    sql: "SELECT COUNT(*) AS n FROM withdrawals WHERE status IN ('paid', 'rejected', 'failed', 'cancelled') AND COALESCE(processed_at, created_at) < ?",
   },
 }
 

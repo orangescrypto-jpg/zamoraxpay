@@ -196,3 +196,22 @@ INSERT OR IGNORE INTO site_settings (key, label, description, value, value_type)
   ('retention_ambassador_rejected_days', 'Ambassador: rejected applications, delete after (days)', 'Deletes rejected ambassadors rows older than this (auto-expired pending ones included; expiry stamps reviewed_at, so their 90-day clock starts when they expired). Approved or suspended ambassadors are never touched. Minimum 30. 0 disables.', '90', 'number'),
   ('retention_ambassador_commissions_days', 'Ambassador: credited commissions, delete after (days)', 'Folds totals into ambassador_commission_rollup FIRST (atomic trigger, replay-safe), then deletes old CREDITED commission rows so dashboard lifetime earnings never shrink. Uncredited rows are never deleted. Minimum 90. 0 disables.', '365', 'number'),
   ('retention_ambassador_tier_payouts_days', 'Ambassador: tier payout rows, delete after (days)', 'Deletes ambassador_tier_payouts rows older than this. NEVER deletes the current month''s rows: their UNIQUE(ambassador, tier, period) guard is what stops a re-run of the payout job from double-paying. Minimum 365. 0 disables.', '730', 'number');
+
+-- =====================================================================
+-- 8. WITHDRAWALS RETENTION (added 2026-12)
+--
+-- One job covering the SINGLE shared withdrawals table (funded refunds,
+-- ambassador payouts, A2C withdrawals, rewards withdrawals). Only
+-- TERMINAL rows (paid / rejected / failed / cancelled) are ever
+-- deleted; pending and approved rows are never touched regardless of
+-- age. No rollup is needed before deleting: every pool balance is
+-- computed from the wallet ledger (see src/services/withdrawals.ts),
+-- which never reads the withdrawals table since the 2026-12 pool
+-- consolidation (migrations/2026-12-pools.sql). These are financial
+-- audit records, so the default window is long (180 days) and the safe
+-- minimum is 90. Safe to re-run.
+--
+--   wrangler d1 execute zamoraxpay --file=migrations/retention.sql --remote
+-- =====================================================================
+INSERT OR IGNORE INTO site_settings (key, label, description, value, value_type) VALUES
+  ('retention_withdrawals_days', 'Withdrawal requests (closed out, every pool) — delete after (days)', 'Deletes withdrawal request rows of every pool (funded refunds, ambassador payouts, A2C and rewards withdrawals) once they are terminal (paid, rejected, failed or cancelled) and older than this. Pending and approved rows are NEVER deleted, whatever their age. No balance depends on this table, so deletion never moves money. Minimum 90. 0 disables.', '180', 'number');

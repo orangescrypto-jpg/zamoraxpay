@@ -24,12 +24,16 @@
 // Networks: 1 MTN, 2 Airtel on /api/cash (Glo is the separate /glo flow).
 // Glo limits: ₦100-₦10,000, one open transfer at a time. MTN/Airtel: min ₦50.
 //
-// WALLET CREDIT: on a2c.success the user's wallet is credited at the admin-set
-// rate (site_settings airtime_to_cash_discount_percent, % of the airtime FACE
-// value) via creditWallet with reference "A2C-<transid>" - wallet_transactions
-// .reference is UNIQUE, so the same transfer can never credit twice, however
-// many times the callback fires. Duplicate delivery is also rejected here by
-// the transfer row's status guard (UPDATE ... WHERE status != 'success').
+// WALLET CREDIT: on a2c.success the user's AIRTIME-TO-CASH balance is
+// credited at the admin-set rate (site_settings
+// airtime_to_cash_discount_percent, % of the airtime FACE value) via
+// creditWallet with type 'a2c_credit' and reference "A2C-<transid>" -
+// wallet_transactions.reference is UNIQUE, so the same transfer can
+// never credit twice, however many times the callback fires. Duplicate
+// delivery is also rejected here by the transfer row's status guard
+// (UPDATE ... WHERE status != 'success'). The A2C balance is its own
+// withdrawable pool, separate from funded deposits (see
+// src/services/withdrawals.ts).
 //
 // The signed callback itself is handled in
 // app/api/airtime-to-cash/callback/[secret]/route.ts (HMAC-SHA256 of the raw
@@ -290,7 +294,7 @@ export async function convertA2c(
         [Math.round(amountNaira), transferId],
         nativeDB,
       )
-      return { success: true, message: "Airtime converted. Your wallet has been credited.", completed: true }
+      return { success: true, message: "Airtime converted. Your Airtime-to-Cash balance has been credited.", completed: true }
     }
 
     if (httpStatus === 403 || /checking transaction/i.test(String(json?.message ?? ""))) {
@@ -303,7 +307,7 @@ export async function convertA2c(
       )
       return {
         success: true,
-        message: "Your conversion is being processed. Your wallet is credited automatically once it completes.",
+        message: "Your conversion is being processed. Your Airtime-to-Cash balance is credited automatically once it completes.",
         completed: false,
       }
     }
@@ -323,13 +327,21 @@ export async function convertA2c(
       [Math.round(amountNaira), `NEEDS_REVIEW: convert outcome unknown (${err instanceof Error ? err.message : "request failed"}). Do NOT retry the conversion - check the provider dashboard.`, transferId],
       nativeDB,
     )
-    return { success: true, message: "Your conversion is being processed. Your wallet is credited automatically once it completes.", completed: false }
+    return { success: true, message: "Your conversion is being processed. Your Airtime-to-Cash balance is credited automatically once it completes.", completed: false }
   }
 }
 
 // Shared credit path for BOTH the inline completion above and the callback
 // route. Idempotent twice over: wallet reference "A2C-<transid>" is UNIQUE in
 // wallet_transactions, and the UPDATE only fires while the row is not done.
+//
+// Credits as type 'a2c_credit' - the Airtime-to-Cash pool, NOT the main
+// wallet's funded balance. Converted airtime is a separate withdrawable
+// bucket (see src/services/withdrawals.ts): the user can withdraw it as
+// cash via requestA2cWithdrawal() (admin-reviewed) or move it into their
+// main spendable wallet with transferA2cToWallet(), which credits a real
+// 'funding' row. Crediting 'funding' here would make converted airtime
+// indistinguishable from a bank deposit and instantly refundable.
 export async function finalizeA2cSuccess(
   transferId: string,
   transid: string,
@@ -348,7 +360,7 @@ export async function finalizeA2cSuccess(
     {
       userId: String(row.user_id),
       amountKobo: creditedKobo,
-      type: "funding",
+      type: "a2c_credit",
       reference: `A2C-${transid || transferId}`,
       providerReference: transid ? transid : undefined,
       relatedOrderId: transferId,

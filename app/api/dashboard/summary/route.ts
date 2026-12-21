@@ -3,6 +3,7 @@ import { requireAuth } from "@/lib/auth-server"
 import { d1Query } from "@/lib/d1"
 import { getOrderHistory, getWalletTransactionHistory } from "@/src/services/vtuOrders"
 import { getStreakStatus } from "@/src/services/dailyStreak"
+import { getCombinedPoolBalances } from "@/src/services/withdrawals"
 
 // One authenticated dashboard read replaces three separate API requests.
 // The underlying D1 reads still run in parallel, but the browser only
@@ -11,7 +12,7 @@ export async function GET(req: NextRequest) {
   const auth = await requireAuth(req)
   if (!auth.ok) return auth.error
 
-  const [walletResult, orders, walletTransactions, streak] = await Promise.all([
+  const [walletResult, orders, walletTransactions, streak, poolBalances] = await Promise.all([
     // Balance and cashback live on the same row; one read is enough.
     d1Query("SELECT balance_kobo, cashback_kobo FROM wallets WHERE user_id = ?", [auth.uid]),
     // The dashboard renders only the five newest feed items. Five from each
@@ -20,6 +21,11 @@ export async function GET(req: NextRequest) {
     getOrderHistory(auth.uid, 5),
     getWalletTransactionHistory(auth.uid, 5),
     getStreakStatus(auth.uid),
+    // Funded + A2C + Rewards pool balances from ONE batched ledger pass
+    // (a single GROUP BY over wallet_transactions plus both retention
+    // rollups), not three separate pool computations each re-scanning
+    // the ledger on every dashboard view. See getCombinedPoolBalances.
+    getCombinedPoolBalances(auth.uid),
   ])
 
   const wallet = walletResult.results?.[0] as { balance_kobo?: number; cashback_kobo?: number } | undefined
@@ -27,6 +33,8 @@ export async function GET(req: NextRequest) {
   return NextResponse.json({
     balanceKobo: Number(wallet?.balance_kobo ?? 0),
     cashbackKobo: Number(wallet?.cashback_kobo ?? 0),
+    a2cBalanceKobo: poolBalances.a2cKobo,
+    rewardsBalanceKobo: poolBalances.rewardsKobo,
     orders,
     walletTransactions,
     streak,

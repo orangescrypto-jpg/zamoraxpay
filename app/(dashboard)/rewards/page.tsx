@@ -9,6 +9,7 @@ import { createClient } from "@/src/services/providers/supabase/client"
 import { formatNaira } from "@/lib/utils"
 import { getJSON, setJSON } from "@/lib/storage"
 import { useAuth } from "@/hooks/useAuth"
+import RewardsWalletCard from "@/components/dashboard/RewardsWalletCard"
 
 interface UnclaimedSummary {
   cashbackUnclaimedKobo: number
@@ -161,6 +162,13 @@ export default function RewardsPage() {
         </p>
       )}
 
+      {/* Claimed rewards form their own withdrawable pool: cashback +
+          referral bonus + daily check-in rewards, cashable out to a bank
+          account through the standard admin-reviewed withdrawal flow. */}
+      <div className="mt-6">
+        <RewardsWalletCard />
+      </div>
+
       <div className="mt-6 space-y-4">
         {cards.map((card) => {
           const Icon = card.icon
@@ -199,8 +207,9 @@ export default function RewardsPage() {
       </div>
 
       <p className="mt-6 text-xs text-secondary/70">
-        Cashback and referral bonus stay usable for purchases and transfers once claimed, they cannot be refunded to
-        a bank account. Daily check-in rewards work the same way.
+        Claimed cashback, referral bonus, and daily check-in rewards are usable for purchases and transfers right away,
+        and can also be withdrawn to your bank account from the Rewards balance card above. Only claimed rewards count
+        toward the withdrawable balance, unclaimed rewards stay on their own cards until you claim them.
       </p>
     </div>
   )

@@ -123,23 +123,36 @@ type ActivityItem =
   | { kind: "wallet"; id: string; created_at: string; data: WalletTx }
 
 
-const QUICK_LINKS: { href: string; label: string; icon: LucideIcon; iconClass: string }[] = [
-  { href: "/dashboard/services/airtime", label: "Airtime", icon: Smartphone, iconClass: "bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-300" },
-  { href: "/dashboard/services/data", label: "Data", icon: Wifi, iconClass: "bg-violet-50 dark:bg-violet-950/40 text-violet-600 dark:text-violet-300" },
-  { href: "/dashboard/services/cable", label: "Cable TV", icon: Tv, iconClass: "bg-orange-50 dark:bg-orange-950/40 text-orange-600 dark:text-orange-300" },
-  { href: "/dashboard/services/electricity", label: "Electricity", icon: Zap, iconClass: "bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-300" },
-  { href: "/dashboard/services/exam-pin", label: "Exam PIN", icon: GraduationCap, iconClass: "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-300" },
-  { href: "/dashboard/services/epin", label: "ePIN", icon: Ticket, iconClass: "bg-fuchsia-50 dark:bg-fuchsia-950/40 text-fuchsia-600 dark:text-fuchsia-300" },
-  { href: "/dashboard/services/betting", label: "Betting", icon: Dices, iconClass: "bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-300" },
-  { href: "/dashboard/services/esim", label: "eSIM Bundles", icon: CardSim, iconClass: "bg-violet-50 dark:bg-violet-950/40 text-violet-600 dark:text-violet-300" },
-  { href: "/dashboard/services/bulk-sms", label: "Bulk SMS", icon: MessageSquareText, iconClass: "bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-300" },
-  { href: "/dashboard/services/international-topup", label: "International Top-up", icon: Globe, iconClass: "bg-cyan-50 dark:bg-cyan-950/40 text-cyan-600 dark:text-cyan-300" },
-  { href: "/dashboard/services/bulk-data", label: "Bulk Data", icon: Users, iconClass: "bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-300" },
-  { href: "/dashboard/services/bulk-airtime", label: "Bulk Airtime", icon: Users, iconClass: "bg-sky-50 dark:bg-sky-950/40 text-sky-600 dark:text-sky-300" },
-  { href: "/dashboard/services/bulk-groups", label: "Contact Groups", icon: ClipboardList, iconClass: "bg-slate-50 dark:bg-slate-950/40 text-slate-600 dark:text-slate-300" },
-  { href: "/dashboard/services/airtime-to-cash", label: "Airtime to Cash", icon: Banknote, iconClass: "bg-lime-50 dark:bg-lime-950/40 text-lime-600 dark:text-lime-300" },
-  { href: "/rewards", label: "Rewards", icon: Gift, iconClass: "bg-teal-50 dark:bg-teal-950/40 text-teal-600 dark:text-teal-300" },
-  { href: "/play", label: "Play & Earn", icon: PartyPopper, iconClass: "bg-purple-50 dark:bg-purple-950/40 text-purple-600 dark:text-purple-300" },
+// Quick-action tiles, Opay/PalmPay-style: every entry is a soft
+// rounded-square card with a duotone gradient icon tile, color-coded by
+// category. "money" services (wallet moves: withdraw, A2C, rewards,
+// play-to-earn) get rich gradient tiles and sit first; "spend"
+// services (airtime, data, bills) get lighter pastel duotones; "other"
+// is tooling. Icons all stay lucide-react at one consistent weight.
+const QUICK_LINKS: {
+  href: string
+  label: string
+  icon: LucideIcon
+  category: "money" | "spend" | "other"
+  tileClass: string
+}[] = [
+  { href: "/refund", label: "Withdraw", icon: ArrowDownToLine, category: "money", tileClass: "from-emerald-500 to-green-700 text-white" },
+  { href: "/dashboard/services/airtime-to-cash", label: "A2C Wallet", icon: Banknote, category: "money", tileClass: "from-lime-500 to-emerald-700 text-white" },
+  { href: "/rewards", label: "Rewards", icon: Gift, category: "money", tileClass: "from-violet-500 to-purple-700 text-white" },
+  { href: "/play", label: "Play & Earn", icon: PartyPopper, category: "money", tileClass: "from-fuchsia-500 to-pink-700 text-white" },
+  { href: "/dashboard/services/airtime", label: "Airtime", icon: Smartphone, category: "spend", tileClass: "from-blue-100 to-blue-200 text-blue-700 dark:from-blue-950/60 dark:to-blue-900/60 dark:text-blue-300" },
+  { href: "/dashboard/services/data", label: "Data", icon: Wifi, category: "spend", tileClass: "from-violet-100 to-violet-200 text-violet-700 dark:from-violet-950/60 dark:to-violet-900/60 dark:text-violet-300" },
+  { href: "/dashboard/services/cable", label: "Cable TV", icon: Tv, category: "spend", tileClass: "from-orange-100 to-orange-200 text-orange-700 dark:from-orange-950/60 dark:to-orange-900/60 dark:text-orange-300" },
+  { href: "/dashboard/services/electricity", label: "Electricity", icon: Zap, category: "spend", tileClass: "from-amber-100 to-amber-200 text-amber-700 dark:from-amber-950/60 dark:to-amber-900/60 dark:text-amber-300" },
+  { href: "/dashboard/services/exam-pin", label: "Exam PIN", icon: GraduationCap, category: "spend", tileClass: "from-emerald-100 to-emerald-200 text-emerald-700 dark:from-emerald-950/60 dark:to-emerald-900/60 dark:text-emerald-300" },
+  { href: "/dashboard/services/epin", label: "ePIN", icon: Ticket, category: "spend", tileClass: "from-fuchsia-100 to-fuchsia-200 text-fuchsia-700 dark:from-fuchsia-950/60 dark:to-fuchsia-900/60 dark:text-fuchsia-300" },
+  { href: "/dashboard/services/betting", label: "Betting", icon: Dices, category: "spend", tileClass: "from-rose-100 to-rose-200 text-rose-700 dark:from-rose-950/60 dark:to-rose-900/60 dark:text-rose-300" },
+  { href: "/dashboard/services/esim", label: "eSIM Bundles", icon: CardSim, category: "spend", tileClass: "from-teal-100 to-teal-200 text-teal-700 dark:from-teal-950/60 dark:to-teal-900/60 dark:text-teal-300" },
+  { href: "/dashboard/services/bulk-sms", label: "Bulk SMS", icon: MessageSquareText, category: "spend", tileClass: "from-sky-100 to-sky-200 text-sky-700 dark:from-sky-950/60 dark:to-sky-900/60 dark:text-sky-300" },
+  { href: "/dashboard/services/international-topup", label: "International Top-up", icon: Globe, category: "spend", tileClass: "from-cyan-100 to-cyan-200 text-cyan-700 dark:from-cyan-950/60 dark:to-cyan-900/60 dark:text-cyan-300" },
+  { href: "/dashboard/services/bulk-data", label: "Bulk Data", icon: Users, category: "spend", tileClass: "from-indigo-100 to-indigo-200 text-indigo-700 dark:from-indigo-950/60 dark:to-indigo-900/60 dark:text-indigo-300" },
+  { href: "/dashboard/services/bulk-airtime", label: "Bulk Airtime", icon: Users, category: "spend", tileClass: "from-blue-100 to-sky-200 text-sky-700 dark:from-sky-950/60 dark:to-sky-900/60 dark:text-sky-300" },
+  { href: "/dashboard/services/bulk-groups", label: "Contact Groups", icon: ClipboardList, category: "other", tileClass: "from-slate-100 to-slate-200 text-slate-700 dark:from-slate-900/60 dark:to-slate-800/60 dark:text-slate-300" },
 ]
 
 const STATUS_STYLES: Record<string, { badge: string; icon: LucideIcon; iconClass: string }> = {
@@ -169,11 +182,15 @@ const WALLET_LABELS: Record<string, string> = {
   ambassador_commission: "Ambassador commission",
   ambassador_tier_bonus: "Ambassador tier bonus",
   ambassador_payout: "Ambassador payout",
+  a2c_credit: "Airtime-to-Cash",
+  rewards_withdrawal: "Rewards withdrawal",
 }
 
 export default function DashboardPage() {
   const { user } = useAuth()
   const [balanceKobo, setBalanceKobo] = useState<number | null>(null)
+  const [a2cBalanceKobo, setA2cBalanceKobo] = useState<number | null>(null)
+  const [rewardsBalanceKobo, setRewardsBalanceKobo] = useState<number | null>(null)
   const [balanceVisible, setBalanceVisible] = useState(() => {
     if (typeof window === "undefined") return true
     try { return localStorage.getItem("zamoraxpay:show-balance") !== "0" } catch { return true }
@@ -259,12 +276,14 @@ export default function DashboardPage() {
       // and re-mounts feel instant on 2G/3G networks - the user sees
       // their balance, recent transactions, and quick actions without
       // waiting for a fresh fetch.
-      const cached = getJSON<{ balanceKobo?: number; orders?: Order[]; walletTransactions?: WalletTx[]; streak?: { canCheckInToday?: boolean; nextRewardKobo?: number }; activity?: ActivityItem[] } | null>(SUMMARY_CACHE_KEY, null as unknown as { balanceKobo?: number; orders?: Order[]; walletTransactions?: WalletTx[]; streak?: { canCheckInToday?: boolean; nextRewardKobo?: number }; activity?: ActivityItem[] } | null)
+      const cached = getJSON<{ balanceKobo?: number; a2cBalanceKobo?: number; rewardsBalanceKobo?: number; orders?: Order[]; walletTransactions?: WalletTx[]; streak?: { canCheckInToday?: boolean; nextRewardKobo?: number }; activity?: ActivityItem[] } | null>(SUMMARY_CACHE_KEY, null as unknown as { balanceKobo?: number; a2cBalanceKobo?: number; rewardsBalanceKobo?: number; orders?: Order[]; walletTransactions?: WalletTx[]; streak?: { canCheckInToday?: boolean; nextRewardKobo?: number }; activity?: ActivityItem[] } | null)
       if (cached && !cancelled) {
         if (typeof cached.balanceKobo === "number") {
           setBalanceKobo(cached.balanceKobo)
           setBalanceUpdatedAt(Date.now())
         }
+        if (typeof cached.a2cBalanceKobo === "number") setA2cBalanceKobo(cached.a2cBalanceKobo)
+        if (typeof cached.rewardsBalanceKobo === "number") setRewardsBalanceKobo(cached.rewardsBalanceKobo)
         if (cached.streak) {
           setCanCheckInToday(Boolean(cached.streak.canCheckInToday))
           setNextRewardKobo(cached.streak.nextRewardKobo ?? 0)
@@ -292,6 +311,8 @@ export default function DashboardPage() {
 
         setBalanceKobo(data.balanceKobo ?? 0)
         setBalanceUpdatedAt(Date.now())
+        setA2cBalanceKobo(typeof data.a2cBalanceKobo === "number" ? data.a2cBalanceKobo : 0)
+        setRewardsBalanceKobo(typeof data.rewardsBalanceKobo === "number" ? data.rewardsBalanceKobo : 0)
         setCanCheckInToday(Boolean(data.streak?.canCheckInToday))
         setNextRewardKobo(data.streak?.nextRewardKobo ?? 0)
         setStreakLoaded(true)
@@ -317,6 +338,8 @@ export default function DashboardPage() {
         try {
           setJSON(SUMMARY_CACHE_KEY, {
             balanceKobo: data.balanceKobo ?? 0,
+            a2cBalanceKobo: data.a2cBalanceKobo ?? 0,
+            rewardsBalanceKobo: data.rewardsBalanceKobo ?? 0,
             streak: data.streak,
             activity: recentActivity,
             cachedAt: Date.now(),
@@ -428,6 +451,41 @@ export default function DashboardPage() {
         </div>
       </div>
 
+      {/* Side pools: converted airtime and claimed rewards each hold
+          their own withdrawable balance, surfaced right under the main
+          wallet in the same visual language. Hidden entirely when the
+          summary reports nothing in them, so the dashboard stays calm. */}
+      {(a2cBalanceKobo !== null && a2cBalanceKobo > 0) || (rewardsBalanceKobo !== null && rewardsBalanceKobo > 0) ? (
+        <div className="mt-4 grid grid-cols-2 gap-3">
+          <Link
+            href="/dashboard/services/airtime-to-cash"
+            className="group flex flex-col justify-between overflow-hidden rounded-2xl bg-gradient-to-br from-[#14532D] to-[#052E16] p-4 text-white shadow-[0_14px_30px_-18px_rgba(5,46,22,0.7)] transition hover:-translate-y-0.5 hover:shadow-[0_18px_34px_-18px_rgba(5,46,22,0.8)]"
+          >
+            <span className="flex items-center gap-1.5 text-[12px] font-medium text-white/70">
+              <Banknote className="h-3.5 w-3.5" />
+              A2C wallet
+            </span>
+            <span className="mt-3 block text-xl font-semibold tracking-tight tabular-nums">
+              {a2cBalanceKobo === null ? <span className="inline-block h-6 w-24 animate-pulse rounded-md bg-white/15" /> : balanceVisible ? formatNaira(a2cBalanceKobo) : "₦••••••"}
+            </span>
+            <span className="mt-2 text-[11px] text-white/55">From converted airtime. Withdraw or move to wallet.</span>
+          </Link>
+          <Link
+            href="/rewards"
+            className="group flex flex-col justify-between overflow-hidden rounded-2xl bg-gradient-to-br from-indigo-700 to-violet-900 p-4 text-white shadow-[0_14px_30px_-18px_rgba(76,29,149,0.7)] transition hover:-translate-y-0.5 hover:shadow-[0_18px_34px_-18px_rgba(76,29,149,0.8)]"
+          >
+            <span className="flex items-center gap-1.5 text-[12px] font-medium text-white/70">
+              <Gift className="h-3.5 w-3.5" />
+              Rewards wallet
+            </span>
+            <span className="mt-3 block text-xl font-semibold tracking-tight tabular-nums">
+              {rewardsBalanceKobo === null ? <span className="inline-block h-6 w-24 animate-pulse rounded-md bg-white/15" /> : balanceVisible ? formatNaira(rewardsBalanceKobo) : "₦••••••"}
+            </span>
+            <span className="mt-2 text-[11px] text-white/55">Claimed cashback, referral and check-in rewards.</span>
+          </Link>
+        </div>
+      ) : null}
+
       {streakLoaded && canCheckInToday && (
         <Link
           href="/daily-streak"
@@ -479,23 +537,26 @@ export default function DashboardPage() {
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <input value={quickActionQuery} onChange={(event) => setQuickActionQuery(event.target.value)} placeholder="Find a service or action" aria-label="Search quick actions" className="h-11 w-full rounded-xl border border-border bg-white pl-9 pr-3 text-sm outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/10" />
         </label>
-        {visibleQuickLinks.length > 0 ? <div className="mt-3.5 grid grid-cols-2 gap-3 sm:grid-cols-3">
+        {visibleQuickLinks.length > 0 ? <div className="mt-3.5 grid grid-cols-4 gap-2.5 sm:grid-cols-5 sm:gap-3">
           {visibleQuickLinks.map((link) => {
             const Icon = link.icon
             const showBadge = link.href === "/play" && (spin.status?.tickets.length ?? 0) > 0
             const isPinned = pinnedQuickLinks.includes(link.href)
+            const isMoney = link.category === "money"
             return (
               <div key={link.href} className="relative min-w-0">
-                <Link href={link.href} className="group flex min-h-[118px] h-full flex-col items-center justify-center gap-2.5 rounded-2xl border border-border/70 bg-card px-3 py-4 text-center shadow-sm transition duration-200 hover:-translate-y-0.5 hover:border-blue-200 dark:border-blue-900/60 hover:shadow-[0_8px_20px_-10px_rgba(15,30,77,0.22)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2">
-                  {showBadge && <span className="absolute right-3 top-3 flex h-2.5 w-2.5 rounded-full bg-red-500" aria-label="New activity" />}
-                  <span className={`flex h-11 w-11 items-center justify-center rounded-full transition group-hover:scale-105 ${link.iconClass}`}><Icon className="h-5 w-5" /></span>
-                  <span className="text-sm font-medium leading-tight text-secondary group-hover:text-primary">{link.label}</span>
+                <Link href={link.href} className={`group flex min-h-[104px] h-full flex-col items-center justify-center gap-2 rounded-2xl border px-2 py-3.5 text-center shadow-[0_2px_10px_-6px_rgba(15,30,77,0.25)] transition duration-200 hover:-translate-y-0.5 hover:shadow-[0_10px_22px_-12px_rgba(15,30,77,0.35)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 ${isMoney ? "border-emerald-200/70 bg-gradient-to-b from-white to-emerald-50/60 dark:border-emerald-900/60 dark:from-white/[0.04] dark:to-emerald-950/30" : "border-border/70 bg-card"}`}>
+                  {showBadge && <span className="absolute right-2.5 top-2.5 flex h-2.5 w-2.5 rounded-full bg-red-500" aria-label="New activity" />}
+                  <span className={`flex h-11 w-11 items-center justify-center rounded-xl bg-gradient-to-br shadow-inner transition group-hover:scale-105 ${link.tileClass}`}>
+                    <Icon className="h-[22px] w-[22px]" strokeWidth={2} />
+                  </span>
+                  <span className={`text-xs leading-tight ${isMoney ? "font-semibold text-secondary group-hover:text-primary" : "font-medium text-secondary group-hover:text-primary"}`}>{link.label}</span>
                 </Link>
                 {manageQuickActions && <div className="absolute bottom-2 right-2 z-10 flex gap-1">
                   <button type="button" onClick={() => moveQuickLink(link.href, -1)} disabled={visibleQuickLinks[0]?.href === link.href} aria-label={`Move ${link.label} earlier`} className="flex h-7 w-7 items-center justify-center rounded-full border border-border bg-white text-secondary shadow-sm disabled:opacity-30"><ArrowUp className="h-3.5 w-3.5" /></button>
                   <button type="button" onClick={() => moveQuickLink(link.href, 1)} disabled={visibleQuickLinks[visibleQuickLinks.length - 1]?.href === link.href} aria-label={`Move ${link.label} later`} className="flex h-7 w-7 items-center justify-center rounded-full border border-border bg-white text-secondary shadow-sm disabled:opacity-30"><ArrowDown className="h-3.5 w-3.5" /></button>
                 </div>}
-                <button type="button" onClick={() => toggleQuickLink(link.href)} aria-label={`${isPinned ? "Unpin" : "Pin"} ${link.label}`} aria-pressed={isPinned} title={isPinned ? "Unpin shortcut" : "Pin shortcut"} className={`absolute right-2 top-2 z-10 flex h-8 w-8 items-center justify-center rounded-full border shadow-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${isPinned ? "border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300" : "border-border bg-card/95 text-muted-foreground hover:text-amber-600 dark:text-amber-300"}`}><Star className={`h-4 w-4 ${isPinned ? "fill-current" : ""}`} /></button>
+                <button type="button" onClick={() => toggleQuickLink(link.href)} aria-label={`${isPinned ? "Unpin" : "Pin"} ${link.label}`} aria-pressed={isPinned} title={isPinned ? "Unpin shortcut" : "Pin shortcut"} className={`absolute right-1.5 top-1.5 z-10 flex h-7 w-7 items-center justify-center rounded-full border shadow-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${isPinned ? "border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300" : "border-border bg-card/95 text-muted-foreground/70 hover:text-amber-600 dark:text-amber-300/70"}`}><Star className={`h-3.5 w-3.5 ${isPinned ? "fill-current" : ""}`} /></button>
               </div>
             )
           })}
@@ -509,7 +570,7 @@ export default function DashboardPage() {
             <Link href="/history" className="text-xs font-semibold text-primary hover:underline">View history</Link>
           </div>
           <div className="mt-3 grid grid-cols-3 gap-2">
-            {recentServices.map((link) => { const Icon = link.icon; return <Link key={link.href} href={link.href} className="flex min-w-0 flex-col items-center gap-2 rounded-xl border border-border bg-card px-2 py-3 text-center transition hover:border-primary/40 hover:bg-primary/5"><span className={`flex h-9 w-9 items-center justify-center rounded-full ${link.iconClass}`}><Icon className="h-4 w-4" /></span><span className="text-xs font-medium leading-tight text-secondary">{link.label}</span></Link> })}
+            {recentServices.map((link) => { const Icon = link.icon; return <Link key={link.href} href={link.href} className="flex min-w-0 flex-col items-center gap-2 rounded-xl border border-border bg-card px-2 py-3 text-center transition hover:border-primary/40 hover:bg-primary/5"><span className={`flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br ${link.tileClass}`}><Icon className="h-4 w-4" strokeWidth={2} /></span><span className="text-xs font-medium leading-tight text-secondary">{link.label}</span></Link> })}
           </div>
         </section>
       )}

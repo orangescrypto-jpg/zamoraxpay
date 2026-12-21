@@ -22,6 +22,7 @@ const WALLET_TYPE_LABELS: Record<string, string> = {
   funding: "Wallet Funding", purchase: "Purchase", refund: "Refund", cashback: "Cashback", referral_bonus: "Referral Bonus",
   reseller_upgrade: "Reseller Upgrade", admin_adjustment: "Adjustment", deposit_bonus: "Deposit Bonus", spin_reward: "Spin & Win Prize", korapay_charge: "Deposit Charges",
   ambassador_commission: "Ambassador Commission", ambassador_tier_bonus: "Ambassador Tier Bonus", ambassador_payout: "Ambassador Payout",
+  a2c_credit: "Airtime-to-Cash", rewards_withdrawal: "Rewards Withdrawal",
 }
 
 const REPEAT_PATHS: Record<string, string> = {

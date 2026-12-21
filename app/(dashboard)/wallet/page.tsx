@@ -11,6 +11,7 @@ import { Eye, EyeOff, ShieldCheck } from "lucide-react"
 import { AmountChips } from "@/components/ui/amount-chips"
 import { FundConfirmDialog } from "@/components/dashboard/FundConfirmDialog"
 import { PullToRefresh } from "@/components/shared/PullToRefresh"
+import A2cWalletCard from "@/components/dashboard/A2cWalletCard"
 
 const QUICK_AMOUNTS = [50000, 100000, 200000, 500000] // kobo
 
@@ -324,6 +325,12 @@ function WalletPageInner() {
         </p>
         <div className="mt-4 flex items-center gap-1.5 text-xs text-white/55"><ShieldCheck className="h-3.5 w-3.5" /> Balance protected by your account security.</div>
       </div>
+
+      {/* Converted airtime lives in its own withdrawable pool, shown and
+          manageable (withdraw to bank / transfer into this wallet) right
+          under the main balance. The card renders itself empty-ish when
+          there is no A2C money yet. */}
+      <A2cWalletCard />
 
       {balanceError && <div role="alert" className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/40 p-3 text-sm text-amber-900 dark:text-amber-100"><span>{balanceError}</span><button type="button" onClick={() => void loadBalance()} className="font-semibold underline underline-offset-2">Retry balance</button></div>}
 

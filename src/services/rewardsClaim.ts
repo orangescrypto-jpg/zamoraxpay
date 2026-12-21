@@ -7,9 +7,11 @@
 // touch the wallet until the user actively claims from the Rewards
 // page. Claiming calls creditWallet(), which is what makes the credit
 // show up in wallet_transactions (and therefore transaction history
-// and the dashboard) and become transferable/withdrawable per the
-// existing 'funding'-only withdrawal rule — cashback and referral
-// claims stay non-withdrawable (spend/transfer only), same as before.
+// and the dashboard). Claimed credits of these three types form the
+// REWARDS withdrawal pool (see getRewardsWithdrawableBalance in
+// withdrawals.ts): they are spendable AND cashable-out through the
+// standard rewards withdrawal flow. Unclaimed balances are never
+// counted toward that pool - only what has actually been claimed.
 //
 // Signup bonus and weekend bonus are unaffected — they still credit
 // the wallet directly at the moment they're awarded.

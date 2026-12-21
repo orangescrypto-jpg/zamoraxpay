@@ -6,7 +6,7 @@
 // the owner, here.
 "use client"
 
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import Link from "next/link"
 import { createClient } from "@/src/services/providers/supabase/client"
 import { formatNaira } from "@/lib/utils"
@@ -101,6 +101,9 @@ export default function MyEsimsPage() {
   const [pin, setPin] = useState("")
   const [buying, setBuying] = useState(false)
   const [result, setResult] = useState<{ success: boolean; message: string; needsReview?: boolean } | null>(null)
+  // How many provisioning polls this page visit has fired (backoff +
+  // ceiling for the effect below; resets naturally on remount).
+  const pollAttemptRef = useRef(0)
 
   const authHeader = useCallback(async () => {
     const supabase = createClient()
@@ -125,12 +128,19 @@ export default function MyEsimsPage() {
     load()
   }, [load])
 
-  // Provisioning poll: a plan_status 0 eSIM flips to ready soon after buy;
-  // refresh those every 10 seconds while this page is open.
+  // Provisioning poll: a plan_status 0 eSIM flips to ready soon after buy.
+  // Backoff discipline instead of a fixed 10s forever-loop: poll every
+  // 10s for the first half minute, then every 30s, give up entirely
+  // after 15 minutes (the user can always pull-refresh), and never poll
+  // when nothing is provisioning. The interval is cleared on unmount
+  // and re-armed with the slower delay as attempts accumulate.
   useEffect(() => {
     const provisioning = esims.some((e) => e.status === "provisioning" || e.planStatus === 0)
     if (!provisioning) return
-    const timer = setInterval(() => void load(), 10_000)
+    // ~15 minute ceiling: 3 fast attempts (10s) then 28 slow ones (30s).
+    if (pollAttemptRef.current >= 31) return
+    const timer = setInterval(() => void load(), pollAttemptRef.current < 3 ? 10_000 : 30_000)
+    pollAttemptRef.current += 1
     return () => clearInterval(timer)
   }, [esims, load])
 

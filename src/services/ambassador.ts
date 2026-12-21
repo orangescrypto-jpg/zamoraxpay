@@ -26,17 +26,27 @@
 //   ambassador pool = credits of type ambassador_commission /
 //                     ambassador_tier_bonus  (live + archived)
 //                     minus ALL completed debits (live + archived)
+//                     EXCEPT other pools' holds
 //   clamped to [0, current balance]
 //
-// Subtracting ALL debits (purchases, funded refunds, ambassador payout
-// holds) is deliberate and matches how the funded pool already treats
-// cashback/referral bonus: every debit reduces every withdrawable
-// pool, so no naira can ever be withdrawn twice across pools. The
-// balance clamp handles the reverse order (commission earned, then
-// everything spent). Archived credits are restored from
-// ambassador_wallet_credits_rollup (folded by the wallet_tx retention
+// Subtracting all shared-balance debits (purchases, upgrades, admin
+// adjustments, this pool's own payout holds) is deliberate and matches
+// how the funded pool already treats cashback/referral bonus: every
+// debit reduces every withdrawable pool, so no naira can ever be
+// withdrawn twice across pools. The balance clamp handles the reverse
+// order (commission earned, then everything spent). But debits that
+// belong to a DIFFERENT pool are excluded - an A2C withdrawal hold
+// ('a2c_credit'), a rewards withdrawal hold ('rewards_withdrawal'),
+// and a funded withdrawal hold (ZPWD- reference) are never ambassador
+// money, and subtracting them would permanently deflate this pool
+// (their rejection refunds ride their own pool's credit types, which
+// this math does not count). The exclusions are computed from the live
+// ledger by type/prefix and from pool_wallet_rollup for archived rows
+// (migrations/2026-12-pools.sql), so they survive the wallet_tx
+// retention job cleaning old ledger rows. Archived credits are
+// restored from ambassador_wallet_credits_rollup (folded by the same
 // job BEFORE it deletes old wallet_transactions rows), and archived
-// debits come from wallet_ledger_rollup.total_debits_kobo — so the
+// debits come from wallet_ledger_rollup.total_debits_kobo - so the
 // math is stable no matter how much the retention jobs have cleaned.
 //
 // Rejected applicants can ALWAYS re-apply: applyForAmbassador
@@ -618,7 +628,7 @@ export async function getAmbassadorWithdrawableBalance(userId: string, nativeDB?
   const ambassador = await getApprovedAmbassador(userId, nativeDB)
   if (!ambassador || !ambassador.can_withdraw) return 0
 
-  const [currentBalance, creditSum, debitSum, ledgerRollup, ambassadorRollup] = await Promise.all([
+  const [currentBalance, creditSum, debitSum, ledgerRollup, ambassadorRollup, poolRollup] = await Promise.all([
     getWalletBalance(userId, nativeDB),
     d1Query(
       `SELECT COALESCE(SUM(amount_kobo), 0) AS total FROM wallet_transactions
@@ -627,27 +637,45 @@ export async function getAmbassadorWithdrawableBalance(userId: string, nativeDB?
       [userId],
       nativeDB,
     ),
+    // Every completed debit EXCEPT other pools' holds: A2C withdrawal
+    // holds/transfers ('a2c_credit'), rewards withdrawal holds
+    // ('rewards_withdrawal'), and funded withdrawal holds (ZPWD-
+    // reference). Those are never ambassador money; see the POOL MATH
+    // note above for why they must not deflate this pool.
     d1Query(
       `SELECT COALESCE(SUM(amount_kobo), 0) AS total FROM wallet_transactions
-       WHERE user_id = ? AND direction = 'debit' AND status = 'completed'`,
+       WHERE user_id = ? AND direction = 'debit' AND status = 'completed'
+         AND type NOT IN ('a2c_credit', 'rewards_withdrawal')
+         AND (type != 'admin_adjustment' OR reference NOT LIKE 'ZPWD-%')`,
       [userId],
       nativeDB,
     ),
-    // Debits the wallet_tx retention job already archived — WITHOUT
+    // Debits the wallet_tx retention job already archived - WITHOUT
     // adding these back the pool would grow when old debits vanish.
     d1Query(`SELECT total_debits_kobo FROM wallet_ledger_rollup WHERE user_id = ?`, [userId], nativeDB),
     // Ambassador-type credits the wallet_tx retention job already
-    // archived (folded via ambassador_wallet_credits_rollup_apply) —
+    // archived (folded via ambassador_wallet_credits_rollup_apply) -
     // WITHOUT these the pool would shrink as old commission credits
     // are cleaned up.
     d1Query(`SELECT ambassador_credits_kobo FROM ambassador_wallet_credits_rollup WHERE user_id = ?`, [userId], nativeDB),
+    // Archived amounts of the OTHER pools' holds (folded via
+    // pool_wallet_rollup_apply before their ledger rows were deleted),
+    // so the exclusions above keep working after cleanup.
+    d1Query(
+      `SELECT a2c_debits_kobo, rewards_debits_kobo, funded_holds_kobo FROM pool_wallet_rollup WHERE user_id = ?`,
+      [userId],
+      nativeDB,
+    ),
   ])
 
   const archivedDebits = Number(ledgerRollup.results?.[0]?.total_debits_kobo) || 0
   const archivedCredits = Number(ambassadorRollup.results?.[0]?.ambassador_credits_kobo) || 0
+  const archivedPool = poolRollup.results?.[0] ?? {}
+  const archivedForeignHolds =
+    (Number(archivedPool.a2c_debits_kobo) || 0) + (Number(archivedPool.rewards_debits_kobo) || 0) + (Number(archivedPool.funded_holds_kobo) || 0)
 
   const ambassadorCredits = (creditSum.results?.[0]?.total ?? 0) + archivedCredits
-  const totalDebits = (debitSum.results?.[0]?.total ?? 0) + archivedDebits
+  const totalDebits = (debitSum.results?.[0]?.total ?? 0) + archivedDebits - archivedForeignHolds
 
   const withdrawable = ambassadorCredits - totalDebits
   // Same safety clamp as getWithdrawableBalance: never more than the

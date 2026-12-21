@@ -5,6 +5,7 @@
 // accurate as the user/order tables grow.
 
 import { d1Query } from "@/lib/d1"
+import { getWithdrawalsColumns, withdrawalSourceSql } from "@/src/services/withdrawals"
 
 export interface DashboardOverview {
   totalUsers: number
@@ -22,6 +23,17 @@ export interface DashboardOverview {
   newUsersToday: number
   newUsersThisWeek: number
   openFraudFlags: number
+  // Pending withdrawal requests per pool (the one shared withdrawals
+  // queue): count + total requested amount, so the admin dashboard can
+  // show A2C and rewards cash-out load next to the funded refunds.
+  pendingWithdrawalFundedKobo: number
+  pendingWithdrawalFundedCount: number
+  pendingWithdrawalAmbassadorKobo: number
+  pendingWithdrawalAmbassadorCount: number
+  pendingWithdrawalA2cKobo: number
+  pendingWithdrawalA2cCount: number
+  pendingWithdrawalRewardsKobo: number
+  pendingWithdrawalRewardsCount: number
 }
 
 export interface ServiceBreakdown {
@@ -43,6 +55,9 @@ export interface ProviderPerformance {
 }
 
 export async function getDashboardOverview(nativeDB?: any): Promise<DashboardOverview> {
+  // Cached per-isolate sqlite_master read; decides whether the pending
+  // withdrawals query may reference w.source_type at all.
+  const hasWithdrawalSourceType = (await getWithdrawalsColumns(nativeDB)).includes("source_type")
   const [
     userCounts,
     walletTotal,
@@ -53,6 +68,7 @@ export async function getDashboardOverview(nativeDB?: any): Promise<DashboardOve
     newUsersToday,
     newUsersWeek,
     openFraud,
+    pendingWithdrawals,
   ] = await Promise.all([
     d1Query(
       `SELECT
@@ -93,10 +109,38 @@ export async function getDashboardOverview(nativeDB?: any): Promise<DashboardOve
     d1Query(`SELECT COUNT(*) AS count FROM users WHERE date(created_at) = date('now')`, [], nativeDB),
     d1Query(`SELECT COUNT(*) AS count FROM users WHERE created_at >= datetime('now', '-7 days')`, [], nativeDB),
     d1Query(`SELECT COUNT(*) AS count FROM fraud_flags WHERE status = 'open'`, [], nativeDB),
+    // Pending withdrawal requests grouped by pool. The source
+    // expression is the same schema-aware CASE the admin queue uses
+    // (source_type column when present, ZPAMBWD-/ZPA2CWD-/ZPRWWD-
+    // ledger prefixes otherwise), so the tiles always agree with what
+    // the queue shows. Pending rows are a small set; the EXISTS checks
+    // stay cheap.
+    d1Query(
+      `SELECT ${withdrawalSourceSql("w", hasWithdrawalSourceType)} AS src,
+              COUNT(*) AS n,
+              COALESCE(SUM(amount_kobo), 0) AS total
+         FROM withdrawals w
+        WHERE w.status = 'pending'
+        GROUP BY src`,
+      [],
+      nativeDB,
+    ),
   ])
 
   const u = userCounts.results?.[0] ?? {}
   const o = orderCounts.results?.[0] ?? {}
+
+  // Pending withdrawals grouped by pool ('ambassador_earnings' |
+  // 'a2c_earnings' | 'rewards_earnings' | 'funded'); rows default to
+  // funded when a pool has nothing pending.
+  const pendingBySource: Record<string, { n: number; total: number }> = {}
+  for (const row of pendingWithdrawals.results ?? []) {
+    pendingBySource[row.src] = { n: Number(row.n) || 0, total: Number(row.total) || 0 }
+  }
+  const funded = pendingBySource.funded ?? { n: 0, total: 0 }
+  const ambassador = pendingBySource.ambassador_earnings ?? { n: 0, total: 0 }
+  const a2c = pendingBySource.a2c_earnings ?? { n: 0, total: 0 }
+  const rewards = pendingBySource.rewards_earnings ?? { n: 0, total: 0 }
 
   return {
     totalUsers: u.total ?? 0,
@@ -114,6 +158,14 @@ export async function getDashboardOverview(nativeDB?: any): Promise<DashboardOve
     newUsersToday: newUsersToday.results?.[0]?.count ?? 0,
     newUsersThisWeek: newUsersWeek.results?.[0]?.count ?? 0,
     openFraudFlags: openFraud.results?.[0]?.count ?? 0,
+    pendingWithdrawalFundedKobo: funded.total,
+    pendingWithdrawalFundedCount: funded.n,
+    pendingWithdrawalAmbassadorKobo: ambassador.total,
+    pendingWithdrawalAmbassadorCount: ambassador.n,
+    pendingWithdrawalA2cKobo: a2c.total,
+    pendingWithdrawalA2cCount: a2c.n,
+    pendingWithdrawalRewardsKobo: rewards.total,
+    pendingWithdrawalRewardsCount: rewards.n,
   }
 }
 

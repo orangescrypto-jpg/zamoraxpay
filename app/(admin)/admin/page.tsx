@@ -74,6 +74,12 @@ export default function AdminDashboardPage() {
     { label: "Volume today", value: formatNaira(overview.volumeTodayKobo) },
     { label: "New users today", value: overview.newUsersToday.toLocaleString() },
     { label: "New users this week", value: overview.newUsersThisWeek.toLocaleString() },
+    // One shared withdrawals queue, one tile per pool: pending requests
+    // and the total amount awaiting review/payout for each.
+    { label: `Pending refunds (deposits): ${overview.pendingWithdrawalFundedCount} request(s)`, value: formatNaira(overview.pendingWithdrawalFundedKobo), tone: overview.pendingWithdrawalFundedCount > 0 ? "good" : "normal" },
+    { label: `Pending ambassador payouts: ${overview.pendingWithdrawalAmbassadorCount} request(s)`, value: formatNaira(overview.pendingWithdrawalAmbassadorKobo), tone: overview.pendingWithdrawalAmbassadorCount > 0 ? "good" : "normal" },
+    { label: `Pending A2C withdrawals: ${overview.pendingWithdrawalA2cCount} request(s)`, value: formatNaira(overview.pendingWithdrawalA2cKobo), tone: overview.pendingWithdrawalA2cCount > 0 ? "good" : "normal" },
+    { label: `Pending rewards withdrawals: ${overview.pendingWithdrawalRewardsCount} request(s)`, value: formatNaira(overview.pendingWithdrawalRewardsKobo), tone: overview.pendingWithdrawalRewardsCount > 0 ? "good" : "normal" },
     ...(overview.openFraudFlags > 0 ? [{ label: "Open fraud flags", value: overview.openFraudFlags.toLocaleString(), tone: "danger", wide: true }] : []),
   ]
 

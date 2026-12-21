@@ -28,8 +28,35 @@ interface WithdrawalRow {
   rejection_reason: string | null
 }
 
+type Pool = "funded" | "rewards" | "a2c"
+
+const POOLS: { key: Pool; label: string; endpoint: string; balanceField: string; blurb: string }[] = [
+  {
+    key: "funded",
+    label: "Refund",
+    endpoint: "/api/wallet/withdraw",
+    balanceField: "withdrawableBalanceKobo",
+    blurb: "Deposited funds only. Cashback and referral bonus can't be refunded here, they can only be used for purchases.",
+  },
+  {
+    key: "rewards",
+    label: "Rewards",
+    endpoint: "/api/wallet/withdraw/rewards",
+    balanceField: "rewardsBalanceKobo",
+    blurb: "Claimed cashback, referral bonus, and daily check in rewards you've claimed to your wallet.",
+  },
+  {
+    key: "a2c",
+    label: "Airtime to Cash",
+    endpoint: "/api/wallet/withdraw/a2c",
+    balanceField: "a2cBalanceKobo",
+    blurb: "Money converted from airtime through Airtime to Cash.",
+  },
+]
+
 export default function RefundPage() {
-  const [withdrawableKobo, setWithdrawableKobo] = useState<number | null>(null)
+  const [pool, setPool] = useState<Pool>("funded")
+  const [balanceKobo, setBalanceKobo] = useState<number | null>(null)
   const [history, setHistory] = useState<WithdrawalRow[]>([])
   const [sources, setSources] = useState<FundingSource[]>([])
   const [selectedAccount, setSelectedAccount] = useState("")
@@ -43,6 +70,8 @@ export default function RefundPage() {
   const [result, setResult] = useState<{ success: boolean; message: string } | null>(null)
   const [withdrawalEnabled, setWithdrawalEnabled] = useState(true)
 
+  const activePool = POOLS.find((p) => p.key === pool) ?? POOLS[0]
+
   async function getAuthHeader() {
     const supabase = createClient()
     const { data: { session } } = await supabase.auth.getSession()
@@ -52,32 +81,43 @@ export default function RefundPage() {
   const load = useCallback(async () => {
     setPageLoading(true)
     setLoadError(null)
+    setResult(null)
     try {
       const headers = await getAuthHeader()
-      const [withdrawRes, sourcesRes, statusRes] = await Promise.all([
-        fetch("/api/wallet/withdraw", { headers }),
+      const current = POOLS.find((p) => p.key === pool) ?? POOLS[0]
+      const [poolRes, sourcesRes, statusRes] = await Promise.all([
+        fetch(current.endpoint, { headers }),
         fetch("/api/wallet/funding-sources", { headers }),
         fetch("/api/withdrawal-status"),
       ])
-      const withdrawData = await withdrawRes.json()
+      const poolData = await poolRes.json()
       const sourcesData = await sourcesRes.json()
       const statusData = await statusRes.json()
 
-      setWithdrawableKobo(withdrawData.withdrawableBalanceKobo ?? 0)
-      setHistory(withdrawData.withdrawals ?? [])
+      setBalanceKobo(poolData[current.balanceField] ?? 0)
+      setHistory(poolData.withdrawals ?? [])
       setSources(sourcesData.sources ?? [])
       setWithdrawalEnabled(statusData.enabled ?? true)
       if (sourcesData.sources?.length === 1) setSelectedAccount(sourcesData.sources[0].id)
     } catch {
-      setLoadError("Could not load your refund details. Check your connection and try again.")
+      setLoadError("Could not load your withdrawal details. Check your connection and try again.")
     } finally {
       setPageLoading(false)
     }
-  }, [])
+  }, [pool])
 
   useEffect(() => {
     load()
   }, [load])
+
+  function switchPool(next: Pool) {
+    if (next === pool) return
+    setPool(next)
+    setAmount("")
+    setPin("")
+    setBalanceKobo(null)
+    setHistory([])
+  }
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
@@ -98,7 +138,7 @@ export default function RefundPage() {
     setLoading(true)
     setReviewOpen(false)
     const headers = await getAuthHeader()
-    const res = await fetch("/api/wallet/withdraw", {
+    const res = await fetch(activePool.endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...headers },
       body: JSON.stringify({
@@ -123,20 +163,35 @@ export default function RefundPage() {
 
   return (
     <div className="container max-w-md py-8">
-      <h1 className="mb-6 text-2xl font-heading font-bold text-secondary-text">Refund</h1>
+      <h1 className="mb-6 text-2xl font-heading font-bold text-secondary-text">Withdraw</h1>
+
+      <div className="mb-6 grid grid-cols-3 gap-2 rounded-lg border border-border p-1">
+        {POOLS.map((p) => (
+          <button
+            key={p.key}
+            type="button"
+            onClick={() => switchPool(p.key)}
+            className={`rounded-md px-2 py-2 text-xs font-medium transition-colors sm:text-sm ${
+              pool === p.key
+                ? "bg-primary text-primary-foreground"
+                : "text-secondary-text hover:bg-muted"
+            }`}
+          >
+            {p.label}
+          </button>
+        ))}
+      </div>
 
       <div className="mb-6 rounded-lg bg-secondary p-6 text-white">
-        <p className="text-sm text-white/70">Refundable balance</p>
+        <p className="text-sm text-white/70">{activePool.label} balance</p>
         <p className="mt-1 text-3xl font-heading font-bold" aria-busy={pageLoading}>
-          {pageLoading && withdrawableKobo === null ? (
+          {pageLoading && balanceKobo === null ? (
             <span className="inline-block h-9 w-36 animate-pulse rounded bg-white/20" aria-label="Loading balance" />
           ) : (
-            formatNaira(withdrawableKobo ?? 0)
+            formatNaira(balanceKobo ?? 0)
           )}
         </p>
-        <p className="mt-2 text-xs text-white/50">
-          Deposited funds only. Cashback and referral bonus can&apos;t be refunded, they can only be used for purchases.
-        </p>
+        <p className="mt-2 text-xs text-white/50">{activePool.blurb}</p>
       </div>
 
       {loadError && (
@@ -148,37 +203,39 @@ export default function RefundPage() {
         </div>
       )}
 
-      <div className="mb-6 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-100">
-        <p className="font-medium">Wallet funding errors</p>
-        <p className="mt-1">
-          Deposits made to this platform are intended solely for airtime, data, and bill payments. If you fund your
-          wallet by mistake, refunds can only be processed back to the originating bank account and may take up to
-          48 hours to clear.
-        </p>
-      </div>
+      {pool === "funded" && (
+        <div className="mb-6 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-100">
+          <p className="font-medium">Wallet funding errors</p>
+          <p className="mt-1">
+            Deposits made to this platform are intended solely for airtime, data, and bill payments. If you fund your
+            wallet by mistake, refunds can only be processed back to the originating bank account and may take up to
+            48 hours to clear.
+          </p>
+        </div>
+      )}
 
       {!withdrawalEnabled ? (
         <div className="mb-6 rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-100">
-          Refunds are temporarily unavailable. Please check back later.
+          Withdrawals are temporarily unavailable. Please check back later.
         </div>
       ) : sources.length === 0 ? (
         <div className="mb-6 rounded-lg border border-dashed border-border p-4 text-sm text-muted-foreground">
-          You need to fund your wallet at least once before you can request a refund. Refunds can only go to a bank
-          account you&apos;ve previously funded from.
+          You need to fund your wallet at least once before you can request a withdrawal. Payouts can only go to a
+          bank account you've previously funded from.
         </div>
       ) : (
         <form onSubmit={handleSubmit} className="mb-8 space-y-4">
           {result && (
             <ResultBanner
               variant={result.success ? "success" : "error"}
-              title={result.success ? "Request submitted" : "Refund request failed"}
+              title={result.success ? "Request submitted" : "Withdrawal request failed"}
               message={result.message ?? ""}
               onDismiss={() => setResult(null)}
             />
           )}
 
           <div>
-            <label className="mb-1 block text-sm font-medium text-secondary-text">Refund to</label>
+            <label className="mb-1 block text-sm font-medium text-secondary-text">Pay out to</label>
             <select
               value={selectedAccount}
               onChange={(e) => setSelectedAccount(e.target.value)}
@@ -192,7 +249,7 @@ export default function RefundPage() {
               ))}
             </select>
             <p className="mt-1 text-xs text-muted-foreground">
-              Only accounts you&apos;ve funded your wallet from before are eligible.
+              Only accounts you've funded your wallet from before are eligible.
             </p>
           </div>
 
@@ -211,7 +268,7 @@ export default function RefundPage() {
                 ))}
               </select>
               <p className="mt-1 text-xs text-muted-foreground">
-                We couldn&apos;t automatically detect your bank from your deposit, so please confirm it so we can pay
+                We couldn't automatically detect your bank from your deposit, so please confirm it so we can pay
                 you correctly.
               </p>
             </div>
@@ -238,7 +295,7 @@ export default function RefundPage() {
             disabled={loading || !selectedAccount || !amount || !pin}
             className="w-full rounded-md bg-primary py-2.5 text-sm font-medium text-primary-foreground disabled:opacity-50"
           >
-            {loading ? "Submitting..." : "Request refund"}
+            {loading ? "Submitting..." : `Request ${activePool.label.toLowerCase()}`}
           </button>
         </form>
       )}
@@ -247,23 +304,24 @@ export default function RefundPage() {
         open={reviewOpen}
         onCancel={() => setReviewOpen(false)}
         onConfirm={confirmRefundReview}
-        title="Confirm refund request"
-        description="Refunds can only go to an account you've funded from and may take up to 48 hours to clear."
+        title={`Confirm ${activePool.label.toLowerCase()} request`}
+        description="Payouts can only go to an account you've funded from and may take up to 48 hours to clear."
         rows={[
-          { label: "Refund to", value: (() => {
+          { label: "Pay out to", value: (() => {
             const s = sources.find((x) => x.id === selectedAccount)
             return s ? `${s.bank_name ?? "Bank"} · ${s.account_number}` : "-"
           })() },
+          { label: "Source", value: activePool.label },
           { label: "Amount", value: amount ? formatNaira(Math.round(parseFloat(amount) * 100)) : "-" },
           { label: "Arrival", value: "Up to 48 hours (bank processing)" },
         ]}
-        confirmLabel="Request refund"
+        confirmLabel={`Request ${activePool.label.toLowerCase()}`}
         loading={loading}
       />
 
-      <h2 className="mb-3 font-heading font-semibold text-secondary-text">History</h2>
+      <h2 className="mb-3 font-heading font-semibold text-secondary-text">{activePool.label} history</h2>
       {history.length === 0 ? (
-        <p className="text-sm text-muted-foreground">No refund requests yet.</p>
+        <p className="text-sm text-muted-foreground">No {activePool.label.toLowerCase()} requests yet.</p>
       ) : (
         <div className="space-y-2">
           {history.map((w) => (

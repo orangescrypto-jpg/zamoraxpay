@@ -93,6 +93,12 @@ const BUNDLE_TAG_PATTERNS: Array<{ key: string; re: RegExp }> = [
   // and a "(New Activation)" one for fresh lines. Without this tag both
   // collapsed to the same plan_code and one overwrote the other.
   { key: "new_activation", re: /\bnew[\s-]*activation\b/i },
+  // Glo "Campus Booster" plans are a student-targeted product, not the same
+  // as a regular Glo gifting plan of the same size and validity. Plain
+  // /\bcampus\b/ because providers write both "Campus Booster 2.1GB" and
+  // "Campus Booster245MB" (no space, so a trailing word boundary would fail).
+  { key: "campus", re: /\bcampus\b/i },
+  { key: "tiktok", re: /\btik[\s-]*tok\b/i },
 ]
 
 function extractBundleTag(text: string): string | null {

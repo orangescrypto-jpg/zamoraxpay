@@ -8,19 +8,25 @@
 // what the UI shows).
 import { NextRequest, NextResponse } from "next/server"
 import { requireAuth } from "@/lib/auth-server"
-import { requestA2cWithdrawal, getA2cWithdrawableBalance, listWithdrawalsBySource } from "@/src/services/withdrawals"
+import { requestA2cWithdrawal, getA2cWithdrawableBalance, listWithdrawalsBySource, getWithdrawalLimits } from "@/src/services/withdrawals"
 import { isFeatureEnabled } from "@/src/services/config"
 
 export async function GET(req: NextRequest) {
   const auth = await requireAuth(req)
   if (!auth.ok) return auth.error
 
-  const [a2cBalanceKobo, withdrawals] = await Promise.all([
+  const [a2cBalanceKobo, withdrawals, limits] = await Promise.all([
     getA2cWithdrawableBalance(auth.uid),
     listWithdrawalsBySource(auth.uid, "a2c_earnings", 10),
+    getWithdrawalLimits("a2c_earnings"),
   ])
 
-  return NextResponse.json({ a2cBalanceKobo, withdrawals })
+  return NextResponse.json({
+    a2cBalanceKobo,
+    withdrawals,
+    minAmountKobo: limits.minAmountKobo,
+    feeKobo: limits.feeKobo,
+  })
 }
 
 export async function POST(req: NextRequest) {

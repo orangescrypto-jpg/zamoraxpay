@@ -75,6 +75,10 @@ export default function RefundPage() {
   const [balanceKobo, setBalanceKobo] = useState<number | null>(null)
   const [minAmountKobo, setMinAmountKobo] = useState<number | null>(null)
   const [feeKobo, setFeeKobo] = useState<number | null>(null)
+  // Refund (funded pool) only: admin-set monthly request cap. null means
+  // unlimited or not yet loaded; other pools never populate these.
+  const [monthlyLimit, setMonthlyLimit] = useState<number | null>(null)
+  const [remainingThisMonth, setRemainingThisMonth] = useState<number | null>(null)
   const [history, setHistory] = useState<WithdrawalRow[]>([])
   const [sources, setSources] = useState<FundingSource[]>([])
   const [selectedAccount, setSelectedAccount] = useState("")
@@ -100,6 +104,8 @@ export default function RefundPage() {
   const amountKobo = amount ? Math.round(parseFloat(amount) * 100) : 0
   const belowMinimum = minAmountKobo != null && amountKobo > 0 && amountKobo < minAmountKobo
   const aboveBalance = balanceKobo != null && amountKobo > 0 && amountKobo > balanceKobo
+  // Refund (funded pool) only: admin-set monthly request cap reached.
+  const monthlyLimitReached = pool === "funded" && remainingThisMonth === 0
   const canSubmit =
     !loading &&
     !!selectedAccount &&
@@ -108,6 +114,7 @@ export default function RefundPage() {
     !!pin &&
     !belowMinimum &&
     !aboveBalance &&
+    !monthlyLimitReached &&
     (!needsManualBank || !!manualBankCode)
 
   async function getAuthHeader() {
@@ -135,6 +142,13 @@ export default function RefundPage() {
       setBalanceKobo(poolData[current.balanceField] ?? 0)
       setMinAmountKobo(typeof poolData.minAmountKobo === "number" ? poolData.minAmountKobo : null)
       setFeeKobo(typeof poolData.feeKobo === "number" ? poolData.feeKobo : null)
+      // Only the 'funded' (Refund) endpoint returns these - other pools are uncapped.
+      setMonthlyLimit(typeof poolData.monthlyLimit === "number" ? poolData.monthlyLimit : null)
+      setRemainingThisMonth(
+        typeof poolData.remainingThisMonth === "number" || poolData.remainingThisMonth === null
+          ? poolData.remainingThisMonth
+          : null,
+      )
       setHistory(poolData.withdrawals ?? [])
       setSources(sourcesData.sources ?? [])
       setWithdrawalEnabled(statusData.enabled ?? true)
@@ -187,6 +201,8 @@ export default function RefundPage() {
     setBalanceKobo(null)
     setMinAmountKobo(null)
     setFeeKobo(null)
+    setMonthlyLimit(null)
+    setRemainingThisMonth(null)
     setShowTransferForm(false)
     setTransferAmount("")
     setTransferPin("")
@@ -212,6 +228,13 @@ export default function RefundPage() {
     }
     if (aboveBalance) {
       setResult({ success: false, message: `You can only withdraw up to ${formatNaira(balanceKobo ?? 0)}` })
+      return
+    }
+    if (monthlyLimitReached) {
+      setResult({
+        success: false,
+        message: `You've reached your refund withdrawal limit of ${monthlyLimit} request${monthlyLimit === 1 ? "" : "s"} this month. You can request again next month.`,
+      })
       return
     }
 
@@ -304,6 +327,13 @@ export default function RefundPage() {
         {feeKobo != null && feeKobo > 0 && (
           <p className="mt-2 text-xs text-white/60">
             Withdrawal charge: {formatNaira(feeKobo)}. This charge is set by the admin and may change.
+          </p>
+        )}
+        {pool === "funded" && monthlyLimit != null && monthlyLimit > 0 && (
+          <p className={`mt-2 text-xs ${monthlyLimitReached ? "text-red-300" : "text-white/60"}`}>
+            {monthlyLimitReached
+              ? `You've used all ${monthlyLimit} refund withdrawal requests for this month. Try again next month.`
+              : `Refund requests left this month: ${remainingThisMonth ?? monthlyLimit} of ${monthlyLimit}`}
           </p>
         )}
         {activePool.transferEndpoint && !showTransferForm && (

@@ -14,6 +14,8 @@ const BUNDLE_TAG_LABELS: Record<string, string> = {
   whatsapp: "WhatsApp",
   video: "Video",
   new_activation: "New Activation",
+  campus: "Campus Booster",
+  tiktok: "TikTok",
 }
 
 const KNOWN_BUNDLE_TAGS = new Set(Object.keys(BUNDLE_TAG_LABELS))

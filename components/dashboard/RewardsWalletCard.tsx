@@ -14,7 +14,7 @@ import { NIGERIAN_BANKS } from "@/constants/nigerianBanks"
 import { PinKeypad } from "@/components/ui/pin-keypad"
 import { ResultBanner } from "@/components/ui/result-banner"
 import { PurchaseReviewDialog } from "@/components/dashboard/PurchaseReviewDialog"
-import { Gift } from "lucide-react"
+import { ArrowRightLeft, Gift } from "lucide-react"
 
 interface FundingSource {
   id: string
@@ -35,8 +35,11 @@ interface RewardsWithdrawalRow {
   rejection_reason: string | null
 }
 
+type Mode = "idle" | "transfer" | "withdraw"
+
 export default function RewardsWalletCard() {
   const [rewardsBalanceKobo, setRewardsBalanceKobo] = useState<number | null>(null)
+  const [mainBalanceKobo, setMainBalanceKobo] = useState<number | null>(null)
   const [feeKobo, setFeeKobo] = useState<number | null>(null)
   const [minAmountKobo, setMinAmountKobo] = useState<number | null>(null)
   const [history, setHistory] = useState<RewardsWithdrawalRow[]>([])
@@ -44,7 +47,7 @@ export default function RewardsWalletCard() {
   const [selectedAccount, setSelectedAccount] = useState("")
   const [manualBankCode, setManualBankCode] = useState("")
   const [withdrawalEnabled, setWithdrawalEnabled] = useState(true)
-  const [formOpen, setFormOpen] = useState(false)
+  const [mode, setMode] = useState<Mode>("idle")
   const [amount, setAmount] = useState("")
   const [pin, setPin] = useState("")
   const [busy, setBusy] = useState(false)
@@ -80,6 +83,14 @@ export default function RewardsWalletCard() {
       setSources(sourcesData.sources ?? [])
       setWithdrawalEnabled(statusData.enabled ?? true)
       if (sourcesData.sources?.length === 1) setSelectedAccount(sourcesData.sources[0].id)
+
+      // The main balance is shown only as context after a transfer; the
+      // wallet balance API is one tiny read.
+      const balanceRes = await fetch("/api/wallet/balance", { headers })
+      if (balanceRes.ok) {
+        const balanceData = await balanceRes.json()
+        if (typeof balanceData.balanceKobo === "number") setMainBalanceKobo(balanceData.balanceKobo)
+      }
     } catch {
       setLoadError("Could not load your Rewards balance. Check your connection and try again.")
     } finally {
@@ -95,7 +106,31 @@ export default function RewardsWalletCard() {
     setAmount("")
     setPin("")
     setManualBankCode("")
-    setFormOpen(false)
+    setMode("idle")
+  }
+
+  async function submitTransfer() {
+    setBusy(true)
+    setResult(null)
+    try {
+      const headers = await getAuthHeader()
+      const res = await fetch("/api/wallet/rewards-transfer", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify({ amountKobo: Math.round(parseFloat(amount || "0") * 100), transactionPin: pin }),
+      })
+      const data = await res.json()
+      setResult({ success: Boolean(data.success), message: data.message ?? data.error ?? "" })
+      if (data.success) {
+        if (typeof data.newBalanceKobo === "number") setMainBalanceKobo(data.newBalanceKobo)
+        if (typeof data.newRewardsKobo === "number") setRewardsBalanceKobo(data.newRewardsKobo)
+        resetForm()
+      }
+    } catch (err) {
+      setResult({ success: false, message: err instanceof Error ? err.message : "Transfer failed" })
+    } finally {
+      setBusy(false)
+    }
   }
 
   function handleWithdrawSubmit(e: React.FormEvent) {
@@ -149,9 +184,9 @@ export default function RewardsWalletCard() {
   const amountKobo = Math.round(parseFloat(amount || "0") * 100)
   const belowMinimum = minAmountKobo != null && amountKobo > 0 && amountKobo < minAmountKobo
   const aboveBalance = rewardsBalanceKobo != null && amountKobo > 0 && amountKobo > rewardsBalanceKobo
-  const canWithdraw = withdrawalEnabled && Boolean(rewardsBalanceKobo && rewardsBalanceKobo > 0)
   const canSubmitWithdraw =
     !busy && !!selectedAccount && !!amount && amountKobo > 0 && !!pin && !belowMinimum && !aboveBalance
+  const showActions = Boolean(rewardsBalanceKobo && rewardsBalanceKobo > 0) && mode === "idle"
 
   return (
     <section
@@ -185,22 +220,81 @@ export default function RewardsWalletCard() {
       )}
       {loadError && <p className="mt-4 rounded-lg bg-white/10 p-3 text-sm text-white/80">{loadError}</p>}
 
-      {!formOpen && (
-        <button
-          type="button"
-          onClick={() => { setFormOpen(true); setResult(null) }}
-          disabled={!canWithdraw}
-          className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-white px-3.5 py-2 text-sm font-semibold text-indigo-900 transition hover:bg-indigo-50 disabled:opacity-40"
-        >
-          <Gift className="h-4 w-4" />
-          Withdraw
-        </button>
+      {showActions && (
+        <div className="mt-4 flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => { setMode("transfer"); setResult(null) }}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-white px-3.5 py-2 text-sm font-semibold text-indigo-900 transition hover:bg-indigo-50"
+          >
+            <ArrowRightLeft className="h-4 w-4" />
+            Transfer to wallet
+          </button>
+          {withdrawalEnabled && (
+            <button
+              type="button"
+              onClick={() => { setMode("withdraw"); setResult(null) }}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-white/25 bg-white/10 px-3.5 py-2 text-sm font-semibold text-white transition hover:bg-white/20"
+            >
+              <Gift className="h-4 w-4" />
+              Withdraw
+            </button>
+          )}
+        </div>
       )}
-      {!formOpen && !withdrawalEnabled && (
-        <p className="mt-3 text-xs text-white/60">Withdrawals are temporarily unavailable. Check back later.</p>
+      {mode === "idle" && !withdrawalEnabled && (
+        <p className="mt-3 text-xs text-white/60">
+          Withdrawals are temporarily unavailable. You can still transfer your Rewards balance to your main wallet.
+        </p>
       )}
 
-      {formOpen && (
+      {mode === "transfer" && (
+        <div className="mt-4 space-y-3 rounded-xl bg-white/10 p-3.5">
+          <p className="text-xs text-white/70">
+            Moves the amount into your main wallet instantly{mainBalanceKobo !== null ? ` (main wallet: ${formatNaira(mainBalanceKobo)})` : ""}, so you can use it for purchases. No admin approval needed.
+          </p>
+          <div>
+            <label className="mb-1 block text-xs font-medium text-white/80">Amount (₦)</label>
+            <input
+              type="number"
+              value={amount}
+              onChange={(e) => setAmount(e.target.value)}
+              inputMode="decimal"
+              max={rewardsBalanceKobo != null ? rewardsBalanceKobo / 100 : undefined}
+              className="w-full rounded-md border border-white/25 bg-white/10 px-3 py-2 text-sm text-white placeholder-white/40 outline-none focus:border-white/50"
+              placeholder={`Max ${formatNaira(rewardsBalanceKobo ?? 0)}`}
+              aria-label="Transfer amount in naira"
+            />
+            <p className="mt-1 text-[11px] text-white/60">
+              Available to transfer: up to {formatNaira(rewardsBalanceKobo ?? 0)}
+            </p>
+            {aboveBalance && (
+              <p className="mt-1 text-[11px] text-red-200">
+                You can only transfer up to {formatNaira(rewardsBalanceKobo ?? 0)}
+              </p>
+            )}
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium text-white/80">Transaction PIN</label>
+            <PinKeypad value={pin} onChange={setPin} />
+          </div>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={submitTransfer}
+              disabled={busy || !amount || amountKobo <= 0 || aboveBalance || !pin}
+              className="flex-1 rounded-lg bg-white py-2.5 text-sm font-semibold text-indigo-900 disabled:opacity-50"
+            >
+              {busy ? "Transferring..." : "Transfer now"}
+            </button>
+            <button type="button" onClick={resetForm} className="rounded-lg border border-white/25 px-3 py-2.5 text-sm font-medium text-white/80">
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
+      {mode === "withdraw" && (
         withdrawalEnabled ? (
           sources.length === 0 ? (
             <p className="mt-4 rounded-xl bg-white/10 p-3 text-sm text-white/80">

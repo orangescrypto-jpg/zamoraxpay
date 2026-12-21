@@ -49,6 +49,9 @@ const BUNDLE_TAG_LABELS: Record<string, string> = {
   binge: "Binge",
   youtube: "YouTube",
   night: "Night",
+  new_activation: "New Activation",
+  campus: "Campus Booster",
+  tiktok: "TikTok",
 }
 const KNOWN_BUNDLE_TAGS = new Set(Object.keys(BUNDLE_TAG_LABELS))
 const CATEGORY_LABELS: Record<string, string> = {
@@ -123,6 +126,28 @@ function titleCaseFallback(code: string): string {
 }
 
 function labelFromPlanCode(code: string): string {
+  // Speed ("50mbps-30d-gifting") and voice minute ("150min-30d-gifting")
+  // plans: the number is part of the product name, not a data size.
+  const familyMatch = code.match(/^(\d+)(mbps|min)-(\d+)d((?:-[a-z_+]+)*)$/i)
+  if (familyMatch) {
+    const [, famNumStr, famUnit, famDaysStr, famSuffix] = familyMatch
+    const famNum = parseInt(famNumStr, 10)
+    const famDays = parseInt(famDaysStr, 10)
+    const famSize = famUnit.toLowerCase() === "mbps" ? `${famNum}Mbps` : `${famNum} mins`
+    const famDayLabel = famDays === 1 ? "1 day" : `${famDays} days`
+    const famBundles = (famSuffix ? famSuffix.split("-").filter(Boolean) : []).filter(
+      (s) => s.includes("+") || KNOWN_BUNDLE_TAGS.has(s),
+    )
+    const famBundleLabel = famBundles.length
+      ? " (" +
+        famBundles
+          .flatMap((s) => s.split("+"))
+          .map((t) => BUNDLE_TAG_LABELS[t] ?? t)
+          .join(" + ") +
+        ")"
+      : ""
+    return `${famSize} - ${famDayLabel}${famBundleLabel}`
+  }
   const match = code.match(/^(\d+)mb-(\d+)d((?:-[a-z_+]+)*)$/i)
   if (!match) return titleCaseFallback(code)
   const [, sizeMBStr, daysStr, suffixPart] = match

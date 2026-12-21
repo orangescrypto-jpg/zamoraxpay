@@ -57,6 +57,7 @@ const POOLS: { key: Pool; label: string; endpoint: string; balanceField: string;
 export default function RefundPage() {
   const [pool, setPool] = useState<Pool>("funded")
   const [balanceKobo, setBalanceKobo] = useState<number | null>(null)
+  const [minAmountKobo, setMinAmountKobo] = useState<number | null>(null)
   const [history, setHistory] = useState<WithdrawalRow[]>([])
   const [sources, setSources] = useState<FundingSource[]>([])
   const [selectedAccount, setSelectedAccount] = useState("")
@@ -71,6 +72,19 @@ export default function RefundPage() {
   const [withdrawalEnabled, setWithdrawalEnabled] = useState(true)
 
   const activePool = POOLS.find((p) => p.key === pool) ?? POOLS[0]
+  const selectedSource = sources.find((s) => s.id === selectedAccount)
+  const needsManualBank = !!selectedSource && !selectedSource.bank_code
+  const manualBank = NIGERIAN_BANKS.find((b) => b.code === manualBankCode)
+
+  const amountKobo = amount ? Math.round(parseFloat(amount) * 100) : 0
+  const belowMinimum = minAmountKobo != null && amountKobo > 0 && amountKobo < minAmountKobo
+  const canSubmit =
+    !loading &&
+    !!selectedAccount &&
+    !!amount &&
+    !!pin &&
+    !belowMinimum &&
+    (!needsManualBank || !!manualBankCode)
 
   async function getAuthHeader() {
     const supabase = createClient()
@@ -95,6 +109,7 @@ export default function RefundPage() {
       const statusData = await statusRes.json()
 
       setBalanceKobo(poolData[current.balanceField] ?? 0)
+      setMinAmountKobo(typeof poolData.minAmountKobo === "number" ? poolData.minAmountKobo : null)
       setHistory(poolData.withdrawals ?? [])
       setSources(sourcesData.sources ?? [])
       setWithdrawalEnabled(statusData.enabled ?? true)
@@ -116,16 +131,25 @@ export default function RefundPage() {
     setAmount("")
     setPin("")
     setBalanceKobo(null)
+    setMinAmountKobo(null)
     setHistory([])
+    setResult(null)
   }
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     setResult(null)
 
-    const source = sources.find((s) => s.id === selectedAccount)
-    if (!source) {
+    if (!selectedSource) {
       setResult({ success: false, message: "Please select an account you've funded from before" })
+      return
+    }
+    if (needsManualBank && !manualBankCode) {
+      setResult({ success: false, message: "Please confirm your bank before continuing" })
+      return
+    }
+    if (belowMinimum && minAmountKobo != null) {
+      setResult({ success: false, message: `Minimum amount is ${formatNaira(minAmountKobo)}` })
       return
     }
 
@@ -133,8 +157,25 @@ export default function RefundPage() {
   }
 
   async function confirmRefundReview() {
-    const source = sources.find((s) => s.id === selectedAccount)
-    if (!source) return
+    if (!selectedSource) return
+
+    // The account name and bank name must always reach the server, even
+    // when the funding source itself doesn't carry a confirmed bank name
+    // (that's exactly why "Confirm your bank" appears), so fall back to
+    // the manually selected bank's name and the account name on file.
+    const resolvedBankName = selectedSource.bank_name || manualBank?.name || ""
+    const resolvedAccountName = selectedSource.account_name || ""
+
+    if (!resolvedBankName || !resolvedAccountName) {
+      setResult({
+        success: false,
+        message: !resolvedBankName
+          ? "Please confirm your bank before continuing"
+          : "We don't have a name on file for this account. Please contact support.",
+      })
+      return
+    }
+
     setLoading(true)
     setReviewOpen(false)
     const headers = await getAuthHeader()
@@ -142,11 +183,11 @@ export default function RefundPage() {
       method: "POST",
       headers: { "Content-Type": "application/json", ...headers },
       body: JSON.stringify({
-        amountKobo: Math.round(parseFloat(amount) * 100),
-        bankName: source.bank_name ?? "",
-        accountNumber: source.account_number,
-        accountName: source.account_name ?? "",
-        bankCode: source.bank_code ?? manualBankCode ?? undefined,
+        amountKobo,
+        bankName: resolvedBankName,
+        accountNumber: selectedSource.account_number,
+        accountName: resolvedAccountName,
+        bankCode: selectedSource.bank_code || manualBankCode || undefined,
         transactionPin: pin,
       }),
     })
@@ -192,6 +233,9 @@ export default function RefundPage() {
           )}
         </p>
         <p className="mt-2 text-xs text-white/50">{activePool.blurb}</p>
+        {minAmountKobo != null && minAmountKobo > 0 && (
+          <p className="mt-2 text-xs text-white/60">Minimum withdrawal: {formatNaira(minAmountKobo)}</p>
+        )}
       </div>
 
       {loadError && (
@@ -253,7 +297,7 @@ export default function RefundPage() {
             </p>
           </div>
 
-          {selectedAccount && !sources.find((s) => s.id === selectedAccount)?.bank_code && (
+          {needsManualBank && (
             <div>
               <label className="mb-1 block text-sm font-medium text-secondary-text">Confirm your bank</label>
               <select
@@ -275,14 +319,22 @@ export default function RefundPage() {
           )}
 
           <div>
-            <label className="mb-1 block text-sm font-medium text-secondary-text">Amount (₦)</label>
+            <label className="mb-1 block text-sm font-medium text-secondary-text">Amount in naira (₦)</label>
             <input
               required
               type="number"
+              inputMode="decimal"
+              min={minAmountKobo != null ? minAmountKobo / 100 : undefined}
+              placeholder={minAmountKobo != null ? `Minimum ${formatNaira(minAmountKobo)}` : "Enter amount"}
               value={amount}
               onChange={(e) => setAmount(e.target.value)}
               className="w-full rounded-md border border-border px-3 py-2 text-sm"
             />
+            {belowMinimum && minAmountKobo != null && (
+              <p className="mt-1 text-xs text-destructive">
+                Minimum amount is {formatNaira(minAmountKobo)}
+              </p>
+            )}
           </div>
 
           <div>
@@ -292,7 +344,7 @@ export default function RefundPage() {
 
           <button
             type="submit"
-            disabled={loading || !selectedAccount || !amount || !pin}
+            disabled={!canSubmit}
             className="w-full rounded-md bg-primary py-2.5 text-sm font-medium text-primary-foreground disabled:opacity-50"
           >
             {loading ? "Submitting..." : `Request ${activePool.label.toLowerCase()}`}
@@ -307,12 +359,9 @@ export default function RefundPage() {
         title={`Confirm ${activePool.label.toLowerCase()} request`}
         description="Payouts can only go to an account you've funded from and may take up to 48 hours to clear."
         rows={[
-          { label: "Pay out to", value: (() => {
-            const s = sources.find((x) => x.id === selectedAccount)
-            return s ? `${s.bank_name ?? "Bank"} · ${s.account_number}` : "-"
-          })() },
+          { label: "Pay out to", value: selectedSource ? `${selectedSource.bank_name || manualBank?.name || "Bank"} · ${selectedSource.account_number}` : "-" },
           { label: "Source", value: activePool.label },
-          { label: "Amount", value: amount ? formatNaira(Math.round(parseFloat(amount) * 100)) : "-" },
+          { label: "Amount", value: amount ? formatNaira(amountKobo) : "-" },
           { label: "Arrival", value: "Up to 48 hours (bank processing)" },
         ]}
         confirmLabel={`Request ${activePool.label.toLowerCase()}`}

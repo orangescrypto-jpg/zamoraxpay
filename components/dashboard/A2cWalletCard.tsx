@@ -44,6 +44,7 @@ type Mode = "idle" | "transfer" | "withdraw"
 export default function A2cWalletCard({ compact = false }: { compact?: boolean }) {
   const [a2cBalanceKobo, setA2cBalanceKobo] = useState<number | null>(null)
   const [feeKobo, setFeeKobo] = useState<number | null>(null)
+  const [minAmountKobo, setMinAmountKobo] = useState<number | null>(null)
   const [mainBalanceKobo, setMainBalanceKobo] = useState<number | null>(null)
   const [history, setHistory] = useState<A2cWithdrawalRow[]>([])
   const [sources, setSources] = useState<FundingSource[]>([])
@@ -81,6 +82,7 @@ export default function A2cWalletCard({ compact = false }: { compact?: boolean }
 
       setA2cBalanceKobo(a2cData.a2cBalanceKobo ?? 0)
       setFeeKobo(typeof a2cData.feeKobo === "number" ? a2cData.feeKobo : null)
+      setMinAmountKobo(typeof a2cData.minAmountKobo === "number" ? a2cData.minAmountKobo : null)
       setHistory(a2cData.withdrawals ?? [])
       setSources(sourcesData.sources ?? [])
       setWithdrawalEnabled(statusData.enabled ?? true)
@@ -142,6 +144,14 @@ export default function A2cWalletCard({ compact = false }: { compact?: boolean }
       setResult({ success: false, message: "Please select an account you've funded from before" })
       return
     }
+    if (belowMinimum && minAmountKobo != null) {
+      setResult({ success: false, message: `Minimum amount is ${formatNaira(minAmountKobo)}` })
+      return
+    }
+    if (aboveBalance) {
+      setResult({ success: false, message: `You can only withdraw up to ${formatNaira(a2cBalanceKobo ?? 0)}` })
+      return
+    }
     setReviewOpen(true)
   }
 
@@ -176,6 +186,10 @@ export default function A2cWalletCard({ compact = false }: { compact?: boolean }
   }
 
   const amountKobo = Math.round(parseFloat(amount || "0") * 100)
+  const belowMinimum = minAmountKobo != null && amountKobo > 0 && amountKobo < minAmountKobo
+  const aboveBalance = a2cBalanceKobo != null && amountKobo > 0 && amountKobo > a2cBalanceKobo
+  const canSubmitWithdraw =
+    !busy && !!selectedAccount && !!amount && amountKobo > 0 && !!pin && !belowMinimum && !aboveBalance
   const showActions = !compact && Boolean(a2cBalanceKobo && a2cBalanceKobo > 0) && mode === "idle"
 
   return (
@@ -326,9 +340,23 @@ export default function A2cWalletCard({ compact = false }: { compact?: boolean }
                       value={amount}
                       onChange={(e) => setAmount(e.target.value)}
                       inputMode="decimal"
+                      min={minAmountKobo != null ? minAmountKobo / 100 : undefined}
+                      max={a2cBalanceKobo != null ? a2cBalanceKobo / 100 : undefined}
                       className="w-full rounded-md border border-white/25 bg-white/10 px-3 py-2 text-sm text-white placeholder-white/40 outline-none focus:border-white/50"
                       aria-label="Withdrawal amount in naira"
                     />
+                    <p className="mt-1 text-[11px] text-white/60">
+                      Available to withdraw: up to {formatNaira(a2cBalanceKobo ?? 0)}
+                      {minAmountKobo != null && minAmountKobo > 0 ? ` · Minimum ${formatNaira(minAmountKobo)}` : ""}
+                    </p>
+                    {belowMinimum && minAmountKobo != null && (
+                      <p className="mt-1 text-[11px] text-red-200">Minimum amount is {formatNaira(minAmountKobo)}</p>
+                    )}
+                    {aboveBalance && (
+                      <p className="mt-1 text-[11px] text-red-200">
+                        You can only withdraw up to {formatNaira(a2cBalanceKobo ?? 0)}
+                      </p>
+                    )}
                   </div>
                   {feeKobo != null && feeKobo > 0 && (
                     <p className="text-[11px] text-white/60">
@@ -342,7 +370,7 @@ export default function A2cWalletCard({ compact = false }: { compact?: boolean }
                   <div className="flex gap-2">
                     <button
                       type="submit"
-                      disabled={busy || !selectedAccount || !amount || !pin}
+                      disabled={!canSubmitWithdraw}
                       className="flex-1 rounded-lg bg-white py-2.5 text-sm font-semibold text-[#052E16] disabled:opacity-50"
                     >
                       {busy ? "Submitting..." : "Request withdrawal"}

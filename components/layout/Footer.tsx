@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useState } from "react"
 import { usePathname } from "next/navigation"
 import Link from "next/link"
+import Image from "next/image"
 import type { Banner } from "@/src/types"
 import { getPublicBanners } from "./bannerClient"
 import { AdSenseSlot } from "@/components/shared/AdSenseSlot"
@@ -175,9 +176,14 @@ export function Footer() {
         <div className="mb-12 grid gap-8 border-b border-white/10 pb-10 md:grid-cols-5 md:gap-10">
           <div className="md:col-span-3">
             <div className="mb-4 flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-primary text-lg font-heading font-bold text-primary-foreground">
-                Z
-              </div>
+              <Image
+                src="/brand/zamoraxpay-logo.png"
+                alt="ZamoraxPay"
+                width={40}
+                height={40}
+                className="h-10 w-10 shrink-0 rounded-lg object-contain"
+                unoptimized
+              />
               <div>
                 <p className="text-lg font-semibold tracking-tight text-white">ZamoraxPay</p>
                 <p className="text-xs text-white/50">Fast, reliable, fair</p>

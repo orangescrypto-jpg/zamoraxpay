@@ -3,6 +3,7 @@
 
 import React, { useEffect, useState, useCallback, useRef } from "react"
 import Link from "next/link"
+import Image from "next/image"
 import { usePathname, useRouter } from "next/navigation"
 import { useAuth } from "@/hooks/useAuth"
 import { cn } from "@/lib/utils"
@@ -187,7 +188,15 @@ export function Header() {
             visitors from "/" to "/dashboard" server-side, so this never
             depends on (potentially stale) client auth state. */}
         <Link href="/" className="flex items-center gap-2 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2" aria-label="ZamoraxPay home">
-          <span className="flex h-8 w-8 items-center justify-center rounded-md bg-primary text-sm font-heading font-bold text-primary-foreground">Z</span>
+          <Image
+            src="/brand/zamoraxpay-logo.png"
+            alt="ZamoraxPay"
+            width={32}
+            height={32}
+            className="h-8 w-8 shrink-0 rounded-md object-contain"
+            priority
+            unoptimized
+          />
           <span className="text-lg font-heading font-bold tracking-tight text-secondary sm:text-xl">
             <span className="text-primary">Zamorax</span>
             <span className="text-secondary">Pay</span>

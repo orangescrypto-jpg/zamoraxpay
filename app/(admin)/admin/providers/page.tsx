@@ -169,6 +169,16 @@ export default function AdminProvidersPage() {
       { key: "username", label: "Username" },
       { key: "password", label: "Password", secret: true },
       { key: "baseUrl", label: "Base URL (leave blank for default)" },
+      {
+        key: "epinDiscountPercent",
+        label: "ePIN discount % off face value (e.g. 3 for 3% - VTU.ng has no live ePIN price list, so this is how its ePIN cost is computed)",
+        placeholder: "3",
+      },
+      {
+        key: "epinDiscountPercentByNetwork",
+        label: "ePIN discount % by network (JSON, optional - overrides the flat % above per network)",
+        placeholder: '{"MTN":3,"Airtel":2.5}',
+      },
     ],
     vtugate: [
       { key: "apiKey", label: "API Key", secret: true },
@@ -183,6 +193,16 @@ export default function AdminProvidersPage() {
       { key: "userId", label: "UserID" },
       { key: "apiKey", label: "APIKey", secret: true },
       { key: "baseUrl", label: "Base URL (leave blank for default)", placeholder: "https://www.nellobytesystems.com" },
+      {
+        key: "epinDiscountPercent",
+        label: "ePIN discount % off face value (e.g. 3 for 3% - ClubKonnect has no live ePIN price list, same as their airtime pricing, so this is how its ePIN cost is computed)",
+        placeholder: "3",
+      },
+      {
+        key: "epinDiscountPercentByNetwork",
+        label: "ePIN discount % by network (JSON, optional - overrides the flat % above per network)",
+        placeholder: '{"MTN":3,"Airtel":2.5}',
+      },
     ],
     inlomax: [
       { key: "apiKey", label: "API Key", secret: true },

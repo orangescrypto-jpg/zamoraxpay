@@ -43,6 +43,7 @@ const SERVICE_LABELS: Record<string, string> = {
   electricity: "Electricity",
   airtime: "Airtime",
   exam_pin: "Exam Pin",
+  epin: "ePIN",
 }
 
 // Basis points <-> percent for display. 500 basis points = 5%.

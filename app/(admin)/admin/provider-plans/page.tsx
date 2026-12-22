@@ -92,6 +92,8 @@ export default function ProviderPlanMappingsPage() {
     | "vtugate-cable"
     | "clubkonnect-cable"
     | "clubkonnect-exam-pin"
+    | "clubkonnect-epin"
+    | "vtung-epin"
     | "cheapdatahub-exam-pin"
     | "inlomax"
     | "nomba"
@@ -111,6 +113,8 @@ export default function ProviderPlanMappingsPage() {
     "vtugate-cable": null,
     "clubkonnect-cable": null,
     "clubkonnect-exam-pin": null,
+    "clubkonnect-epin": null,
+    "vtung-epin": null,
     "cheapdatahub-exam-pin": null,
     inlomax: null,
     nomba: null,
@@ -834,6 +838,71 @@ export default function ProviderPlanMappingsPage() {
                     ? `, ${syncResults["clubkonnect-exam-pin"]!.deleted} removed`
                     : ""}
                   .
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="rounded-lg border border-border bg-white p-4">
+          <h2 className="mb-1 font-heading font-semibold text-secondary-text">Sync live plans - ClubKonnect (ePIN)</h2>
+          <p className="mb-3 text-xs text-muted-foreground">
+            ClubKonnect has no catalog endpoint for ePIN (MTN/Glo/Airtel/9mobile recharge-card PINs) - it's a flat
+            discount off face value, same as their airtime pricing. Set "ePIN discount %" (and, optionally, a
+            per-network override) on the Providers page for ClubKonnect first, then run this to write the 4
+            networks x 3 denominations (100/200/500) into the mappings below (service_type "epin") at that
+            discounted cost. Re-run after changing the discount to update prices.
+          </p>
+          <button
+            onClick={() => syncProvider("clubkonnect-epin")}
+            disabled={syncingProvider === "clubkonnect-epin"}
+            className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50"
+          >
+            {syncingProvider === "clubkonnect-epin" ? "Syncing..." : "Sync from ClubKonnect (ePIN)"}
+          </button>
+
+          {syncResults["clubkonnect-epin"] && (
+            <div className="mt-4 rounded-md bg-muted/40 p-3 text-sm">
+              {syncResults["clubkonnect-epin"]!.error ? (
+                <p className="text-destructive">{syncResults["clubkonnect-epin"]!.error}</p>
+              ) : (
+                <p className="font-medium text-secondary-text">
+                  Fetched {syncResults["clubkonnect-epin"]!.fetched} plans -{" "}
+                  {syncResults["clubkonnect-epin"]!.created} new, {syncResults["clubkonnect-epin"]!.updated} updated
+                  {syncResults["clubkonnect-epin"]!.skipped ? `, ${syncResults["clubkonnect-epin"]!.skipped} skipped` : ""}
+                  {syncResults["clubkonnect-epin"]!.deleted ? `, ${syncResults["clubkonnect-epin"]!.deleted} removed` : ""}.
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="rounded-lg border border-border bg-white p-4">
+          <h2 className="mb-1 font-heading font-semibold text-secondary-text">Sync live plans - VTU.ng (ePIN)</h2>
+          <p className="mb-3 text-xs text-muted-foreground">
+            Same situation as ClubKonnect's ePIN above - VTU.ng's public API has no price-list endpoint for ePIN
+            either, only a flat discount off face value. Set VTU.ng's own "ePIN discount %" on the Providers page
+            first (independent from ClubKonnect's), then run this to write its 4 networks x 3 denominations into
+            the mappings below.
+          </p>
+          <button
+            onClick={() => syncProvider("vtung-epin")}
+            disabled={syncingProvider === "vtung-epin"}
+            className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50"
+          >
+            {syncingProvider === "vtung-epin" ? "Syncing..." : "Sync from VTU.ng (ePIN)"}
+          </button>
+
+          {syncResults["vtung-epin"] && (
+            <div className="mt-4 rounded-md bg-muted/40 p-3 text-sm">
+              {syncResults["vtung-epin"]!.error ? (
+                <p className="text-destructive">{syncResults["vtung-epin"]!.error}</p>
+              ) : (
+                <p className="font-medium text-secondary-text">
+                  Fetched {syncResults["vtung-epin"]!.fetched} plans -{" "}
+                  {syncResults["vtung-epin"]!.created} new, {syncResults["vtung-epin"]!.updated} updated
+                  {syncResults["vtung-epin"]!.skipped ? `, ${syncResults["vtung-epin"]!.skipped} skipped` : ""}
+                  {syncResults["vtung-epin"]!.deleted ? `, ${syncResults["vtung-epin"]!.deleted} removed` : ""}.
                 </p>
               )}
             </div>

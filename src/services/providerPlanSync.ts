@@ -654,6 +654,182 @@ export async function syncClubkonnectExamPinPrices(
   return { fetched, created, updated, skipped, deleted }
 }
 
+// ClubKonnect ePIN (network recharge-card PINs) pricing sync.
+//
+// Unlike data/cable/exam_pin, ClubKonnect has NO no-auth catalog
+// endpoint for ePIN face values — see the top-of-file note above
+// syncClubkonnectDataPlans: "Airtime pricing on ClubKonnect is a flat
+// percentage discount off face value, not a per-item plan catalog."
+// ePIN (APIEPINV1.asp) is the same product family as that airtime
+// discount (ClubKonnect's own docs list ePIN right alongside airtime
+// top-up, both off the same discount schedule), so there is no JSON
+// price list to fetch — only a discount percentage, configured by the
+// admin, applied to each of the three fixed face values the buy page
+// already validates (100/200/500 — see VALID_DENOMINATIONS in
+// app/api/vtu/epin/route.ts).
+//
+// The discount percentage lives in ClubKonnect's own
+// vtu_provider_configs.credentials_json, under epinDiscountPercent (a
+// plain admin-set number, e.g. 3 for "3% off face value" — NOT basis
+// points, to keep this one field simple to hand-edit from the
+// Providers admin page; pricing_policies' basis-point fields are a
+// separate layer applied on TOP of this by reconcilePricingFromMappings,
+// same as every other service). An optional per-network override map
+// (epinDiscountPercentByNetwork) lets an admin set e.g. a different
+// MTN vs Airtel discount if ClubKonnect ever quotes one — falls back
+// to the flat epinDiscountPercent when absent for a given network.
+//
+// providerCostKobo = faceValueKobo * (1 - discountPercent/100), i.e.
+// what ClubKonnect actually charges this account per PIN — the same
+// "their charge-to-you cost, not the face value" convention every
+// other sync in this file uses (see syncClubkonnectCablePlans's
+// PRODUCT_DISCOUNT_AMOUNT note above). With no discount configured
+// yet (fresh install, admin hasn't set one), this defaults to 0% so
+// nothing is silently created at face value pretending to be a real
+// cost — rows ARE still written (face value = cost) so the plan
+// becomes visible/orderable immediately, but admins should set the
+// real discount on the Providers page before relying on the price.
+const EPIN_FACE_VALUES_NAIRA = [100, 200, 500] as const
+const EPIN_NETWORKS = ["MTN", "Glo", "Airtel", "9mobile"] as const
+
+// epinDiscountPercentByNetwork is saved from the Providers admin page
+// as a plain text field (same convention as VTUGate's serviceIds —
+// see resolveServiceId in vtugate.ts), so it always arrives here as a
+// raw credentials_json string like '{"MTN":3,"Airtel":2.5}', never as
+// an already-parsed object. Malformed/empty JSON (unset field) falls
+// back to {} rather than throwing, same as resolveServiceId's catch.
+function parseEpinDiscountByNetwork(raw: unknown): Record<string, number> {
+  if (!raw || typeof raw !== "string") return {}
+  try {
+    const parsed = JSON.parse(raw)
+    return parsed && typeof parsed === "object" ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+export async function syncClubkonnectEpinPrices(
+  adminUserId: string,
+  credentials: {
+    epinDiscountPercent?: string | number
+    epinDiscountPercentByNetwork?: string
+  } = {},
+  nativeDB?: any,
+): Promise<PlanSyncResult> {
+  const flatDiscount = Number(credentials.epinDiscountPercent ?? 0) || 0
+  const perNetwork = parseEpinDiscountByNetwork(credentials.epinDiscountPercentByNetwork)
+
+  let created = 0
+  let updated = 0
+  let skipped = 0
+  const keptKeys = new Set<string>()
+
+  for (const network of EPIN_NETWORKS) {
+    const discountPercent = Number(perNetwork[network] ?? flatDiscount)
+    for (const faceValueNaira of EPIN_FACE_VALUES_NAIRA) {
+      const planCode = String(faceValueNaira)
+      const faceValueKobo = faceValueNaira * 100
+      const costKobo = Math.round(faceValueKobo * (1 - discountPercent / 100))
+      if (costKobo <= 0) {
+        skipped++
+        continue
+      }
+      const existing = await findMappingByNaturalKey("epin", network, planCode, "clubkonnect", nativeDB)
+      await upsertPlanMapping(
+        {
+          id: existing?.id,
+          serviceType: "epin",
+          networkOrBiller: network,
+          planCode,
+          providerKey: "clubkonnect",
+          providerPlanId: planCode,
+          providerCostKobo: costKobo,
+          providerPlanLabel: `${network} ₦${faceValueNaira} ePIN`,
+        },
+        adminUserId,
+        nativeDB,
+      )
+      if (existing) updated++
+      else created++
+      keptKeys.add(`${network}\u0000${planCode}`)
+    }
+  }
+
+  // Fixed 4 networks × 3 denominations is the whole catalog every
+  // run — same full-catalog-prune reasoning as syncClubkonnectDataPlans.
+  const deleted = await prunePlanMappings("epin", "clubkonnect", keptKeys, nativeDB)
+
+  return { fetched: EPIN_NETWORKS.length * EPIN_FACE_VALUES_NAIRA.length, created, updated, skipped, deleted }
+}
+
+// VTU.ng ePIN pricing sync — same shape as syncClubkonnectEpinPrices
+// above, for the same underlying reason: VTU.ng's public API (see
+// vtung.ts's docstring) offers ePIN purchase (POST /api/v2/epins) but
+// no documented catalog/price-list endpoint for it, and only accepts
+// the same three fixed denominations (VALID_EPIN_VALUES in vtung.ts:
+// 100/200/500). VTU.ng was, until now, the ONLY registered adapter
+// with a real epin price source missing entirely (ClubKonnect at
+// least had its purchase path wired even without a sync) — without a
+// provider_plan_mappings row here, VTU.ng could never be picked by the
+// router for epin at all, cheapest-first or otherwise.
+//
+// credentials.epinDiscountPercent/epinDiscountPercentByNetwork are
+// stored the same way as ClubKonnect's — in VTU.ng's own
+// vtu_provider_configs.credentials_json — kept as a SEPARATE field
+// from ClubKonnect's so the two providers' discounts can be set
+// independently (they are different accounts with different rates).
+export async function syncVtungEpinPrices(
+  adminUserId: string,
+  credentials: {
+    epinDiscountPercent?: string | number
+    epinDiscountPercentByNetwork?: string
+  } = {},
+  nativeDB?: any,
+): Promise<PlanSyncResult> {
+  const flatDiscount = Number(credentials.epinDiscountPercent ?? 0) || 0
+  const perNetwork = parseEpinDiscountByNetwork(credentials.epinDiscountPercentByNetwork)
+
+  let created = 0
+  let updated = 0
+  let skipped = 0
+  const keptKeys = new Set<string>()
+
+  for (const network of EPIN_NETWORKS) {
+    const discountPercent = Number(perNetwork[network] ?? flatDiscount)
+    for (const faceValueNaira of EPIN_FACE_VALUES_NAIRA) {
+      const planCode = String(faceValueNaira)
+      const faceValueKobo = faceValueNaira * 100
+      const costKobo = Math.round(faceValueKobo * (1 - discountPercent / 100))
+      if (costKobo <= 0) {
+        skipped++
+        continue
+      }
+      const existing = await findMappingByNaturalKey("epin", network, planCode, "vtung", nativeDB)
+      await upsertPlanMapping(
+        {
+          id: existing?.id,
+          serviceType: "epin",
+          networkOrBiller: network,
+          planCode,
+          providerKey: "vtung",
+          providerPlanId: planCode,
+          providerCostKobo: costKobo,
+          providerPlanLabel: `${network} ₦${faceValueNaira} ePIN`,
+        },
+        adminUserId,
+        nativeDB,
+      )
+      if (existing) updated++
+      else created++
+      keptKeys.add(`${network}\u0000${planCode}`)
+    }
+  }
+
+  const deleted = await prunePlanMappings("epin", "vtung", keptKeys, nativeDB)
+
+  return { fetched: EPIN_NETWORKS.length * EPIN_FACE_VALUES_NAIRA.length, created, updated, skipped, deleted }
+}
+
 // --- CheapDataHub ---------------------------------------------------
 //
 // Verified against live docs: https://www.cheapdatahub.ng/api_documentation/

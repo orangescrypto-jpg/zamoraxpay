@@ -49,6 +49,7 @@ export type RetentionJobKey =
   | "pin_attempts"
   | "blog_jobs_scholarships"
   | "unbacked_pricing_rules"
+  | "failed_order_logs"
   | "ambassador_rejected"
   | "ambassador_pending_expire"
   | "ambassador_commissions"
@@ -99,6 +100,14 @@ export const RETENTION_JOBS: RetentionJobDef[] = [
   // age), but we keep it as a conventional on/off: 0 = disabled, any value ≥ 1
   // = enabled. The minDays floor of 1 ensures 0 is the only off value.
   { key: "unbacked_pricing_rules", label: "Pricing rules: no active provider backup", settingKey: "retention_unbacked_pricing_rules_enabled", defaultDays: 1, minDays: 1, action: "delete", keeps: "Only is_active = 1 plans with a plan_code and zero active+enabled provider_plan_mappings rows are deleted. Plans that have an active mapping (even if the plan itself is toggled off) are never touched. Flat-rate services that never use plan_code are never touched." },
+  // Not age-based - this job clears the provider_attempts JSON log on EVERY
+  // FAILED order, whatever the failure message (INSUFFICIENT_BALANCE,
+  // "must be 11 digits", etc), as soon as it's run. Unlike order_attempts
+  // above (age-gated, success/refunded/failed), this is the admin's "wipe it
+  // now" button and only ever touches status = 'failed' rows, never pending
+  // or settled-success/refunded orders. Days is unused at runtime (same
+  // on/off convention as unbacked_pricing_rules): 0 = disabled, >= 1 = enabled.
+  { key: "failed_order_logs", label: "Failed VTU orders: clear provider-attempt logs (all, any age)", settingKey: "retention_failed_order_logs_enabled", defaultDays: 1, minDays: 1, action: "blank", keeps: "Only orders with status = 'failed' are touched, and only their provider_attempts log is cleared - the order row itself is kept. Pending, success and refunded orders are never touched. Every failed order is eligible regardless of its error message or age." },
 
   // ── Ambassador Program (tables live in migrations/2026-12-ambassadors.sql) ──
   { key: "ambassador_rejected", label: "Ambassador: rejected applications", settingKey: "retention_ambassador_rejected_days", defaultDays: 90, minDays: 30, action: "delete", keeps: "Approved and suspended ambassadors are never touched. Auto-expired pending applications ride the same clock from their expiry (expiry stamps reviewed_at). A rejected applicant can always re-apply, so deleting the old row loses nothing." },
@@ -705,6 +714,23 @@ async function jobWalletTx(ctx: RunContext, days: number): Promise<JobResult> {
  * Safe to re-run at any time: if a provider is re-enabled between two runs,
  * its plans are no longer "unbacked" and won't be touched.
  */
+/**
+ * FAILED VTU ORDERS - clear provider_attempts log, any age, any message.
+ * Admin "wipe it now" action: not age-gated like order_attempts above.
+ * Only status = 'failed' rows are touched; the order row itself stays.
+ */
+async function jobFailedOrderLogs(ctx: RunContext): Promise<JobResult> {
+  const r = await updateInBatches(
+    ctx,
+    "vtu_orders",
+    "id",
+    "provider_attempts = NULL",
+    "status = 'failed' AND provider_attempts IS NOT NULL",
+    [],
+  )
+  return result("failed_order_logs", r.updated, r.finished, "Failed-order attempt logs cleared")
+}
+
 async function jobUnbackedPricingRules(ctx: RunContext): Promise<JobResult> {
   // A plan is "unbacked" when no row in provider_plan_mappings satisfies BOTH:
   //   • pm.plan_code  = pr.plan_code
@@ -959,6 +985,7 @@ async function dispatch(job: RetentionJobDef, ctx: RunContext, days: number): Pr
     case "pin_attempts": return jobPinAttempts(ctx, days)
     case "blog_jobs_scholarships": return jobBlogJobsScholarships(ctx, days)
     case "unbacked_pricing_rules": return jobUnbackedPricingRules(ctx)
+    case "failed_order_logs": return jobFailedOrderLogs(ctx)
     case "ambassador_rejected": return jobAmbassadorRejected(ctx, days)
     case "ambassador_pending_expire": return jobAmbassadorPendingExpire(ctx, days)
     case "ambassador_commissions": return jobAmbassadorCommissions(ctx, days)
@@ -1056,6 +1083,8 @@ const PREVIEW_SQL: Record<RetentionJobKey, { sql: string; table: string }> = {
   blog_jobs_scholarships: { table: "blog_posts", sql: "SELECT COUNT(*) AS n FROM blog_posts WHERE category IN ('jobs', 'scholarships', 'grants', 'internships', 'upskilling') AND created_at < ?" },
   // No cutoff parameter - condition is structural (no active provider), not age-based.
   unbacked_pricing_rules: { table: "pricing_rules", sql: "SELECT COUNT(*) AS n FROM pricing_rules WHERE is_active = 1 AND plan_code IS NOT NULL AND NOT EXISTS (SELECT 1 FROM provider_plan_mappings pm JOIN vtu_provider_configs vpc ON vpc.provider_key = pm.provider_key WHERE pm.plan_code = pricing_rules.plan_code AND pm.is_active = 1 AND vpc.is_enabled = 1)" },
+  // No cutoff parameter - every failed order is eligible regardless of age.
+  failed_order_logs: { table: "vtu_orders", sql: "SELECT COUNT(*) AS n FROM vtu_orders WHERE status = 'failed' AND provider_attempts IS NOT NULL" },
   ambassador_rejected: { table: "ambassadors", sql: "SELECT COUNT(*) AS n FROM ambassadors WHERE status = 'rejected' AND reviewed_at IS NOT NULL AND reviewed_at < ?" },
   ambassador_pending_expire: { table: "ambassadors", sql: "SELECT COUNT(*) AS n FROM ambassadors WHERE status = 'pending' AND created_at < ?" },
   ambassador_commissions: { table: "ambassador_commissions", sql: "SELECT COUNT(*) AS n FROM ambassador_commissions WHERE credited = 1 AND created_at < ?" },
@@ -1097,9 +1126,11 @@ export async function getRetentionOverview(nativeDB?: any): Promise<{ jobs: JobS
       let eligible: number | null = null
       if (days > 0) {
         try {
-          // unbacked_pricing_rules has no cutoff parameter - the SQL is
-          // self-contained. All other jobs need a date cutoff as the first bind.
-          const params = job.key === "unbacked_pricing_rules" ? [] : [cutoffSql(days, now)]
+          // unbacked_pricing_rules and failed_order_logs have no cutoff
+          // parameter - their SQL is self-contained. All other jobs need a
+          // date cutoff as the first bind.
+          const params =
+            job.key === "unbacked_pricing_rules" || job.key === "failed_order_logs" ? [] : [cutoffSql(days, now)]
           const r = await d1Query(PREVIEW_SQL[job.key].sql, params, nativeDB)
           eligible = Number(r.results?.[0]?.n ?? 0)
         } catch {

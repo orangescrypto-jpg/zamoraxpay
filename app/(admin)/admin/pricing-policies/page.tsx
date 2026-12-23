@@ -1,4 +1,5 @@
 // app/(admin)/admin/pricing-policies/page.tsx
+// app/(admin)/admin/pricing-policies/page.tsx
 "use client"
 
 import { useEffect, useState } from "react"
@@ -44,6 +45,7 @@ const SERVICE_LABELS: Record<string, string> = {
   airtime: "Airtime",
   exam_pin: "Exam Pin",
   epin: "ePIN",
+  betting: "Betting",
 }
 
 // Basis points <-> percent for display. 500 basis points = 5%.

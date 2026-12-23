@@ -1,8 +1,17 @@
 // app/(dashboard)/dashboard/services/betting/page.tsx
+// app/(dashboard)/dashboard/services/betting/page.tsx
 // Phase 10 redesign: betting biller logo grid (BillerPicker) and a
 // provider-backed verified account name banner (mySubwallet betting
 // validation via our authenticated /api/verify/betting route) shown before
 // the PIN step. Amount chips added for quick amounts.
+//
+// The platform grid is now DYNAMIC: GET /api/vtu/betting/platforms unions
+// the platforms both providers' synced catalogs actually offer (mySubwallet
+// bettingBillerIds + ClubKonnect clubkonnectBettingCodes, deduped, only from
+// enabled providers), so a platform the checkout offers is always one at
+// least one provider can fulfil. FALLBACK_PLATFORMS below is the
+// loading-state fallback only — shown until the fetch answers (and kept if
+// it fails), never a substitute for an authoritative empty result.
 "use client"
 
 import { useEffect, useState } from "react"
@@ -14,7 +23,7 @@ import { PurchaseReviewDialog } from "@/components/dashboard/PurchaseReviewDialo
 import { BillerPicker } from "@/components/dashboard/BillerPicker"
 import { BadgeCheck, ShieldAlert } from "lucide-react"
 
-const PLATFORMS = ["Bet9ja", "SportyBet", "NairaBet", "BetKing", "1xBet"]
+const FALLBACK_PLATFORMS = ["Bet9ja", "SportyBet", "NairaBet", "BetKing", "1xBet"]
 
 interface BettingVerification {
   available: boolean
@@ -24,7 +33,13 @@ interface BettingVerification {
 }
 
 export default function BettingPage() {
-  const [platform, setPlatform] = useState(PLATFORMS[0])
+  const [platforms, setPlatforms] = useState<string[]>(FALLBACK_PLATFORMS)
+  // True once /api/vtu/betting/platforms has answered (success or failure).
+  // Only a successful EMPTY answer means "nothing is purchasable right now";
+  // a failed fetch keeps the fallback list so the page never dead-ends on a
+  // network hiccup.
+  const [platformsLoaded, setPlatformsLoaded] = useState(false)
+  const [platform, setPlatform] = useState(FALLBACK_PLATFORMS[0])
   const [accountId, setAccountId] = useState("")
   const [amount, setAmount] = useState("")
   const [pin, setPin] = useState("")
@@ -33,6 +48,84 @@ export default function BettingPage() {
   const [result, setResult] = useState<{ success: boolean; message: string } | null>(null)
   const [verification, setVerification] = useState<BettingVerification | null>(null)
   const [verifying, setVerifying] = useState(false)
+  // Live fee quote (same pattern as the electricity page): the admin-set
+  // convenience fee from pricing_policies' 'betting' row on top of the
+  // typed amount. Shown before the PIN step so the customer always sees
+  // the exact total the purchase will charge — a fee configured by the
+  // admin is never silently added on top of what the review shows.
+  const [quote, setQuote] = useState<{ amountKobo: number; convenienceFeeKobo: number; totalKobo: number } | null>(null)
+  const [quoteLoading, setQuoteLoading] = useState(false)
+
+  // Load the dynamic platform list on mount.
+  useEffect(() => {
+    let cancelled = false
+    async function loadPlatforms() {
+      try {
+        const supabase = createClient()
+        const { data: { session } } = await supabase.auth.getSession()
+        const res = await fetch("/api/vtu/betting/platforms", {
+          headers: { Authorization: `Bearer ${session?.access_token ?? ""}` },
+        })
+        if (!cancelled && res.ok) {
+          const data = await res.json()
+          if (Array.isArray(data.platforms)) {
+            if (data.platforms.length > 0) {
+              setPlatforms(data.platforms)
+              // Keep the customer's selection when it still exists; otherwise
+              // land on the first offered platform instead of a stale default.
+              setPlatform((prev) => (data.platforms.includes(prev) ? prev : data.platforms[0]))
+            }
+            // An empty list is recorded as-is: platformsLoaded + empty = the
+            // "nothing available" state below. The fallback list is NOT
+            // restored — those platforms are exactly what nobody offers.
+            setPlatformsLoaded(true)
+          }
+        }
+      } catch {
+        // Network hiccup: keep the fallback list, stay selectable.
+      } finally {
+        if (!cancelled) setPlatformsLoaded(true)
+      }
+    }
+    loadPlatforms()
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  // Debounced quote preview for the current amount + platform.
+  useEffect(() => {
+    let active = true
+    const amountKobo = Math.round(parseFloat(amount) * 100)
+    setQuote(null)
+    if (!amountKobo || amountKobo <= 0) {
+      setQuoteLoading(false)
+      return () => {
+        active = false
+      }
+    }
+    const handle = setTimeout(async () => {
+      if (active) setQuoteLoading(true)
+      try {
+        const supabase = createClient()
+        const { data: { session } } = await supabase.auth.getSession()
+        const res = await fetch("/api/vtu/quote", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${session?.access_token ?? ""}` },
+          body: JSON.stringify({ serviceType: "betting", networkOrBiller: platform, amountKobo }),
+        })
+        if (active && res.ok) setQuote(await res.json())
+      } catch {
+        // The preview is optional. The purchase endpoint validates the final charge.
+      } finally {
+        if (active) setQuoteLoading(false)
+      }
+    }, 400)
+    return () => {
+      active = false
+      clearTimeout(handle)
+    }
+  }, [amount, platform])
 
   // Provider-backed verification (Phase 5): mySubwallet's /api/verifybetting
   // through OUR authenticated route, debounced while typing. Optional.
@@ -111,14 +204,20 @@ export default function BettingPage() {
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
           <label className="mb-1 block text-sm font-medium text-secondary">Platform</label>
-          <BillerPicker
-            options={PLATFORMS.map((p) => ({ value: p, label: p }))}
-            value={platform}
-            onChange={setPlatform}
-            logoKind="betting"
-            columns={3}
-            ariaLabel="Betting platform"
-          />
+          {platformsLoaded && platforms.length === 0 ? (
+            <p className="rounded-md border border-amber-300 bg-amber-50 p-2.5 text-sm text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100">
+              No betting platforms are available right now. Please try again later.
+            </p>
+          ) : (
+            <BillerPicker
+              options={platforms.map((p) => ({ value: p, label: p }))}
+              value={platforms.includes(platform) ? platform : platforms[0] ?? ""}
+              onChange={setPlatform}
+              logoKind="betting"
+              columns={3}
+              ariaLabel="Betting platform"
+            />
+          )}
         </div>
 
         <div>
@@ -148,6 +247,27 @@ export default function BettingPage() {
           <label className="mb-1 block text-sm font-medium text-secondary">Amount (₦)</label>
           <input required type="number" value={amount} onChange={(e) => setAmount(e.target.value)} min={50}
             className="w-full rounded-md border border-border px-3 py-2 text-sm" />
+          {quoteLoading && (
+            <p className="mt-1 text-xs text-muted-foreground">Calculating total...</p>
+          )}
+          {!quoteLoading && quote && (
+            <div className="mt-2 space-y-1 rounded-md bg-muted/50 p-2 text-xs text-secondary">
+              <div className="flex justify-between">
+                <span>Amount</span>
+                <span>₦{(quote.amountKobo / 100).toLocaleString()}</span>
+              </div>
+              {quote.convenienceFeeKobo > 0 && (
+                <div className="flex justify-between">
+                  <span>Transaction fee</span>
+                  <span>₦{(quote.convenienceFeeKobo / 100).toLocaleString()}</span>
+                </div>
+              )}
+              <div className="flex justify-between border-t border-border/60 pt-1 font-semibold">
+                <span>Total to be charged</span>
+                <span>₦{(quote.totalKobo / 100).toLocaleString()}</span>
+              </div>
+            </div>
+          )}
           <AmountChips className="mt-3" value={amount} onSelect={(n) => setAmount(String(n))} />
         </div>
 
@@ -156,7 +276,7 @@ export default function BettingPage() {
           <PinKeypad value={pin} onChange={setPin} disabled={loading} />
         </div>
 
-        <button type="submit" disabled={loading}
+        <button type="submit" disabled={loading || (platformsLoaded && platforms.length === 0)}
           className="w-full rounded-md bg-primary py-2.5 text-sm font-medium text-primary-foreground disabled:opacity-50">
           {loading ? "Processing..." : "Fund wallet"}
         </button>
@@ -170,6 +290,11 @@ export default function BettingPage() {
           { label: "Account ID", value: accountId.trim() },
           { label: "Account name", value: verification?.available && verification.verified && verification.name ? verification.name : "Not verified" },
           { label: "Amount", value: amount.trim() ? `₦${Number(amount).toLocaleString()}` : "Not provided" },
+          // Only shown when the quote is for the amount currently typed — a
+          // stale quote never misstates the total the customer confirms.
+          ...(quote && quote.amountKobo === Math.round(Number(amount) * 100)
+            ? [{ label: "Estimated total", value: `₦${(quote.totalKobo / 100).toLocaleString()}` }]
+            : []),
         ]}
         confirmLabel="Fund wallet"
         loading={loading}

@@ -1,4 +1,5 @@
 // src/services/vtuRouter.ts
+// src/services/vtuRouter.ts
 // Service abstraction layer — the neutral VTU fallback router.
 //
 // This is the piece that fulfills "don't hardcode any VTU API." It:
@@ -30,6 +31,8 @@
 import { getVtuAdapter } from "@/src/services/providers/vtu/registry"
 import { getActiveVtuProviders, getVtuProviderCredentials } from "@/src/services/config"
 import { getLivePlanProviderOptions } from "@/src/services/providerPlanMappings"
+import { resolveBettingId } from "@/src/services/providers/vtu/mysubwallet"
+import { resolveClubkonnectBettingCode } from "@/src/services/providers/vtu/clubkonnect"
 import type { VtuPurchaseRequest, VtuPurchaseResult, VtuDeliveredData } from "@/src/services/providers/vtu/types"
 
 const SERVICE_LABEL: Record<string, string> = {
@@ -118,6 +121,41 @@ interface RouteCandidate {
 // "which body" field rather than a plan field.
 const EXAM_PIN_NETWORK_OVERRIDE_PROVIDERS = new Set(["pairgate", "vtugate", "inlomax", "mysubwallet"])
 
+// Providers whose plan codes are PROVIDER-SPECIFIC (their own numeric IDs)
+// and therefore must NEVER be appended to the unmapped-fallback list below
+// — the fallback sends our shared planCode unchanged, which assumes plan
+// codes are interchangeable across providers, and for these provider/service
+// pairs that assumption is false, producing a guaranteed-reject call (the
+// "INVALID_DATAPLAN" symptom: a customer's unmapped data plan would debit,
+// get rejected by ClubKonnect, refund, and only then try the provider that
+// could actually serve it). Case by case, confirmed against each adapter's
+// purchase endpoint:
+//   - clubkonnect data:    APIDatabundleV1.asp DataPlan takes ClubKonnect's
+//     own numeric PRODUCT_ID (synced by syncClubkonnectDataPlans) — our
+//     slug ("1gb-7day-cg") is never a valid DataPlan.
+//   - clubkonnect cable:   APICableTVV1.asp Package takes their numeric
+//     PACKAGE_ID (synced by syncClubkonnectCablePlans) — same mismatch.
+//   - clubkonnect exam_pin: APIWAECV1/APIJAMBV1 ExamType takes their
+//     PRODUCT_CODE ("waecdirect", "de", ...) (synced by
+//     syncClubkonnectExamPinPrices) — our logical "registration"/
+//     "result_checker" is never a valid ExamType.
+//   KEPT on the fallback (codes genuinely shared): clubkonnect epin —
+//   APIEPINV1 Value is the face value itself ("100"/"200"/"500", the same
+//   denomination our planCode carries, and syncClubkonnectEpinPrices stores
+//   providerPlanId = planCode); clubkonnect electricity — meter type is the
+//   universal "prepaid"/"postpaid" every adapter reads from req.meterType/
+//   planCode. Every OTHER provider stays on the fallback exactly as before,
+//   for every service: their adapters either share our codes today or fail
+//   with their own clean "not mapped — run the plan sync" message.
+// A plan WITH an explicit provider_plan_mappings row is unaffected: it
+// routes through the mapped branch above, which substitutes the provider's
+// own plan ID before the adapter is called.
+const PROVIDER_SPECIFIC_PLAN_CODE_PROVIDERS: Record<string, Set<string>> = {
+  data: new Set(["clubkonnect"]),
+  cable: new Set(["clubkonnect"]),
+  exam_pin: new Set(["clubkonnect"]),
+}
+
 async function resolveCandidates(req: VtuPurchaseRequest, nativeDB?: any): Promise<RouteCandidate[]> {
   const activeProviders = await getActiveVtuProviders(req.serviceType, nativeDB)
 
@@ -152,9 +190,17 @@ async function resolveCandidates(req: VtuPurchaseRequest, nativeDB?: any): Promi
       // enabled provider NOT covered by a mapping is appended after,
       // in admin priority order, as a last-resort fallback using our
       // own planCode (best-effort — may not match that provider's
-      // actual plan ID, but better than not trying at all).
+      // actual plan ID, but better than not trying at all). Providers
+      // in PROVIDER_SPECIFIC_PLAN_CODE_PROVIDERS for this service are
+      // excluded: their plan codes are provider-specific, so the
+      // shared-code fallback is guaranteed to be rejected (see the map's
+      // comment — the INVALID_DATAPLAN symptom) and trying it would only
+      // debit-refund-retry for nothing.
       const mappedKeys = new Set(enabledOptions.map((o) => o.providerKey))
-      const unmapped = activeProviders.filter((p) => !mappedKeys.has(p.providerKey))
+      const providerSpecific = PROVIDER_SPECIFIC_PLAN_CODE_PROVIDERS[req.serviceType]
+      const unmapped = activeProviders.filter(
+        (p) => !mappedKeys.has(p.providerKey) && !providerSpecific?.has(p.providerKey),
+      )
 
       return [
         ...enabledOptions.map((o) => {
@@ -178,8 +224,48 @@ async function resolveCandidates(req: VtuPurchaseRequest, nativeDB?: any): Promi
   }
 
   // No plan mappings apply — fall back to the admin's configured
-  // priority order, unchanged from prior behavior.
-  return activeProviders.map((p) => ({ providerKey: p.providerKey }))
+  // priority order, unchanged from prior behavior. Plan-coded services
+  // still skip provider-specific-plan-code providers (see the map above):
+  // with NO mapping at all, our shared code is equally invalid for them,
+  // so trying is the same guaranteed reject as the partial-coverage case.
+  // Non-plan-coded services (airtime, betting, electricity, ...) have no
+  // entry in the map and are filtered exactly as before.
+  const providerSpecific = PROVIDER_SPECIFIC_PLAN_CODE_PROVIDERS[req.serviceType]
+  return activeProviders
+    .filter((p) => !providerSpecific?.has(p.providerKey))
+    .map((p) => ({ providerKey: p.providerKey }))
+}
+
+// Betting has no planCode, so the per-plan mapping logic data/cable use
+// doesn't apply — instead, "does this provider actually offer the platform
+// the customer picked?" is answered from each provider's own synced betting
+// catalog (the same resolver the adapter will call at purchase time).
+//   true  = catalog synced and contains the platform — safe to try.
+//   false = catalog synced and does NOT contain it — the provider is
+//           guaranteed to reject; skip before calling (mirrors the
+//           per-plan mapping skip for data/cable, keyed by platform name
+//           instead of plan code) so we never waste a provider call,
+//           never debit-refund against a provider that could never serve
+//           the order, and the attempts log says "skipped: platform not
+//           offered" instead of a cryptic provider error.
+//   null  = the provider supports betting but its catalog hasn't been
+//           synced (no credentials map at all) — nothing to check, so the
+//           candidate stays in and the adapter produces its own clear
+//           "run the sync" message, same best-effort treatment as an
+//           unmapped data plan.
+function bettingPlatformOffered(
+  providerKey: string,
+  req: VtuPurchaseRequest,
+  credentials: Record<string, string>,
+): boolean | null {
+  switch (providerKey) {
+    case "mysubwallet":
+      return credentials.bettingBillerIds ? resolveBettingId(req, credentials) != null : null
+    case "clubkonnect":
+      return credentials.clubkonnectBettingCodes ? resolveClubkonnectBettingCode(req, credentials) != null : null
+    default:
+      return null
+  }
 }
 
 export async function executeVtuPurchase(
@@ -214,6 +300,25 @@ export async function executeVtuPurchase(
     }
 
     const credentials = await getVtuProviderCredentials(candidate.providerKey, nativeDB)
+
+    // Betting: skip providers whose synced betting catalog doesn't contain
+    // the requested platform BEFORE calling them — a guaranteed rejection
+    // would otherwise cost a provider round-trip (and, on some providers, a
+    // real wallet debit-and-refund cycle) on the way to the provider that
+    // can actually fulfil it. See bettingPlatformOffered above.
+    if (req.serviceType === "betting") {
+      const offered = bettingPlatformOffered(candidate.providerKey, req, credentials)
+      if (offered === false) {
+        attempts.push({
+          providerKey: candidate.providerKey,
+          success: false,
+          message: `Skipped: this provider does not offer ${req.networkOrBiller}.`,
+          attemptedAt: new Date().toISOString(),
+        })
+        continue
+      }
+    }
+
     const candidateReq: VtuPurchaseRequest = {
       ...req,
       ...(candidate.planCodeOverride ? { planCode: candidate.planCodeOverride } : {}),

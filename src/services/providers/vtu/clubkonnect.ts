@@ -1,4 +1,5 @@
 // src/services/providers/vtu/clubkonnect.ts
+// src/services/providers/vtu/clubkonnect.ts
 // ClubKonnect (Nellobyte Systems) adapter — implements IVtuProviderAdapter.
 //
 // Verified against live docs: https://www.clubkonnect.com/APIDocs.asp
@@ -90,6 +91,35 @@ async function getJson(url: string): Promise<any> {
 
 function isReceived(json: any): boolean {
   return json?.status === "ORDER_RECEIVED" || json?.statuscode === "100" || json?.statuscode === 100
+}
+
+// Betting biller display name ("Bet9ja", "SportyBet", ...) -> ClubKonnect's
+// BettingCompany code (e.g. "BET9JA", "prd-sporty-bet"), synced from the
+// no-auth GET /APIBettingTypeV2.asp catalog into
+// credentials.clubkonnectBettingCodes (see syncClubkonnectBetting in
+// providerPlanSync.ts). Same normalization contract as mysubwallet.ts's
+// resolveBettingId: lowercase letters+digits only, so "Sporty Bet" (their
+// catalog's own name) and "SportyBet" (the UI label) land on the same key.
+// Exported for vtuRouter.ts's betting platform-aware candidate skip.
+export function resolveClubkonnectBettingCode(
+  req: VtuPurchaseRequest,
+  credentials: VtuProviderCredentials,
+): string | null {
+  const raw = credentials.clubkonnectBettingCodes
+  if (!raw) return null
+  try {
+    const map = JSON.parse(raw) as Record<string, string | number>
+    const key = String(req.networkOrBiller ?? "").trim().toLowerCase().replace(/[^a-z0-9]/g, "")
+    // Try the exact lowercase-compressed key first, then any stored key whose
+    // compressed form matches (sync stores keys under their display names).
+    if (map[key] != null) return String(map[key])
+    for (const [storedName, code] of Object.entries(map)) {
+      if (storedName.toLowerCase().replace(/[^a-z0-9]/g, "") === key) return String(code)
+    }
+    return null
+  } catch {
+    return null
+  }
 }
 
 function extractElectricityData(json: any): VtuDeliveredData | undefined {
@@ -202,9 +232,21 @@ export const clubkonnectAdapter: IVtuProviderAdapter = {
           break
         }
         case "betting": {
+          // BettingCompany must be one of ClubKonnect's own catalog codes
+          // ("BET9JA", "prd-sporty-bet", ...) from APIBettingTypeV2.asp —
+          // the raw display name the checkout page sent would be rejected.
+          // An unmapped platform fails HERE with a clear message instead of
+          // a raw provider error, so the router falls through cleanly.
+          const bettingCompany = resolveClubkonnectBettingCode(req, credentials)
+          if (bettingCompany == null) {
+            return {
+              success: false,
+              message: `ClubKonnect does not offer ${req.networkOrBiller} (or betting billers not synced).`,
+            }
+          }
           url = buildUrl(baseUrl, "/APIBettingV1.asp", {
             ...auth,
-            BettingCompany: req.networkOrBiller,
+            BettingCompany: bettingCompany,
             CustomerID: req.recipient,
             Amount: req.amountKobo / 100,
             RequestID: requestId,

@@ -66,16 +66,18 @@ export function mySubwalletNetworkId(networkOrBiller: string): number | undefine
   return NETWORK_IDS[String(networkOrBiller ?? "").trim().toLowerCase()]
 }
 
-// Phone must reach mySubwallet in the international "234XXXXXXXXXX" format
-// (their docs examples use it). normalizeNgPhone() elsewhere in this codebase
-// produces the LOCAL 0-prefixed shape, so convert from that here rather than
-// duplicating prefix rules: accept either 0-prefixed local, +234/234
-// international, or an already-234 value.
+// Phone must reach mySubwallet in the LOCAL 11-digit "0XXXXXXXXXX" format.
+// (Their docs/OpenAPI examples show "234XXXXXXXXXX", but the live /api/topup
+// and /api/data endpoints currently reject that with "The phone must be 11
+// digits" - confirmed against production, December 2026. So we normalize to
+// the local 0-prefixed shape here instead, regardless of what the docs say.
+// Accepts 0-prefixed local, +234/234 international, or a bare 10-digit
+// subscriber number, and always returns the 11-digit local form.)
 export function toMySubwalletPhone(raw: string): string | null {
   const digits = String(raw ?? "").replace(/\D/g, "")
-  if (digits.startsWith("234")) return digits
-  if (digits.startsWith("0") && digits.length === 11) return `234${digits.slice(1)}`
-  if (digits.length === 10 && /^[789]/.test(digits)) return `234${digits}`
+  if (digits.startsWith("234") && digits.length === 13) return `0${digits.slice(3)}`
+  if (digits.startsWith("0") && digits.length === 11) return digits
+  if (digits.length === 10 && /^[789]/.test(digits)) return `0${digits}`
   return null
 }
 

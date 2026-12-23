@@ -1,4 +1,5 @@
 // src/services/providers/vtu/mysubwallet.ts
+// src/services/providers/vtu/mysubwallet.ts
 // mySubwallet VTU adapter - implements IVtuProviderAdapter.
 //
 // Docs: https://docs.mysubwallet.ng (llms.txt index; append .md to any page)
@@ -124,8 +125,10 @@ function resolveCableProviderId(req: VtuPurchaseRequest, credentials: VtuProvide
 
 // Betting biller display name ("Bet9ja", "MSport", ...) -> mySubwallet's
 // betting_id, synced from GET /api/betting-billers into
-// credentials.bettingBillerIds.
-function resolveBettingId(req: VtuPurchaseRequest, credentials: VtuProviderCredentials): string | null {
+// credentials.bettingBillerIds. Exported for vtuRouter.ts's betting
+// platform-aware candidate skip (same function the adapter and the
+// /api/verify/betting flow use).
+export function resolveBettingId(req: VtuPurchaseRequest, credentials: VtuProviderCredentials): string | null {
   const raw = credentials.bettingBillerIds
   if (!raw) return null
   try {

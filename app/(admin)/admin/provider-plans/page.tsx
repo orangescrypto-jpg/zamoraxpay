@@ -1,4 +1,5 @@
 // app/(admin)/admin/provider-plans/page.tsx
+// app/(admin)/admin/provider-plans/page.tsx
 "use client"
 
 import { useEffect, useState } from "react"
@@ -93,6 +94,7 @@ export default function ProviderPlanMappingsPage() {
     | "clubkonnect-cable"
     | "clubkonnect-exam-pin"
     | "clubkonnect-epin"
+    | "clubkonnect-betting"
     | "vtung-epin"
     | "cheapdatahub-exam-pin"
     | "inlomax"
@@ -102,7 +104,7 @@ export default function ProviderPlanMappingsPage() {
   const [syncResults, setSyncResults] = useState<
     Record<
       SyncKey,
-      { fetched?: number; created?: number; updated?: number; skipped?: number; deleted?: number; error?: string; cableProviderIdsSynced?: number; discoIdsSynced?: number; bettingBillerIdsSynced?: number; airtimeNetworkIdsSynced?: number; examPinTypeNote?: string; esimCountries?: number; esimGlobalPackages?: number; esimError?: string } | null
+      { fetched?: number; created?: number; updated?: number; skipped?: number; deleted?: number; error?: string; cableProviderIdsSynced?: number; discoIdsSynced?: number; bettingBillerIdsSynced?: number; airtimeNetworkIdsSynced?: number; examPinTypeNote?: string; esimCountries?: number; esimGlobalPackages?: number; esimError?: string; bettingCodesSynced?: number } | null
     >
   >({
     clubkonnect: null,
@@ -114,6 +116,7 @@ export default function ProviderPlanMappingsPage() {
     "clubkonnect-cable": null,
     "clubkonnect-exam-pin": null,
     "clubkonnect-epin": null,
+    "clubkonnect-betting": null,
     "vtung-epin": null,
     "cheapdatahub-exam-pin": null,
     inlomax: null,
@@ -871,6 +874,43 @@ export default function ProviderPlanMappingsPage() {
                   {syncResults["clubkonnect-epin"]!.created} new, {syncResults["clubkonnect-epin"]!.updated} updated
                   {syncResults["clubkonnect-epin"]!.skipped ? `, ${syncResults["clubkonnect-epin"]!.skipped} skipped` : ""}
                   {syncResults["clubkonnect-epin"]!.deleted ? `, ${syncResults["clubkonnect-epin"]!.deleted} removed` : ""}.
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="rounded-lg border border-border bg-white p-4">
+          <h2 className="mb-1 font-heading font-semibold text-secondary-text">Sync live plans - ClubKonnect (Betting)</h2>
+          <p className="mb-3 text-xs text-muted-foreground">
+            Pulls ClubKonnect&apos;s live betting company list (via APIBettingTypeV2) and stores the code map the
+            betting adapter needs — display name to BettingCompany code (e.g. &quot;Sporty Bet&quot; to
+            &quot;prd-sporty-bet&quot;) — on the ClubKonnect provider row. Betting is a flexible-amount service with
+            no per-plan prices, so nothing is written to the mappings below or to Pricing Rules; only the code map.
+            Run it once (and after ClubKonnect changes its catalog) so betting purchases and the customer-facing
+            platform list include ClubKonnect&apos;s platforms. Uses the UserID saved on the Providers page.
+          </p>
+          <button
+            onClick={() => syncProvider("clubkonnect-betting")}
+            disabled={syncingProvider === "clubkonnect-betting"}
+            className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50"
+          >
+            {syncingProvider === "clubkonnect-betting" ? "Syncing..." : "Sync from ClubKonnect (Betting)"}
+          </button>
+
+          {syncResults["clubkonnect-betting"] && (
+            <div className="mt-4 rounded-md bg-muted/40 p-3 text-sm">
+              {syncResults["clubkonnect-betting"]!.error ? (
+                <p className="text-destructive">{syncResults["clubkonnect-betting"]!.error}</p>
+              ) : (
+                <p className="font-medium text-secondary-text">
+                  Fetched {syncResults["clubkonnect-betting"]!.fetched} betting companies -{" "}
+                  {syncResults["clubkonnect-betting"]!.bettingCodesSynced ?? 0} code
+                  {(syncResults["clubkonnect-betting"]!.bettingCodesSynced ?? 0) === 1 ? "" : "s"} stored
+                  {syncResults["clubkonnect-betting"]!.skipped
+                    ? `, ${syncResults["clubkonnect-betting"]!.skipped} skipped`
+                    : ""}
+                  .
                 </p>
               )}
             </div>

@@ -1,4 +1,5 @@
 // src/services/providerPlanSync.ts
+// src/services/providerPlanSync.ts
 // Pulls ClubKonnect's live, no-auth plan/price list endpoints and
 // upserts them into provider_plan_mappings, so an admin never has to
 // hand-type plan IDs and wholesale costs for this provider — same
@@ -35,6 +36,13 @@
 // unlike electricity, which really has no per-item catalog at all
 // (just a flat percentage off whatever amount the customer requests),
 // so electricity remains configured manually via pricing_rules.
+//
+// Betting has a no-auth catalog endpoint too (APIBettingTypeV2.asp) —
+// but it lists betting COMPANIES, not priced plans (betting funding is
+// a flexible amount with a flat 0.05% provider discount), so
+// syncClubkonnectBetting below writes the display-name -> code map the
+// purchase adapter needs (credentials.clubkonnectBettingCodes) instead
+// of provider_plan_mappings rows.
 
 import { fetchWithRetry } from "@/lib/fetch-with-retry"
 import {
@@ -828,6 +836,112 @@ export async function syncVtungEpinPrices(
   const deleted = await prunePlanMappings("epin", "vtung", keptKeys, nativeDB)
 
   return { fetched: EPIN_NETWORKS.length * EPIN_FACE_VALUES_NAIRA.length, created, updated, skipped, deleted }
+}
+
+// ClubKonnect betting company catalog sync.
+//
+// GET /APIBettingTypeV2.asp is a genuine no-auth (UserID-only) catalog
+// endpoint — confirmed LIVE against the real response, not assumed from
+// docs. The actual shape is:
+//   { "BETTING_COMPANY": [ { "PRODUCT_CODE": "prd-sporty-bet",
+//     "PRODUCT_NAME": "Sporty Bet", "DISCOUNT_AMOUNT": "0.9995",
+//     "DISCOUNT": "0.05%", "MINAMOUNT": 100, "MAXAMOUNT": 5000 }, ... ] }
+// — the same PRODUCT_CODE/PRODUCT_NAME vocabulary the WAEC/JAMB catalog
+// endpoints use, NOT the BettingCompanyID/BettingCompanyName pair an
+// earlier read of the docs guessed (those fields do not exist in the
+// live response; aliases are still accepted defensively below in case a
+// future doc revision renames them).
+//
+// Betting is a flexible-amount service: there is no per-plan price list
+// (just a flat 0.05% provider discount) and no planCode, so unlike
+// data/cable/exam_pin this sync writes NO provider_plan_mappings rows
+// and nothing to reconcile into pricing_rules. What the purchase adapter
+// actually needs is the display-name -> BettingCompany-code map
+// (e.g. "Sporty Bet" -> "prd-sporty-bet", "Bet9ja" -> "BET9JA"), stored
+// as credentials.clubkonnectBettingCodes on the clubkonnect provider row
+// (merged via updateVtuProviderConfig, never touching the admin's
+// UserID/APIKey/baseUrl) — the same pattern as mySubwallet's
+// bettingBillerIds / resolveBettingId(). resolveClubkonnectBettingCode()
+// in clubkonnect.ts matches keys case-insensitively with punctuation
+// stripped, so "Sporty Bet" (their catalog name) and "SportyBet" (the
+// UI label) land on the same lookup key.
+//
+// Also noted live (surfaced here for the admin, not enforced in code —
+// mySubwallet has no such cap and remains the fallback for amounts
+// outside it): ClubKonnect rejects betting funding outside
+// MINAMOUNT 100 / MAXAMOUNT 5000 naira per transaction.
+export interface ClubkonnectBettingSyncResult extends PlanSyncResult {
+  // How many display-name -> BettingCompany-code entries were written to
+  // credentials.clubkonnectBettingCodes. Not part of created/updated
+  // since those count provider_plan_mappings rows, and betting writes none.
+  bettingCodesSynced?: number
+}
+
+export async function syncClubkonnectBetting(
+  adminUserId: string,
+  credentials: { userId?: string; baseUrl?: string } = {},
+  nativeDB?: any,
+): Promise<ClubkonnectBettingSyncResult> {
+  const baseUrl = credentials.baseUrl || process.env.CLUBKONNECT_BASE_URL || "https://www.nellobytesystems.com"
+  const userId = credentials.userId || process.env.CLUBKONNECT_USERID || ""
+
+  const res = await fetchWithRetry(
+    `${baseUrl}/APIBettingTypeV2.asp?UserID=${encodeURIComponent(userId)}`,
+    { method: "GET" },
+    { retries: 2, timeoutMs: 15_000, retryUnsafe: false },
+  )
+  const json = await parseJsonOrThrow(res, "ClubKonnect", "APIBettingTypeV2")
+
+  // Live shape is { BETTING_COMPANY: [...] }; accept a bare top-level
+  // array and the guessed BettingCompanies key defensively.
+  const companies: any[] = Array.isArray(json?.BETTING_COMPANY)
+    ? json.BETTING_COMPANY
+    : Array.isArray(json?.BettingCompanies)
+      ? json.BettingCompanies
+      : Array.isArray(json)
+        ? json
+        : []
+
+  let fetched = 0
+  let skipped = 0
+  const bettingCodes: Record<string, string> = {}
+  for (const company of companies) {
+    fetched++
+    const code = String(company?.PRODUCT_CODE ?? company?.BettingCompanyID ?? company?.BettingCompanyId ?? "")
+    const name = String(company?.PRODUCT_NAME ?? company?.BettingCompanyName ?? company?.BettingCompany ?? "")
+    if (!code || !name) {
+      skipped++
+      continue
+    }
+    // Keyed by the display name exactly as their catalog spells it; the
+    // adapter's punctuation-stripped, case-insensitive match does the rest.
+    bettingCodes[name] = code
+  }
+
+  // Same merge-and-never-wipe convention as syncMySubwalletPlans's
+  // credential maps: an empty/failed catalog writes nothing rather than
+  // clearing what a previous sync stored. Stale codes for companies
+  // ClubKonnect has since dropped stay behind on re-sync — harmless
+  // (resolving one would only fail at purchase time and fall through to
+  // the next provider), and the next full re-sync after they reappear
+  // refreshes them.
+  if (Object.keys(bettingCodes).length > 0) {
+    await updateVtuProviderConfig(
+      "clubkonnect",
+      { credentials: { clubkonnectBettingCodes: JSON.stringify(bettingCodes) } },
+      adminUserId,
+      nativeDB,
+    )
+  }
+
+  return {
+    fetched,
+    created: 0,
+    updated: 0,
+    skipped,
+    deleted: 0,
+    bettingCodesSynced: Object.keys(bettingCodes).length,
+  }
 }
 
 // --- CheapDataHub ---------------------------------------------------

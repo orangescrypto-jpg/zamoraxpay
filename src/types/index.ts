@@ -24,6 +24,8 @@ export interface RegisterData {
   referredByCode?: string
   /** Coarse, non-identifying device signal — see app/(auth)/signup/page.tsx. */
   deviceHash?: string
+  /** Cloudflare Turnstile token from the signup form — see lib/turnstile.ts. */
+  turnstileToken?: string
 }
 
 export interface Wallet {

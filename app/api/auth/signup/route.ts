@@ -46,7 +46,7 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const { phone, email, password, fullName, referredByCode } = await req.json()
+    const { phone, email, password, fullName, referredByCode, deviceHash } = await req.json()
 
     if (!email || !phone || !password || !fullName) {
       return NextResponse.json({ error: "Email, phone, password, and full name are required" }, { status: 400 })
@@ -54,6 +54,13 @@ export async function POST(req: NextRequest) {
     if (password.length < 8) {
       return NextResponse.json({ error: "Password must be at least 8 characters" }, { status: 400 })
     }
+
+    // Best-effort fraud signals, never a blocker. Nigerian mobile/NAT
+    // networks legitimately share IPs across unrelated people, so this
+    // is only ever used to FLAG a likely duplicate for an admin to
+    // review (see admin/users list), never to reject the signup.
+    const signupIp = req.headers.get("cf-connecting-ip") ?? req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? null
+    const signupDeviceHash = typeof deviceHash === "string" && deviceHash ? deviceHash.slice(0, 128) : null
 
     const supabase = createServiceRoleClient()
 
@@ -103,11 +110,24 @@ export async function POST(req: NextRequest) {
       referredByUserId = referrer.results?.[0]?.id ?? null
     }
 
+    // Flag only — see signupIp/signupDeviceHash comment above. A hit here
+    // never blocks signup; it just means awardSignupBonus is skipped and
+    // the admin users list shows a "possible duplicate" badge so a human
+    // decides whether to suspend the account.
+    let isLikelyDuplicateSignup = false
+    if (signupIp || signupDeviceHash) {
+      const dupeCheck = await d1Query(
+        "SELECT id FROM users WHERE (signup_ip = ? AND ? IS NOT NULL) OR (signup_device_hash = ? AND ? IS NOT NULL) LIMIT 1",
+        [signupIp, signupIp, signupDeviceHash, signupDeviceHash],
+      )
+      isLikelyDuplicateSignup = !!dupeCheck.results?.length
+    }
+
     try {
       await d1Query(
-        `INSERT INTO users (id, phone, email, full_name, tier, status, referral_code, referred_by_user_id)
-         VALUES (?, ?, ?, ?, 'retail', 'active', ?, ?)`,
-        [uid, phone, email, fullName, referralCode, referredByUserId],
+        `INSERT INTO users (id, phone, email, full_name, tier, status, referral_code, referred_by_user_id, signup_ip, signup_device_hash)
+         VALUES (?, ?, ?, ?, 'retail', 'active', ?, ?, ?, ?)`,
+        [uid, phone, email, fullName, referralCode, referredByUserId, signupIp, signupDeviceHash],
       )
 
       await d1Query("INSERT INTO wallets (id, user_id, balance_kobo) VALUES (?, ?, 0)", [randomUUID(), uid])
@@ -117,9 +137,14 @@ export async function POST(req: NextRequest) {
       // creditWallet is idempotent on its own reference, so this is also
       // safe to leave as fire-and-forget without risking a double credit
       // if something upstream ever retries this whole request.
-      await awardSignupBonus(uid).catch((err: unknown) =>
-        console.error("[signup] Signup bonus award failed:", err),
-      )
+      // Skipped (not blocked) for a likely-duplicate signup - the account
+      // still works, it just doesn't farm another signup bonus until an
+      // admin reviews it and clears the flag.
+      if (!isLikelyDuplicateSignup) {
+        await awardSignupBonus(uid).catch((err: unknown) =>
+          console.error("[signup] Signup bonus award failed:", err),
+        )
+      }
 
       if (referredByUserId) {
         await d1Query(

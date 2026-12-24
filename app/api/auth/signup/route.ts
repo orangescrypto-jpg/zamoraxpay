@@ -15,6 +15,13 @@
 
 import { NextRequest, NextResponse } from "next/server"
 import { randomUUID } from "crypto"
+
+// This route reads the "new_user_registration" feature flag live from D1
+// on every request. Without forcing it dynamic, Cloudflare/Next can cache
+// an earlier response (e.g. the "registrations are closed" error) and
+// keep serving it even after an admin flips the flag back on.
+export const dynamic = "force-dynamic"
+export const revalidate = 0
 import { createServiceRoleClient } from "@/src/services/providers/supabase/server"
 import { d1Query } from "@/lib/d1"
 import { sendWelcomeEmail } from "@/src/services/email"

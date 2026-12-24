@@ -32,6 +32,77 @@ function generateReferralCode(): string {
   return "ZP" + Math.random().toString(36).slice(2, 8).toUpperCase()
 }
 
+// Splits "sapturup19@gmail.com" into { stem: "sapturup", suffix: "19" } so
+// batch-created accounts like sapturupa3 / sapturup0 / sapturup15 /
+// sapturup19 are recognisable as the same stem with a changing numeric
+// tail. Returns null when the local part has no trailing digits to vary
+// (an ordinary email never matches anything in that case).
+function splitEmailStem(email: string): { stem: string; domain: string } | null {
+  const [local, domain] = email.toLowerCase().split("@")
+  if (!local || !domain) return null
+  const match = local.match(/^(.*?)(\d+)$/)
+  if (!match) return null
+  return { stem: match[1], domain }
+}
+
+export interface SignupPatternHit {
+  reason: "sequential_phone" | "sequential_email"
+  detail: string
+}
+
+// Best-effort pattern detector, same spirit as the IP/device check above:
+// never blocks signup, only raises a fraud_flags row (see
+// app/api/admin/fraud/route.ts) for a human to review. Looks for the
+// exact batch-signup pattern seen in practice: a cluster of phone numbers
+// whose last few digits are close together, or a cluster of emails that
+// share everything except a trailing number (sapturup0@, sapturup15@,
+// sapturup19@gmail.com).
+async function detectSignupPatterns(phone: string, email: string): Promise<SignupPatternHit[]> {
+  const hits: SignupPatternHit[] = []
+
+  // Sequential phone: compare this number's last 4 digits, as an integer,
+  // against every OTHER phone sharing the same 7-digit prefix (so this
+  // only ever compares within the same carrier block, never across
+  // unrelated prefixes). A hit means at least PHONE_CLUSTER_SIZE numbers
+  // in that block (including this new one) sit within PHONE_GAP of each
+  // other - e.g. ...0221, ...0223, ...0226, ...0229 are all within 8 of
+  // each other, which a handful of organic signups on the same network
+  // essentially never produces by chance.
+  const PHONE_CLUSTER_SIZE = 3
+  const PHONE_GAP = 10
+  const digits = phone.replace(/\D/g, "")
+  if (digits.length >= 7) {
+    const prefix = digits.slice(0, -4)
+    const tail = Number(digits.slice(-4))
+    if (!Number.isNaN(tail)) {
+      const siblings = await d1Query("SELECT phone FROM users WHERE phone LIKE ?", [`${prefix}%`])
+      const tails = (siblings.results ?? [])
+        .map((r: any) => Number(String(r.phone).replace(/\D/g, "").slice(-4)))
+        .filter((n: number) => !Number.isNaN(n))
+      const clusterSize = tails.filter((n: number) => Math.abs(n - tail) <= PHONE_GAP).length + 1 // +1 for this signup
+      if (clusterSize >= PHONE_CLUSTER_SIZE) {
+        hits.push({ reason: "sequential_phone", detail: `${clusterSize} phone numbers within ${PHONE_GAP} of each other in the ${prefix}xxxx block` })
+      }
+    }
+  }
+
+  // Sequential email: same local-part stem (everything before a trailing
+  // number) and same domain, shared by at least EMAIL_CLUSTER_SIZE
+  // accounts including this one - e.g. sapturup0 / sapturup15 / sapturup19.
+  const EMAIL_CLUSTER_SIZE = 3
+  const parsed = splitEmailStem(email)
+  if (parsed) {
+    const siblings = await d1Query("SELECT email FROM users WHERE email LIKE ?", [`${parsed.stem}%@${parsed.domain}`])
+    const matching = (siblings.results ?? []).filter((r: any) => splitEmailStem(String(r.email))?.stem === parsed.stem)
+    const clusterSize = matching.length + 1 // +1 for this signup
+    if (clusterSize >= EMAIL_CLUSTER_SIZE) {
+      hits.push({ reason: "sequential_email", detail: `${clusterSize} emails sharing the "${parsed.stem}" stem on ${parsed.domain}` })
+    }
+  }
+
+  return hits
+}
+
 export async function POST(req: NextRequest) {
   // Admin-controlled on/off switch (Admin > Feature Flags >
   // "New User Registration", key: new_user_registration). Seeded ON
@@ -114,13 +185,31 @@ export async function POST(req: NextRequest) {
     // never blocks signup; it just means awardSignupBonus is skipped and
     // the admin users list shows a "possible duplicate" badge so a human
     // decides whether to suspend the account.
+    //
+    // A device-hash match alone is enough — two unrelated people do not
+    // innocently share a browser's localStorage. An IP match alone is
+    // NOT enough on its own: Nigerian mobile/NAT networks (CGNAT) and
+    // shared offices/households legitimately put multiple unrelated
+    // customers behind the same IP, which would otherwise flag innocent
+    // people. So an IP-only match only counts once that IP already has
+    // IP_DUPE_THRESHOLD or more existing accounts — occasional sharing
+    // stays under the threshold; a fraud ring farming the same network
+    // crosses it.
+    const IP_DUPE_THRESHOLD = 3
     let isLikelyDuplicateSignup = false
-    if (signupIp || signupDeviceHash) {
-      const dupeCheck = await d1Query(
-        "SELECT id FROM users WHERE (signup_ip = ? AND ? IS NOT NULL) OR (signup_device_hash = ? AND ? IS NOT NULL) LIMIT 1",
-        [signupIp, signupIp, signupDeviceHash, signupDeviceHash],
+    if (signupDeviceHash) {
+      const deviceMatch = await d1Query(
+        "SELECT id FROM users WHERE signup_device_hash = ? LIMIT 1",
+        [signupDeviceHash],
       )
-      isLikelyDuplicateSignup = !!dupeCheck.results?.length
+      isLikelyDuplicateSignup = !!deviceMatch.results?.length
+    }
+    if (!isLikelyDuplicateSignup && signupIp) {
+      const ipCount = await d1Query(
+        "SELECT COUNT(*) AS n FROM users WHERE signup_ip = ?",
+        [signupIp],
+      )
+      isLikelyDuplicateSignup = Number((ipCount.results?.[0] as any)?.n ?? 0) >= IP_DUPE_THRESHOLD
     }
 
     try {
@@ -132,15 +221,35 @@ export async function POST(req: NextRequest) {
 
       await d1Query("INSERT INTO wallets (id, user_id, balance_kobo) VALUES (?, ?, 0)", [randomUUID(), uid])
 
+      // Best-effort — a pattern-detection hiccup should never fail the
+      // whole signup. Only runs against the number/email just inserted,
+      // never blocks it. A hit here raises a fraud_flags row (same
+      // workflow as every other fraud flag — Admin > Fraud) so a human
+      // reviews it, AND skips the signup bonus the same way an IP/device
+      // duplicate does below.
+      let hasPatternHit = false
+      try {
+        const patternHits = await detectSignupPatterns(phone, email)
+        hasPatternHit = patternHits.length > 0
+        for (const hit of patternHits) {
+          await d1Query(
+            `INSERT INTO fraud_flags (id, user_id, reason, notes) VALUES (?, ?, ?, ?)`,
+            [randomUUID(), uid, hit.reason, hit.detail],
+          )
+        }
+      } catch (err) {
+        console.error("[signup] Pattern detection failed:", err)
+      }
+
       // Best-effort — a signup bonus hiccup should never fail the whole
       // signup (the account and wallet are already valid at this point).
       // creditWallet is idempotent on its own reference, so this is also
       // safe to leave as fire-and-forget without risking a double credit
       // if something upstream ever retries this whole request.
-      // Skipped (not blocked) for a likely-duplicate signup - the account
-      // still works, it just doesn't farm another signup bonus until an
-      // admin reviews it and clears the flag.
-      if (!isLikelyDuplicateSignup) {
+      // Skipped (not blocked) for a likely-duplicate signup or a detected
+      // phone/email pattern - the account still works, it just doesn't
+      // farm another signup bonus until an admin reviews it.
+      if (!isLikelyDuplicateSignup && !hasPatternHit) {
         await awardSignupBonus(uid).catch((err: unknown) =>
           console.error("[signup] Signup bonus award failed:", err),
         )

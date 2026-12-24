@@ -57,6 +57,7 @@ export function TurnstileWidget({
   onVerify,
   onExpire,
   resetSignal,
+  siteKey,
 }: {
   onVerify: (token: string) => void
   onExpire?: () => void
@@ -66,11 +67,20 @@ export function TurnstileWidget({
    * are single-use and the stale one would just be rejected again.
    */
   resetSignal?: number
+  /**
+   * The Turnstile SITE key (public). Fetched by the parent page from
+   * GET /api/signup-config at request time — see that route's comment
+   * for why this isn't read from process.env here anymore: inlined
+   * NEXT_PUBLIC_* vars depend on the *build* environment having the key
+   * set, which silently disabled this widget when it didn't.
+   * Pass undefined while still loading; null/"" means "not configured".
+   */
+  siteKey: string | null | undefined
 }) {
   const containerRef = useRef<HTMLDivElement>(null)
   const widgetIdRef = useRef<string | undefined>(undefined)
   const reactId = useId()
-  const [missingSiteKey] = useState(() => !process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY)
+  const missingSiteKey = siteKey === null || siteKey === ""
 
   useEffect(() => {
     if (widgetIdRef.current && window.turnstile) {
@@ -80,11 +90,17 @@ export function TurnstileWidget({
   }, [resetSignal])
 
   useEffect(() => {
+    // siteKey === undefined means the parent's /api/signup-config fetch
+    // hasn't resolved yet — wait rather than treating it as "not configured".
+    if (siteKey === undefined) return
+
     if (missingSiteKey) {
-      // Dev/local without keys configured yet — don't block the form,
-      // just skip rendering. Production should always have this set
-      // (see lib/turnstile.ts, which fails closed server-side if it isn't).
-      console.warn("[turnstile] NEXT_PUBLIC_TURNSTILE_SITE_KEY is not set — CAPTCHA widget not rendered.")
+      // Genuinely not configured (admin hasn't set a site key yet, and no
+      // env var fallback either) — don't block the form, just skip
+      // rendering. Production should always have one configured (see
+      // lib/turnstile.ts, which fails closed server-side on the secret
+      // key if it's missing).
+      console.warn("[turnstile] No site key configured (admin Settings or NEXT_PUBLIC_TURNSTILE_SITE_KEY) — CAPTCHA widget not rendered.")
       return
     }
 
@@ -93,7 +109,7 @@ export function TurnstileWidget({
     loadTurnstileScript().then(() => {
       if (cancelled || !containerRef.current || !window.turnstile) return
       widgetIdRef.current = window.turnstile.render(containerRef.current, {
-        sitekey: process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY!,
+        sitekey: siteKey as string,
         callback: onVerify,
         "expired-callback": onExpire,
         theme: "auto",
@@ -107,9 +123,9 @@ export function TurnstileWidget({
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [missingSiteKey])
+  }, [missingSiteKey, siteKey])
 
-  if (missingSiteKey) return null
+  if (siteKey === undefined || missingSiteKey) return null
 
   return <div ref={containerRef} id={`turnstile-${reactId}`} className="flex justify-center" />
 }

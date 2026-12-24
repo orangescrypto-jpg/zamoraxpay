@@ -56,6 +56,7 @@ export type RetentionJobKey =
   | "ambassador_tier_payouts"
   | "ambassador_payouts_closed"
   | "withdrawals_closed"
+  | "signup_fraud_signals"
 
 export interface RetentionJobDef {
   key: RetentionJobKey
@@ -116,6 +117,7 @@ export const RETENTION_JOBS: RetentionJobDef[] = [
   { key: "ambassador_tier_payouts", label: "Ambassador: tier payout rows", settingKey: "retention_ambassador_tier_payouts_days", defaultDays: 730, minDays: 365, action: "delete", keeps: "The current month's rows are never deleted: their UNIQUE(ambassador, tier, period) guard is what stops a re-run of the payout job from double-paying. The wallet credit reference stays replay-safe forever regardless." },
   { key: "ambassador_payouts_closed", label: "Ambassador: cancelled/rejected cash-out requests", settingKey: "retention_ambassador_payouts_closed_days", defaultDays: 180, minDays: 30, action: "delete", keeps: "Only withdrawals rows that are an ambassador payout (ZPAMBWD- ledger tag) AND already closed out (status 'cancelled' or 'rejected') are deleted. Pending, approved and paid rows are never touched. The money was already credited back to the wallet when it cancelled or was rejected - this only clears the old request row itself; nothing here touches the wallet ledger or the commission/tier totals the dashboard reads." },
   { key: "withdrawals_closed", label: "Withdrawal requests: closed out (every pool)", settingKey: "retention_withdrawals_days", defaultDays: 180, minDays: 90, action: "delete", keeps: "Withdrawals rows of EVERY pool (funded refunds, ambassador payouts, A2C and rewards withdrawals) whose status is terminal ('paid', 'rejected', 'failed' or 'cancelled') and past the window are deleted; these are financial audit records, so the window defaults long and never goes below 90 days. Pending and approved rows are NEVER touched, whatever their age - they are unresolved money. No rollup is needed first: after the 2026-12 pool consolidation every pool balance is computed from the wallet ledger (wallet_transactions + its rollups), and nothing reads the withdrawals table for money math, so deleting old request rows cannot move a balance." },
+  { key: "signup_fraud_signals", label: "Signup IP / device fingerprint", settingKey: "retention_signup_fraud_signals_days", defaultDays: 90, minDays: 30, action: "blank", keeps: "Only the signup_ip and signup_device_hash columns are cleared - the user account, wallet, and everything else about them stays untouched. This is a duplicate-signup-bonus signal (see app/api/auth/signup/route.ts), not an audit trail, so it does not need to be kept long." },
 ]
 
 export function getJobDef(key: string): RetentionJobDef | undefined {
@@ -304,6 +306,20 @@ async function jobBlankWebhook(ctx: RunContext, key: RetentionJobKey, table: "pa
   // `payload != ''` makes this idempotent and stops it re-touching blanked rows.
   const r = await updateInBatches(ctx, table, "id", "payload = ''", "processed_at < ? AND payload != ''", [cutoffSql(days, ctx.now)])
   return result(key, r.updated, r.finished, "Webhook payloads blanked")
+}
+
+async function jobSignupFraudSignals(ctx: RunContext, days: number): Promise<JobResult> {
+  // `signup_ip IS NOT NULL` makes this idempotent, same pattern as
+  // jobBlankWebhook - a row already blanked is never re-selected.
+  const r = await updateInBatches(
+    ctx,
+    "users",
+    "id",
+    "signup_ip = NULL, signup_device_hash = NULL",
+    "created_at < ? AND (signup_ip IS NOT NULL OR signup_device_hash IS NOT NULL)",
+    [cutoffSql(days, ctx.now)],
+  )
+  return result("signup_fraud_signals", r.updated, r.finished, "Signup IP / device fingerprint cleared")
 }
 
 async function jobDeleteWebhook(ctx: RunContext, key: RetentionJobKey, table: "payment_webhook_events" | "vtu_webhook_events", days: number): Promise<JobResult> {
@@ -992,6 +1008,7 @@ async function dispatch(job: RetentionJobDef, ctx: RunContext, days: number): Pr
     case "ambassador_tier_payouts": return jobAmbassadorTierPayouts(ctx, days)
     case "ambassador_payouts_closed": return jobAmbassadorPayoutsClosed(ctx, days)
     case "withdrawals_closed": return jobWithdrawalsClosed(ctx, days)
+    case "signup_fraud_signals": return jobSignupFraudSignals(ctx, days)
   }
 }
 
@@ -1102,6 +1119,10 @@ const PREVIEW_SQL: Record<RetentionJobKey, { sql: string; table: string }> = {
   withdrawals_closed: {
     table: "withdrawals",
     sql: "SELECT COUNT(*) AS n FROM withdrawals WHERE status IN ('paid', 'rejected', 'failed', 'cancelled') AND COALESCE(processed_at, created_at) < ?",
+  },
+  signup_fraud_signals: {
+    table: "users",
+    sql: "SELECT COUNT(*) AS n FROM users WHERE created_at < ? AND (signup_ip IS NOT NULL OR signup_device_hash IS NOT NULL)",
   },
 }
 

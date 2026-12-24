@@ -8,6 +8,7 @@ import { Eye, EyeOff } from "lucide-react"
 import { AuthService } from "@/src/services/auth"
 import { normalizeNgPhone } from "@/lib/phoneNormalize"
 import { PasswordStrengthMeter } from "@/components/ui/password-strength-meter"
+import { TurnstileWidget } from "@/components/ui/turnstile-widget"
 
 // Password strength scoring now lives in the shared
 // PasswordStrengthMeter component (components/ui/password-strength-meter.tsx)
@@ -48,6 +49,8 @@ export default function SignupPage() {
   const [showPassword, setShowPassword] = useState(false)
   const [showConfirmPassword, setShowConfirmPassword] = useState(false)
   const [acceptedTerms, setAcceptedTerms] = useState(false)
+  const [turnstileToken, setTurnstileToken] = useState<string | null>(null)
+  const [turnstileResetSignal, setTurnstileResetSignal] = useState(0)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [confirmationNotice, setConfirmationNotice] = useState(false)
@@ -89,6 +92,10 @@ export default function SignupPage() {
       setError("Please accept the Terms of Service and Privacy Policy to continue.")
       return
     }
+    if (!turnstileToken) {
+      setError("Please complete the human verification check below.")
+      return
+    }
 
     setLoading(true)
     try {
@@ -100,6 +107,7 @@ export default function SignupPage() {
         fullName: fullName.trim(),
         ...(trimmedReferral ? { referredByCode: trimmedReferral } : {}),
         deviceHash: getDeviceHash(),
+        turnstileToken,
       })
 
       if (requiresEmailConfirmation) {
@@ -112,6 +120,10 @@ export default function SignupPage() {
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Signup failed")
+      // Turnstile tokens are single-use — clear it so the widget resets
+      // and the person gets a fresh token before retrying.
+      setTurnstileToken(null)
+      setTurnstileResetSignal((n) => n + 1)
     } finally {
       setLoading(false)
     }
@@ -284,9 +296,14 @@ export default function SignupPage() {
               </span>
             </label>
           </div>
+          <TurnstileWidget
+            onVerify={(token) => setTurnstileToken(token)}
+            onExpire={() => setTurnstileToken(null)}
+            resetSignal={turnstileResetSignal}
+          />
           <button
             type="submit"
-            disabled={loading || !acceptedTerms}
+            disabled={loading || !acceptedTerms || !turnstileToken}
             className="w-full rounded-md bg-primary py-2.5 text-sm font-medium text-primary-foreground disabled:opacity-50"
           >
             {loading ? "Creating account..." : "Create account"}

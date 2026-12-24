@@ -10,6 +10,8 @@ import { lookupPrice, listPlanGroups } from "@/src/services/pricing"
 import { createPendingOrder, finalizeOrder } from "@/src/services/vtuOrders"
 import { debitWallet, refundWallet } from "@/src/services/wallet"
 import { executeVtuPurchase } from "@/src/services/vtuRouter"
+import { getVtuAdapter } from "@/src/services/providers/vtu/registry"
+import { getVtuProviderCredentials } from "@/src/services/config"
 import { hasLiveRoute } from "@/src/services/providerPlanMappings"
 import { checkPinWithLimit } from "@/src/services/pinGuard"
 import { d1Query } from "@/lib/d1"
@@ -311,15 +313,49 @@ export async function runPurchaseFlow(params: PurchaseFlowParams): Promise<Purch
   // A router success with isPending means the provider accepted the
   // order but hasn't confirmed actual delivery - the customer must
   // NOT be told "successful" yet, and cashback/referral must wait
-  // until the reconciliation cron resolves this to a real outcome.
-  const isPending = routerResult.success && routerResult.isPending
+  // until the reconciliation sweep resolves this to a real outcome.
+  //
+  // ClubKonnect's submit response only ever confirms ORDER_RECEIVED,
+  // never the real outcome (see clubkonnect.ts's purchase() comment) -
+  // so every ClubKonnect order starts pending by provider design, not
+  // by a bug here. In practice ClubKonnect usually finalizes within a
+  // few seconds, so one quick requery right now resolves the common
+  // case immediately instead of leaving the order "pending" until an
+  // admin clicks Run Reconciliation. If ClubKonnect is still genuinely
+  // processing after this one check, the order stays "pending" exactly
+  // as before and the admin sweep remains the backstop - this is only
+  // ever a shortcut, never a replacement for it.
+  let finalStatus: "failed" | "pending" | "success" = !routerResult.success
+    ? "failed"
+    : routerResult.isPending
+      ? "pending"
+      : "success"
+  let deliveredData = routerResult.deliveredData
+  let failureMessage = routerResult.success ? undefined : routerResult.message
+
+  if (finalStatus === "pending" && routerResult.providerUsed === "clubkonnect" && routerResult.providerReference) {
+    const quickCheck = await quickRequeryClubkonnect(routerResult.providerReference)
+    if (quickCheck?.status === "success") {
+      finalStatus = "success"
+      if (quickCheck.deliveredData) deliveredData = quickCheck.deliveredData
+    } else if (quickCheck?.status === "failed") {
+      finalStatus = "failed"
+      failureMessage = quickCheck.message || "ClubKonnect reported this order failed"
+    }
+    // quickCheck.status === "pending" (or the check itself errored,
+    // quickCheck undefined) - leave finalStatus as "pending", same as
+    // before this shortcut existed.
+  }
+
+  const isPending = finalStatus === "pending"
+
   await finalizeOrder(orderId, {
-    status: !routerResult.success ? "failed" : isPending ? "pending" : "success",
+    status: finalStatus,
     providerUsed: routerResult.providerUsed,
     providerReference: routerResult.providerReference,
-    deliveredData: routerResult.deliveredData,
+    deliveredData,
     attempts: routerResult.attempts,
-    failureReason: routerResult.success ? undefined : routerResult.message,
+    failureReason: finalStatus === "failed" ? failureMessage : undefined,
     // Real cost of whichever provider actually fulfilled this order -
     // independent of pricing.baseAmountKobo (the plan-level pricing
     // basis). This is what the admin margin view compares against
@@ -327,12 +363,40 @@ export async function runPurchaseFlow(params: PurchaseFlowParams): Promise<Purch
     actualProviderCostKobo: routerResult.providerCostKobo,
   })
 
-  // 7. If every provider failed, auto-refund the wallet - no manual
-  // intervention needed. If the order succeeded, award cashback
-  // instead (admin-controlled: min amount, percentage/flat, cap).
+  // Same safeguard the reconciliation cron applies when IT resolves a
+  // pending order: ClubKonnect's requery can confirm "success" for an
+  // exam_pin/electricity order without the PIN/token actually riding
+  // along in that response. Since our quick requery above resolves the
+  // order right here instead of going through the cron's resolve phase,
+  // we must flag the same review case ourselves - otherwise this one
+  // narrow case would silently look complete with nothing to deliver.
+  if (
+    finalStatus === "success" &&
+    routerResult.providerUsed === "clubkonnect" &&
+    (params.serviceType === "exam_pin" || params.serviceType === "electricity") &&
+    !deliveredData
+  ) {
+    await d1Query(
+      `UPDATE vtu_orders SET failure_reason = ?, updated_at = datetime('now')
+        WHERE id = ? AND (delivered_data IS NULL OR delivered_data = '')`,
+      [
+        `NEEDS_REVIEW: delivered as success but no PIN/token arrived from clubkonnect (quick requery carried none). Retrieve it from the provider dashboard and deliver to the customer.`,
+        orderId,
+      ],
+    ).catch((err) => console.error("[purchaseFlow] review flag failed:", orderId, err))
+  }
+
+  // 7. If the order ended up "failed" - whether the provider rejected
+  // it outright, or (ClubKonnect) our quick requery above found it had
+  // actually failed - auto-refund the wallet, no manual intervention
+  // needed. If the order succeeded, award cashback instead
+  // (admin-controlled: min amount, percentage/flat, cap). Branches on
+  // finalStatus, not routerResult.success, because the quick requery
+  // can flip a ClubKonnect order from "accepted" to a confirmed
+  // failure before we ever get here.
   let newBalanceKobo = debit.newBalanceKobo
   let cashbackEarnedKobo = 0
-  if (!routerResult.success) {
+  if (finalStatus === "failed") {
     const refund = await refundWallet({
       userId: params.userId,
       amountKobo: pricing.chargeAmountKobo,
@@ -379,34 +443,63 @@ export async function runPurchaseFlow(params: PurchaseFlowParams): Promise<Purch
   // promise can be terminated the moment the response returns (silently
   // dropping the email); waitUntil keeps it alive within the same
   // invocation. In dev/non-Workers runAfterResponse just awaits inline.
+  // finalStatus, not routerResult.success, below too - same reason as
+  // the refund/cashback branch above: the quick ClubKonnect requery
+  // can turn an "accepted" router result into a confirmed failure.
+  const succeeded = finalStatus === "success"
+
   if (user.email && !isPending) {
     runAfterResponse(() =>
       sendPurchaseReceiptEmail(user.email, {
         serviceType: params.serviceType,
         recipient: params.recipient,
         amountNaira: pricing.chargeAmountKobo / 100,
-        status: routerResult.success ? "success" : "failed",
+        status: succeeded ? "success" : "failed",
       }).catch((err) => console.error("[purchaseFlow] Receipt email failed:", err)),
     )
   }
 
   return {
-    success: routerResult.success,
+    success: succeeded,
     orderId,
     message: isPending
       ? "Your order has been received and is processing. We'll update you shortly."
-      : routerResult.success
+      : succeeded
         ? cashbackEarnedKobo > 0
           ? `Purchase successful - you earned ₦${(cashbackEarnedKobo / 100).toLocaleString()} cashback`
           : couponDiscountKobo > 0
             ? `Purchase successful - your spin coupon saved you ₦${(couponDiscountKobo / 100).toLocaleString()}`
             : "Purchase successful"
-        : `${routerResult.message} Your wallet has been refunded.`,
+        : `${failureMessage ?? routerResult.message} Your wallet has been refunded.`,
     chargedAmountKobo: pricing.chargeAmountKobo,
     newBalanceKobo,
     cashbackEarnedKobo,
     couponDiscountKobo,
-    deliveredData: routerResult.success ? routerResult.deliveredData : undefined,
+    deliveredData: succeeded ? deliveredData : undefined,
     isPending,
+  }
+}
+
+// One quick requery of ClubKonnect's own order-status endpoint, used
+// only right after a purchase that came back pending - see the
+// purchase-flow comment above for why. Deliberately NOT a loop/poll:
+// a single extra round-trip (plus whatever retry fetchWithRetry already
+// does inside checkStatus) is cheap enough to run inline on every
+// ClubKonnect order; repeatedly polling here would turn one customer
+// request into an open-ended wait and belongs in the reconciliation
+// sweep instead, not in the purchase request itself. Never throws -
+// any failure here just leaves the order exactly as pending as before
+// this shortcut existed.
+async function quickRequeryClubkonnect(
+  providerReference: string,
+): Promise<{ status: "success" | "failed" | "pending"; message?: string; deliveredData?: VtuDeliveredData } | undefined> {
+  try {
+    const adapter = getVtuAdapter("clubkonnect")
+    if (!adapter) return undefined
+    const credentials = await getVtuProviderCredentials("clubkonnect")
+    return await adapter.checkStatus(providerReference, credentials)
+  } catch (err) {
+    console.error("[purchaseFlow] ClubKonnect quick requery failed:", err)
+    return undefined
   }
 }

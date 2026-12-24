@@ -1,9 +1,9 @@
 // app/(auth)/signup/page.tsx
 "use client"
 
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import Link from "next/link"
-import { useRouter } from "next/navigation"
+import { useRouter, useSearchParams } from "next/navigation"
 import { Eye, EyeOff } from "lucide-react"
 import { AuthService } from "@/src/services/auth"
 import { normalizeNgPhone } from "@/lib/phoneNormalize"
@@ -15,17 +15,27 @@ import { PasswordStrengthMeter } from "@/components/ui/password-strength-meter"
 
 export default function SignupPage() {
   const router = useRouter()
+  const searchParams = useSearchParams()
   const [fullName, setFullName] = useState("")
   const [phone, setPhone] = useState("")
   const [email, setEmail] = useState("")
   const [password, setPassword] = useState("")
   const [confirmPassword, setConfirmPassword] = useState("")
+  const [referralCode, setReferralCode] = useState("")
   const [showPassword, setShowPassword] = useState(false)
   const [showConfirmPassword, setShowConfirmPassword] = useState(false)
   const [acceptedTerms, setAcceptedTerms] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [confirmationNotice, setConfirmationNotice] = useState(false)
+
+  // Pre-fill from a referral link, e.g. /signup?ref=ZPAB12CD. The
+  // field stays editable so the person can still type their own code
+  // (or clear one that got there by mistake).
+  useEffect(() => {
+    const ref = searchParams.get("ref")
+    if (ref) setReferralCode(ref.toUpperCase())
+  }, [searchParams])
 
   // UX FIX (audit: signup weaknesses) — inline, live validation so
   // errors surface while typing instead of only after a submit:
@@ -59,11 +69,13 @@ export default function SignupPage() {
 
     setLoading(true)
     try {
+      const trimmedReferral = referralCode.trim().toUpperCase()
       const { requiresEmailConfirmation } = await AuthService.register({
         email: email.trim().toLowerCase(),
         phone: normalizedPhone,
         password,
         fullName: fullName.trim(),
+        ...(trimmedReferral ? { referredByCode: trimmedReferral } : {}),
       })
 
       if (requiresEmailConfirmation) {
@@ -216,6 +228,20 @@ export default function SignupPage() {
             {confirmPassword.length > 0 && !passwordsMatch && (
               <p className="mt-1 text-xs text-destructive">Passwords do not match.</p>
             )}
+          </div>
+          <div>
+            <label htmlFor="signup-referral" className="mb-1 block text-sm font-medium text-secondary dark:text-foreground">
+              Referral code <span className="font-normal text-muted-foreground">(optional)</span>
+            </label>
+            <input
+              id="signup-referral"
+              autoComplete="off"
+              autoCapitalize="characters"
+              value={referralCode}
+              onChange={(e) => setReferralCode(e.target.value.toUpperCase())}
+              placeholder="e.g. ZPAB12CD"
+              className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm uppercase text-foreground placeholder:normal-case placeholder:text-muted-foreground"
+            />
           </div>
           <div>
             <label className="flex items-start gap-2 text-xs leading-5 text-muted-foreground">

@@ -15,6 +15,7 @@ interface AdminUserRow {
   status: string
   balanceKobo: number
   createdAt: string
+  isLikelyDuplicate?: boolean
 }
 
 export default function AdminUsersPage() {
@@ -95,6 +96,19 @@ export default function AdminUsersPage() {
     }
   }
 
+  // Shown when another account shares this user's signup IP or device —
+  // advisory only, never automatic (see app/api/auth/signup/route.ts).
+  // A shared IP is common on Nigerian mobile/NAT networks, so this is a
+  // prompt to look closer, not proof of abuse.
+  const DuplicateBadge = () => (
+    <span
+      title="Shares a signup IP or device with another account"
+      className="rounded-full bg-amber-500/10 px-2 py-0.5 text-xs font-medium text-amber-600"
+    >
+      possible duplicate
+    </span>
+  )
+
   const StatusBadge = ({ status }: { status: string }) => (
     <span
       className={`rounded-full px-2 py-0.5 text-xs font-medium ${
@@ -160,7 +174,10 @@ export default function AdminUsersPage() {
                   <Link href={`/admin/users/${u.id}`} className="font-medium text-primary hover:underline">
                     {u.fullName}
                   </Link>
-                  <StatusBadge status={u.status} />
+                  <div className="flex shrink-0 flex-col items-end gap-1">
+                    <StatusBadge status={u.status} />
+                    {u.isLikelyDuplicate && <DuplicateBadge />}
+                  </div>
                 </div>
                 <dl className="grid grid-cols-2 gap-y-1 text-sm">
                   <dt className="text-muted-foreground">Phone</dt>
@@ -209,7 +226,10 @@ export default function AdminUsersPage() {
                     <td className="px-4 py-3 capitalize">{u.tier}</td>
                     <td className="px-4 py-3">{formatNaira(u.balanceKobo)}</td>
                     <td className="px-4 py-3">
-                      <StatusBadge status={u.status} />
+                      <div className="flex flex-col items-start gap-1">
+                        <StatusBadge status={u.status} />
+                        {u.isLikelyDuplicate && <DuplicateBadge />}
+                      </div>
                     </td>
                     <td className="px-4 py-3 text-muted-foreground">{formatDate(u.createdAt)}</td>
                     <td className="px-4 py-3">

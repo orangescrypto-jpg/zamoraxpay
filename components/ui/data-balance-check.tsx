@@ -10,14 +10,13 @@
 import { useState } from "react"
 import { Check, Copy } from "lucide-react"
 
-// Canonical data-balance USSD codes per network. MTN and Airtel accept both
-// a short and a legacy form — we show the one currently advertised by the
-// telcos.
+// Data-balance USSD code. NCC harmonized shortcodes across all networks,
+// so *323# now checks data balance on MTN, Airtel, Glo, and 9mobile alike.
 const USSD_CODES: Record<string, string> = {
-  MTN: "*461*4#",
-  Airtel: "*140#",
-  Glo: "*127*0#",
-  "9mobile": "*228#",
+  MTN: "*323#",
+  Airtel: "*323#",
+  Glo: "*323#",
+  "9mobile": "*323#",
 }
 
 export function DataBalanceCheck({ network }: { network: string }) {

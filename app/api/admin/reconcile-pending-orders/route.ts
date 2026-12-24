@@ -1,4 +1,11 @@
 // app/api/admin/reconcile-pending-orders/route.ts
+import { NextRequest, NextResponse } from "next/server"
+import { randomUUID } from "crypto"
+import { requireAdmin } from "@/lib/auth-server"
+import { d1Query } from "@/lib/db"
+import { getCronSecret } from "@/src/services/siteSettings"
+import { GET as reconcilePendingOrdersCron } from "@/app/api/cron/reconcile-pending-orders/route"
+
 // Admin manual-trigger gap: this project had no admin UI at all for
 // the pending-orders reconciliation sweep. Unlike re-engagement, this
 // job only exists as a cron route export (no standalone service

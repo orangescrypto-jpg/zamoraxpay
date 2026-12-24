@@ -12,6 +12,11 @@
 // Phone number is collected as a plain profile field (useful as a
 // contact number / for beneficiary defaults) but is NOT verified —
 // there is no OTP step in this flow.
+//
+// Cloudflare Turnstile CAPTCHA (see lib/turnstile.ts) gates this route —
+// a missing/invalid token is rejected with 400 before anything is
+// created. This is the actual bot/multi-signup-bonus defense; the
+// IP/device/pattern checks further down are soft fraud *flags* only.
 
 import { NextRequest, NextResponse } from "next/server"
 import { randomUUID } from "crypto"
@@ -27,6 +32,7 @@ import { d1Query } from "@/lib/d1"
 import { sendWelcomeEmail } from "@/src/services/email"
 import { awardSignupBonus } from "@/src/services/signupBonus"
 import { isFeatureEnabled } from "@/src/services/config"
+import { verifyTurnstileToken } from "@/lib/turnstile"
 
 function generateReferralCode(): string {
   return "ZP" + Math.random().toString(36).slice(2, 8).toUpperCase()
@@ -117,7 +123,7 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const { phone, email, password, fullName, referredByCode, deviceHash } = await req.json()
+    const { phone, email, password, fullName, referredByCode, deviceHash, turnstileToken } = await req.json()
 
     if (!email || !phone || !password || !fullName) {
       return NextResponse.json({ error: "Email, phone, password, and full name are required" }, { status: 400 })
@@ -132,6 +138,20 @@ export async function POST(req: NextRequest) {
     // review (see admin/users list), never to reject the signup.
     const signupIp = req.headers.get("cf-connecting-ip") ?? req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? null
     const signupDeviceHash = typeof deviceHash === "string" && deviceHash ? deviceHash.slice(0, 128) : null
+
+    // CAPTCHA gate — unlike the fraud signals above, this one actually
+    // rejects the request. It's what stops a script from calling this
+    // route directly (curl/Playwright/etc.) to farm signup bonuses, which
+    // nothing else here prevents: the IP/device checks only flag after
+    // the fact, and a bot can trivially randomize phone/email to dodge
+    // the sequential-pattern detector. See lib/turnstile.ts.
+    const { success: captchaOk } = await verifyTurnstileToken(turnstileToken, signupIp)
+    if (!captchaOk) {
+      return NextResponse.json(
+        { error: "We couldn't verify you're human. Please refresh the page and try again." },
+        { status: 400 },
+      )
+    }
 
     const supabase = createServiceRoleClient()
 

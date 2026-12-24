@@ -22,6 +22,8 @@ export interface RegisterData {
   password: string
   fullName: string
   referredByCode?: string
+  /** Coarse, non-identifying device signal — see app/(auth)/signup/page.tsx. */
+  deviceHash?: string
 }
 
 export interface Wallet {

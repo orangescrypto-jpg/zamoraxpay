@@ -91,3 +91,34 @@ export async function setCronSecret(value: string, adminUserId: string, nativeDB
     nativeDB,
   )
 }
+
+// turnstile_secret_key - same write-only pattern as cron_secret above: kept
+// out of getAllSettings/GET /api/admin/settings since it's a credential, not
+// a displayable setting. See lib/turnstile.ts for how it's consumed (D1
+// value wins when set; falls back to the TURNSTILE_SECRET_KEY env var
+// otherwise, so this can be rolled out without breaking existing deploys).
+export async function getTurnstileSecretKey(nativeDB?: any): Promise<string | null> {
+  const raw = await getSetting("turnstile_secret_key", nativeDB)
+  return raw && raw.length > 0 ? raw : null
+}
+
+export async function setTurnstileSecretKey(value: string, adminUserId: string, nativeDB?: any): Promise<void> {
+  await d1Query(
+    `INSERT INTO site_settings (key, label, description, value, value_type, updated_by, updated_at)
+     VALUES ('turnstile_secret_key', 'Turnstile Secret Key', 'Cloudflare Turnstile secret key used for server-side token verification. Write-only - never displayed. Falls back to the TURNSTILE_SECRET_KEY env var if left empty.', ?, 'text', ?, datetime('now'))
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_by = excluded.updated_by, updated_at = datetime('now')`,
+    [value, adminUserId],
+    nativeDB,
+  )
+}
+
+// turnstile_site_key is PUBLIC (rendered client-side) so, unlike the secret
+// above, it's fine to let it flow through the generic getAllSettings/PATCH
+// /api/admin/settings endpoints like any other setting. This getter is for
+// server code (the signup-config API route below) that needs just this one
+// value with an env-var fallback, mirroring the secret key's fallback.
+export async function getTurnstileSiteKey(nativeDB?: any): Promise<string | null> {
+  const raw = await getSetting("turnstile_site_key", nativeDB)
+  if (raw && raw.length > 0) return raw
+  return process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY ?? null
+}

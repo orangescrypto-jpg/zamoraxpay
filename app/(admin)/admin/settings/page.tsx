@@ -91,6 +91,10 @@ export default function AdminSettingsPage() {
   const [settings, setSettings] = useState<Record<string, SiteSetting>>({})
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState<string | null>(null)
+  // Per-field save feedback, same idea as the feature-flags page -
+  // "saved" clears itself after 2s, "error" stays so a failed save is
+  // never mistaken for a successful one.
+  const [status, setStatus] = useState<Record<string, "saved" | "error">>({})
 
   async function getAuthHeader() {
     const supabase = createClient()
@@ -114,14 +118,32 @@ export default function AdminSettingsPage() {
 
   async function save(key: string, value: string) {
     setSaving(key)
-    const headers = await getAuthHeader()
-    await fetch("/api/admin/settings", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json", ...headers },
-      body: JSON.stringify({ key, value }),
+    setStatus((prev) => {
+      const { [key]: _, ...rest } = prev
+      return rest
     })
-    setSettings((prev) => ({ ...prev, [key]: { ...prev[key], value } }))
-    setSaving(null)
+    const headers = await getAuthHeader()
+    try {
+      const res = await fetch("/api/admin/settings", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify({ key, value }),
+      })
+      if (!res.ok) throw new Error("Save failed")
+
+      setSettings((prev) => ({ ...prev, [key]: { ...prev[key], value } }))
+      setStatus((prev) => ({ ...prev, [key]: "saved" }))
+      setTimeout(() => {
+        setStatus((prev) => {
+          const { [key]: _, ...rest } = prev
+          return rest
+        })
+      }, 2000)
+    } catch {
+      setStatus((prev) => ({ ...prev, [key]: "error" }))
+    } finally {
+      setSaving(null)
+    }
   }
 
   if (loading) return <div className="p-6 text-muted-foreground">Loading...</div>
@@ -137,7 +159,15 @@ export default function AdminSettingsPage() {
             {group.keys.map((key) => {
               const setting = settings[key]
               if (!setting) return null
-              return <SettingField key={key} setting={setting} onSave={save} saving={saving === key} />
+              return (
+                <SettingField
+                  key={key}
+                  setting={setting}
+                  onSave={save}
+                  saving={saving === key}
+                  status={status[key]}
+                />
+              )
             })}
           </div>
         </div>
@@ -474,10 +504,12 @@ function SettingField({
   setting,
   onSave,
   saving,
+  status,
 }: {
   setting: SiteSetting
   onSave: (key: string, value: string) => void
   saving: boolean
+  status?: "saved" | "error"
 }) {
   const isKobo = setting.valueType === "number" && setting.key.endsWith("_kobo")
 
@@ -502,15 +534,19 @@ function SettingField({
     <div className="rounded-lg border border-border bg-white p-4">
       <div className="mb-1 flex items-center justify-between">
         <label className="text-sm font-medium text-secondary-text">{setting.label}</label>
-        {dirty && (
-          <button
-            onClick={handleSave}
-            disabled={saving}
-            className="rounded-md bg-primary px-3 py-1 text-xs font-medium text-primary-foreground disabled:opacity-50"
-          >
-            {saving ? "Saving..." : "Save"}
-          </button>
-        )}
+        <div className="flex items-center gap-2">
+          {!dirty && status === "saved" && <span className="text-xs font-medium text-accent">Saved</span>}
+          {status === "error" && <span className="text-xs font-medium text-red-600">Failed to save</span>}
+          {dirty && (
+            <button
+              onClick={handleSave}
+              disabled={saving}
+              className="rounded-md bg-primary px-3 py-1 text-xs font-medium text-primary-foreground disabled:opacity-50"
+            >
+              {saving ? "Saving..." : "Save"}
+            </button>
+          )}
+        </div>
       </div>
       {setting.description && <p className="mb-2 text-xs text-muted-foreground">{setting.description}</p>}
 

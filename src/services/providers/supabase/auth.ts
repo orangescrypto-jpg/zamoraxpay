@@ -41,6 +41,7 @@ export const AuthService: IAuthService = {
         password: data.password,
         fullName: data.fullName,
         referredByCode: data.referredByCode,
+        deviceHash: data.deviceHash,
       }),
     })
     const json = await safeJson(res)

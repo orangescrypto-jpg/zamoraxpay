@@ -53,6 +53,54 @@ function serviceUnavailableMessage(serviceType: string): string {
   return `This ${label} is not available right now. Please try again shortly or choose another plan.`
 }
 
+// Some provider failures aren't "the plan is down" — they're "this plan
+// genuinely doesn't apply to this recipient" (an Awoof/promo bundle the
+// number isn't segmented into, a plan restricted to a different network
+// or subscriber class, etc). Telling the customer to "try again shortly"
+// for those is actively misleading: retrying or waiting changes nothing:
+// the fix is to pick a different plan for that number. This classifier
+// looks at EVERY failed attempt's raw provider message (never shown to
+// the customer verbatim — see NOT_ELIGIBLE_MESSAGE below) and, only when
+// ALL failed attempts for this order look like the same
+// recipient-not-eligible condition, swaps in the more accurate message.
+// A single matching attempt among otherwise-generic failures is NOT
+// enough: if even one provider failed for an ordinary "unavailable"
+// reason, we can't be sure eligibility (vs. stock/outage) is the real
+// story, so we fall back to the safe generic message.
+const NOT_ELIGIBLE_PATTERNS: RegExp[] = [
+  /not eligible/i,
+  /not\s+eligib/i,
+  /ineligible/i,
+  /select a new bundle/i,
+  /select.*(different|another).*(bundle|plan)/i,
+  /not.*valid.*(for|on).*(this|that).*(number|line|network)/i,
+  /does not qualify/i,
+  /not qualified/i,
+  /awoof/i,
+]
+
+const NOT_ELIGIBLE_MESSAGE =
+  "This number isn't eligible for this plan. Please choose a different plan for this number."
+
+function looksLikeNotEligible(message: string | undefined | null): boolean {
+  if (!message) return false
+  return NOT_ELIGIBLE_PATTERNS.some((re) => re.test(message))
+}
+
+// Decides the customer-facing message once every candidate has been
+// exhausted. Defaults to the existing generic serviceUnavailableMessage;
+// only overrides it when every single failed attempt matches the
+// not-eligible pattern, so a mixed bag of failures (one eligibility
+// rejection, one genuine outage) still gets the safe "try again /
+// choose another plan" wording rather than a confident but wrong claim.
+function classifyFinalMessage(serviceType: string, attempts: VtuRouterAttemptLog[]): string {
+  const failed = attempts.filter((a) => !a.success)
+  if (failed.length > 0 && failed.every((a) => looksLikeNotEligible(a.message))) {
+    return NOT_ELIGIBLE_MESSAGE
+  }
+  return serviceUnavailableMessage(serviceType)
+}
+
 export interface VtuRouterAttemptLog {
   providerKey: string
   success: boolean
@@ -367,7 +415,7 @@ export async function executeVtuPurchase(
     isPending: false,
     providerUsed: null,
     providerReference: null,
-    message: serviceUnavailableMessage(req.serviceType),
+    message: classifyFinalMessage(req.serviceType, attempts),
     attempts,
     providerCostKobo: null,
   }

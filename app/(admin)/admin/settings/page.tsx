@@ -41,6 +41,7 @@ const GROUPS: { title: string; keys: string[] }[] = [
       "cashback_max_amount_kobo",
     ],
   },
+  { title: "Turnstile CAPTCHA (Signup)", keys: ["turnstile_site_key"] },
   { title: "WhatsApp Support", keys: ["whatsapp_support_enabled", "whatsapp_support_number"] },
   { title: "Support", keys: ["support_url", "support_email"] },
   { title: "Signup Bonus", keys: ["signup_bonus_amount_kobo"] },
@@ -174,7 +175,76 @@ export default function AdminSettingsPage() {
       ))}
 
       <StreakTiersSection />
+      <TurnstileSecretKeySection />
       <CronSecretSection />
+    </div>
+  )
+}
+
+function TurnstileSecretKeySection() {
+  const [value, setValue] = useState("")
+  const [saving, setSaving] = useState(false)
+  const [status, setStatus] = useState<"idle" | "success" | "error">("idle")
+  const [error, setError] = useState<string | null>(null)
+
+  async function getAuthHeader() {
+    const supabase = createClient()
+    const { data: { session } } = await supabase.auth.getSession()
+    return { Authorization: `Bearer ${session?.access_token}` }
+  }
+
+  async function save() {
+    setSaving(true)
+    setStatus("idle")
+    setError(null)
+    const headers = await getAuthHeader()
+    const res = await fetch("/api/admin/turnstile-secret-key", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", ...headers },
+      body: JSON.stringify({ value }),
+    })
+    const data = await res.json()
+    setSaving(false)
+    if (!res.ok) {
+      setStatus("error")
+      setError(data.error ?? "Save failed")
+      return
+    }
+    setStatus("success")
+    setValue("")
+  }
+
+  return (
+    <div>
+      <h2 className="mb-3 font-heading font-semibold text-secondary-text">Turnstile Secret Key</h2>
+      <div className="rounded-lg border border-border bg-white p-4 space-y-3">
+        <p className="text-xs text-muted-foreground">
+          Cloudflare Turnstile secret key, used server-side to verify the signup CAPTCHA token.
+          Write-only - the current value is never shown here. Get this from the Cloudflare dashboard
+          under Turnstile - your widget - Widget Keys. If left unset, the app falls back to the
+          TURNSTILE_SECRET_KEY environment variable.
+        </p>
+        <input
+          type="password"
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          placeholder="0x4AAAAAAG..."
+          autoComplete="off"
+          className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground"
+        />
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={save}
+            disabled={saving || value.length < 10}
+            className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50"
+          >
+            {saving ? "Saving..." : "Save"}
+          </button>
+          {status === "success" && <span className="text-xs text-green-600">Saved.</span>}
+          {status === "error" && <span className="text-xs text-destructive">{error}</span>}
+        </div>
+      </div>
     </div>
   )
 }

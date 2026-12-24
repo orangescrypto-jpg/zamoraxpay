@@ -176,6 +176,9 @@ export default async function BlogPostPage({ params }: { params: Promise<{ slug:
             (handled inside the TableOfContents component). */}
         <div className="mx-auto grid max-w-5xl gap-8 lg:grid-cols-[1fr_18rem]">
           <div className="min-w-0">
+            <div className="lg:hidden">
+              <TableOfContents headings={headings} />
+            </div>
             <MarkdownContent markdown={post.contentMarkdown} />
             <AdSenseSlot slotKey="blog_post" className="mt-12" />
 

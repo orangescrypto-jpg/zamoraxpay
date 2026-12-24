@@ -51,6 +51,9 @@ export default function SignupPage() {
   const [acceptedTerms, setAcceptedTerms] = useState(false)
   const [turnstileToken, setTurnstileToken] = useState<string | null>(null)
   const [turnstileResetSignal, setTurnstileResetSignal] = useState(0)
+  // undefined = still loading from /api/signup-config; null = fetch failed
+  // or no key configured anywhere (admin Settings or env fallback).
+  const [turnstileSiteKey, setTurnstileSiteKey] = useState<string | null | undefined>(undefined)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [confirmationNotice, setConfirmationNotice] = useState(false)
@@ -62,6 +65,27 @@ export default function SignupPage() {
     const ref = searchParams.get("ref")
     if (ref) setReferralCode(ref.toUpperCase())
   }, [searchParams])
+
+  // Fetch the Turnstile SITE key at request time (admin-set value in D1,
+  // falling back to NEXT_PUBLIC_TURNSTILE_SITE_KEY) instead of relying on
+  // it having been inlined into the client bundle at `next build` time —
+  // see components/ui/turnstile-widget.tsx and app/api/signup-config/route.ts
+  // for why that previously left the widget (and submit button) silently
+  // stuck for anyone whose build environment didn't have the var set.
+  useEffect(() => {
+    let cancelled = false
+    fetch("/api/signup-config")
+      .then((res) => res.json())
+      .then((data) => {
+        if (!cancelled) setTurnstileSiteKey(data.turnstileSiteKey ?? null)
+      })
+      .catch(() => {
+        if (!cancelled) setTurnstileSiteKey(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   // UX FIX (audit: signup weaknesses) — inline, live validation so
   // errors surface while typing instead of only after a submit:
@@ -300,13 +324,18 @@ export default function SignupPage() {
             onVerify={(token) => setTurnstileToken(token)}
             onExpire={() => setTurnstileToken(null)}
             resetSignal={turnstileResetSignal}
+            siteKey={turnstileSiteKey}
           />
           <button
             type="submit"
             disabled={loading || !acceptedTerms || !turnstileToken}
             className="w-full rounded-md bg-primary py-2.5 text-sm font-medium text-primary-foreground disabled:opacity-50"
           >
-            {loading ? "Creating account..." : "Create account"}
+            {loading
+              ? "Creating account..."
+              : turnstileSiteKey === undefined
+                ? "Loading..."
+                : "Create account"}
           </button>
         </form>
         <p className="mt-4 text-center text-sm text-muted-foreground">

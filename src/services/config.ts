@@ -41,9 +41,23 @@ export async function setFeatureFlag(
   adminUserId: string,
   nativeDB?: any,
 ): Promise<void> {
+  // UPSERT, not a bare UPDATE: a plain UPDATE silently affects 0 rows
+  // when the flag hasn't been seeded yet, so toggling it in the admin
+  // UI looked like it worked but never actually changed anything -
+  // isFeatureEnabled() kept defaulting to true because the row still
+  // didn't exist. INSERT ... ON CONFLICT guarantees the row exists and
+  // carries the admin's chosen value either way. The label/description
+  // fallback only applies on first insert of an unseeded flag; any
+  // flag seeded by a migration already has its real label/description
+  // and this never touches those columns again.
   await d1Query(
-    "UPDATE feature_flags SET is_enabled = ?, updated_by = ?, updated_at = datetime('now') WHERE key = ?",
-    [isEnabled ? 1 : 0, adminUserId, key],
+    `INSERT INTO feature_flags (key, label, description, is_enabled, updated_by, updated_at)
+     VALUES (?, ?, NULL, ?, ?, datetime('now'))
+     ON CONFLICT(key) DO UPDATE SET
+       is_enabled = excluded.is_enabled,
+       updated_by = excluded.updated_by,
+       updated_at = excluded.updated_at`,
+    [key, key, isEnabled ? 1 : 0, adminUserId],
     nativeDB,
   )
 }

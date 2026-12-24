@@ -40,7 +40,10 @@
     "NEXT_PUBLIC_SITE_TAG": "zamoraxpay.com.ng",
 
     "NEXT_PUBLIC_TURNSTILE_SITE_KEY": "0x4AAAAAAG_19_bgC2NGRgbu",
-    "TURNSTILE_SECRET_KEY": "0x4AAAAAAG_190WQ9G20pXgyKjMG8kUqtNA",
+    // TURNSTILE_SECRET_KEY intentionally removed — it's now stored in D1
+    // (set it via Admin → Settings → Turnstile Secret Key), not here.
+    // lib/turnstile.ts falls back to this env var only if the D1 value
+    // is empty, so this is safe to leave out once you've set it there.
 
     "NEXT_PUBLIC_ZAMORAX_MARKETPLACE_URL": "https://zamorax.com",
     "NEXT_PUBLIC_SUPABASE_URL": "https://cpcmztekihkmdeeybezc.supabase.co",

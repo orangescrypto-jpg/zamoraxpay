@@ -1,3 +1,4 @@
+// components/dashboard/ReceiptButton.tsx
 "use client"
 
 import { useState } from "react"
@@ -56,13 +57,32 @@ function escapeHtml(s: string): string {
     .replace(/'/g, "&#39;")
 }
 
+// Masks a Nigerian phone number for display on receipts, e.g.
+// "08012345678" -> "080****5678". Keeps the network prefix and last
+// 4 digits visible (enough for the user to recognize it was theirs)
+// while hiding the middle of the number. Non-phone recipients (an
+// email, a username) are passed through unchanged.
+function maskRecipient(recipient: string): string {
+  const digits = recipient.replace(/\s|-/g, "")
+  if (!/^\+?\d{10,15}$/.test(digits)) return recipient
+
+  const prefixLen = digits.startsWith("+") ? 4 : 3
+  const prefix = digits.slice(0, prefixLen)
+  const last4 = digits.slice(-4)
+  const maskedLen = digits.length - prefixLen - 4
+  if (maskedLen <= 0) return recipient
+
+  return `${prefix}${"*".repeat(maskedLen)}${last4}`
+}
+
 function receiptText(props: ReceiptButtonProps) {
+  const recipient = props.recipient ? maskRecipient(props.recipient) : null
   return [
     "ZAMORAXPAY",
     "TRANSACTION RECEIPT",
     "",
     `Service: ${props.service}`,
-    props.recipient ? `Recipient: ${props.recipient}` : null,
+    recipient ? `Recipient: ${recipient}` : null,
     `Amount: ${props.amount}`,
     `Status: ${props.status}`,
     `Transaction ID: ${props.reference}`,
@@ -339,7 +359,7 @@ function printReceiptAsPdf(props: ReceiptButtonProps) {
         <span class="label">Service</span>
         <span class="value">${escapeHtml(props.service)}</span>
       </div>
-      ${props.recipient ? `<div class="row"><span class="label">Recipient</span><span class="value">${escapeHtml(props.recipient)}</span></div>` : ""}
+      ${props.recipient ? `<div class="row"><span class="label">Recipient</span><span class="value">${escapeHtml(maskRecipient(props.recipient))}</span></div>` : ""}
       <div class="row">
         <span class="label">Transaction ID</span>
         <span class="value mono">${escapeHtml(props.reference)}</span>

@@ -42,6 +42,7 @@ export const AuthService: IAuthService = {
         fullName: data.fullName,
         referredByCode: data.referredByCode,
         deviceHash: data.deviceHash,
+        turnstileToken: data.turnstileToken,
       }),
     })
     const json = await safeJson(res)

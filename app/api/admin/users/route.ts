@@ -26,7 +26,34 @@ export async function GET(req: NextRequest) {
   const params = search ? [`%${search}%`, `%${search}%`, `%${search}%`, limit] : [limit]
   const result = await d1Query(sql, params)
 
-  const users = (result.results ?? []).map((r: any) => ({
+  // Possible-duplicate flag: shared signup_ip or signup_device_hash with
+  // ANOTHER user (COUNT(*) > 1 for that value across the whole table, not
+  // just this page's results). This is advisory only — see the column
+  // comments in migrations/schema.sql — so it never blocks anything here,
+  // it just surfaces a badge for a human to review.
+  const rows = result.results ?? []
+  const ips = [...new Set(rows.map((r: any) => r.signup_ip).filter(Boolean))]
+  const deviceHashes = [...new Set(rows.map((r: any) => r.signup_device_hash).filter(Boolean))]
+
+  const sharedIps = new Set<string>()
+  if (ips.length) {
+    const dupeIps = await d1Query(
+      `SELECT signup_ip FROM users WHERE signup_ip IN (${ips.map(() => "?").join(",")}) GROUP BY signup_ip HAVING COUNT(*) > 1`,
+      ips,
+    )
+    for (const row of dupeIps.results ?? []) sharedIps.add((row as any).signup_ip)
+  }
+
+  const sharedDeviceHashes = new Set<string>()
+  if (deviceHashes.length) {
+    const dupeDevices = await d1Query(
+      `SELECT signup_device_hash FROM users WHERE signup_device_hash IN (${deviceHashes.map(() => "?").join(",")}) GROUP BY signup_device_hash HAVING COUNT(*) > 1`,
+      deviceHashes,
+    )
+    for (const row of dupeDevices.results ?? []) sharedDeviceHashes.add((row as any).signup_device_hash)
+  }
+
+  const users = rows.map((r: any) => ({
     id: r.id,
     phone: r.phone,
     email: r.email,
@@ -35,6 +62,7 @@ export async function GET(req: NextRequest) {
     status: r.status,
     balanceKobo: r.balance_kobo ?? 0,
     createdAt: r.created_at,
+    isLikelyDuplicate: sharedIps.has(r.signup_ip) || sharedDeviceHashes.has(r.signup_device_hash),
   }))
 
   return NextResponse.json({ users })

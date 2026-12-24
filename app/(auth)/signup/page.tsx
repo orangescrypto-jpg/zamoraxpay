@@ -13,6 +13,29 @@ import { PasswordStrengthMeter } from "@/components/ui/password-strength-meter"
 // PasswordStrengthMeter component (components/ui/password-strength-meter.tsx)
 // so signup and password-reset render the identical meter.
 
+// Coarse, non-identifying device signal for duplicate-signup detection
+// (see app/api/auth/signup/route.ts). A random id is generated once and
+// persisted in localStorage, so the SAME browser/device sends the same
+// hash on a later signup attempt from the same place, but nothing here
+// identifies a specific person. Never blocks anything on its own — see
+// the signup route and admin/users list.
+function getDeviceHash(): string | undefined {
+  if (typeof window === "undefined") return undefined
+  try {
+    const key = "zpay_device_id"
+    let deviceId = window.localStorage.getItem(key)
+    if (!deviceId) {
+      deviceId = (crypto.randomUUID?.() ?? Math.random().toString(36).slice(2)) + Date.now().toString(36)
+      window.localStorage.setItem(key, deviceId)
+    }
+    return `${deviceId}:${navigator.userAgent.slice(0, 80)}`
+  } catch {
+    // localStorage can throw in private-browsing modes on some browsers;
+    // a missing device hash just means this signal is skipped for them.
+    return undefined
+  }
+}
+
 export default function SignupPage() {
   const router = useRouter()
   const searchParams = useSearchParams()
@@ -76,6 +99,7 @@ export default function SignupPage() {
         password,
         fullName: fullName.trim(),
         ...(trimmedReferral ? { referredByCode: trimmedReferral } : {}),
+        deviceHash: getDeviceHash(),
       })
 
       if (requiresEmailConfirmation) {

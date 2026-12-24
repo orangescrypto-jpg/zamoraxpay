@@ -6,12 +6,17 @@
 // Cloudflare (D1 + Workers/Pages): it's free, needs no separate account,
 // and usually passes real users invisibly without a puzzle.
 //
-// Setup (one-time, in the Cloudflare dashboard -> Turnstile):
-//   1. Create a widget for this site's domain(s).
-//   2. Put the SITE key in NEXT_PUBLIC_TURNSTILE_SITE_KEY (safe to expose,
-//      it's rendered in the page).
-//   3. Put the SECRET key in TURNSTILE_SECRET_KEY (server-only, never
-//      exposed to the client).
+// Setup (preferred - no redeploy needed, works around NEXT_PUBLIC_* only
+// being readable by the client bundle if it was set at `next build` time):
+//   Admin -> Settings -> Turnstile. Site key is a normal editable setting;
+//   secret key is write-only, set via /api/admin/turnstile-secret-key
+//   (same pattern as Cron Secret) - see src/services/siteSettings.ts.
+//
+// Env-var setup (fallback, used only where the D1 value is empty - e.g.
+// before anyone has saved a secret in the admin UI yet):
+//   1. Create a widget for this site's domain(s) in the Cloudflare dashboard.
+//   2. Put the SITE key in NEXT_PUBLIC_TURNSTILE_SITE_KEY.
+//   3. Put the SECRET key in TURNSTILE_SECRET_KEY.
 //
 // This is a hard gate, unlike the "best-effort" fraud signals in the
 // signup route (IP/device duplicate, sequential phone/email pattern):
@@ -19,6 +24,8 @@
 // missing or invalid Turnstile token REJECTS the signup outright, before
 // any Supabase user or D1 row is created, because that's what actually
 // stops a script from calling the API directly instead of using the form.
+
+import { getTurnstileSecretKey } from "@/src/services/siteSettings"
 
 interface TurnstileVerifyResult {
   success: boolean
@@ -28,8 +35,12 @@ interface TurnstileVerifyResult {
 export async function verifyTurnstileToken(
   token: string | undefined | null,
   remoteIp?: string | null,
+  nativeDB?: any,
 ): Promise<TurnstileVerifyResult> {
-  const secret = process.env.TURNSTILE_SECRET_KEY
+  // D1 (admin-set) value wins when present; otherwise fall back to the env
+  // var so existing deploys that already set TURNSTILE_SECRET_KEY keep
+  // working unchanged.
+  const secret = (await getTurnstileSecretKey(nativeDB).catch(() => null)) ?? process.env.TURNSTILE_SECRET_KEY
 
   // If no secret is configured, fail CLOSED in production (don't silently
   // let every signup through just because an env var was never set) but

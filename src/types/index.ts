@@ -63,6 +63,12 @@ export type WalletTransactionType =
   // hold (ZPRWWD-); the credit direction is only ever a rejected
   // withdrawal's refund riding its own pool type. See withdrawals.ts.
   | "rewards_withdrawal"
+  // RETENTION FEATURE — Savings Vault: 'savings_lock' is the debit when
+  // money moves main wallet → vault; 'savings_unlock' is the credit when
+  // it comes back (spend-only, deliberately NOT in
+  // REWARDS_POOL_CREDIT_TYPES - see src/services/savingsVault.ts).
+  | "savings_lock"
+  | "savings_unlock"
 
 export interface WalletTransaction {
   id: string

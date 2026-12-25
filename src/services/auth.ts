@@ -36,7 +36,12 @@ export interface IAuthService {
 
   verifyTransactionPin(pin: string): Promise<boolean>
 
-  updateProfile(uid: string, updates: Partial<{ fullName: string; email: string; phone: string }>): Promise<void>
+  // currentPassword is REQUIRED by the server when `email` is included
+  // (verified email change - see app/api/db/users/[id]/route.ts).
+  updateProfile(
+    uid: string,
+    updates: Partial<{ fullName: string; email: string; phone: string; currentPassword: string }>,
+  ): Promise<void>
 
   onAuthStateChanged(callback: (user: User | null) => void): () => void
 }

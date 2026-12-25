@@ -31,31 +31,49 @@ export interface ClaimResult {
   amountKobo?: number
 }
 
-/** Totals across all three reward sources, for the Rewards page header. */
+/** Totals across all three reward sources, for the Rewards page header.
+ *  One UNION ALL pass instead of three separate queries - a third of the
+ *  D1 invocations for the same numbers. */
 export async function getUnclaimedSummary(userId: string, nativeDB?: any): Promise<UnclaimedSummary> {
-  const [cashbackResult, referralResult, streakResult] = await Promise.all([
-    d1Query(
-      "SELECT COALESCE(SUM(amount_kobo), 0) AS total FROM cashback_awards WHERE user_id = ? AND claimed = 0",
-      [userId],
-      nativeDB,
-    ),
-    d1Query(
-      "SELECT COALESCE(SUM(bonus_kobo), 0) AS total FROM referrals WHERE referrer_user_id = ? AND bonus_awarded = 1 AND claimed = 0",
-      [userId],
-      nativeDB,
-    ),
-    d1Query(
-      "SELECT COALESCE(SUM(amount_kobo), 0) AS total FROM daily_streak_checkins WHERE user_id = ? AND claimed = 0",
-      [userId],
-      nativeDB,
-    ),
-  ])
+  const result = await d1Query(
+    `SELECT 'cashback' AS kind, COALESCE(SUM(amount_kobo), 0) AS total FROM cashback_awards WHERE user_id = ? AND claimed = 0
+     UNION ALL
+     SELECT 'referral' AS kind, COALESCE(SUM(bonus_kobo), 0) AS total FROM referrals WHERE referrer_user_id = ? AND bonus_awarded = 1 AND claimed = 0
+     UNION ALL
+     SELECT 'streak' AS kind, COALESCE(SUM(amount_kobo), 0) AS total FROM daily_streak_checkins WHERE user_id = ? AND claimed = 0`,
+    [userId, userId, userId],
+    nativeDB,
+  )
+  const byKind = new Map<string, number>((result.results ?? []).map((r: any) => [r.kind, Number(r.total) || 0]))
 
   return {
-    cashbackUnclaimedKobo: cashbackResult.results?.[0]?.total ?? 0,
-    referralUnclaimedKobo: referralResult.results?.[0]?.total ?? 0,
-    streakUnclaimedKobo: streakResult.results?.[0]?.total ?? 0,
+    cashbackUnclaimedKobo: byKind.get("cashback") ?? 0,
+    referralUnclaimedKobo: byKind.get("referral") ?? 0,
+    streakUnclaimedKobo: byKind.get("streak") ?? 0,
   }
+}
+
+/**
+ * Rolls back an in-memory claim if crediting the wallet failed. Without
+ * this, the rows stay claimed=1 forever while the wallet never received
+ * the money - the reward is silently burned. Re-unclaiming exactly the
+ * ids THIS call flipped (the claim UPDATE is atomic, so no other call
+ * could have taken them) makes the reward claimable again on retry.
+ * Idempotent + guarded with AND claimed = 1 so a concurrent successful
+ * claim is never un-claimed by this cleanup.
+ */
+async function unclaimRows(
+  table: "cashback_awards" | "referrals" | "daily_streak_checkins",
+  ids: unknown[],
+  nativeDB?: any,
+): Promise<void> {
+  if (ids.length === 0) return
+  const placeholders = ids.map(() => "?").join(", ")
+  await d1Query(
+    `UPDATE ${table} SET claimed = 0, claimed_at = NULL WHERE id IN (${placeholders}) AND claimed = 1`,
+    ids,
+    nativeDB,
+  ).catch((err) => console.error(`[rewardsClaim] Failed to roll back claim in ${table}:`, err))
 }
 
 /** Claims all unclaimed cashback awards for a user in one credit. */
@@ -84,16 +102,23 @@ export async function claimCashback(userId: string, nativeDB?: any): Promise<Cla
 
   const claimReference = `ZPCBCLAIM-${userId}-${Date.now()}`
 
-  await creditWallet(
-    {
-      userId,
-      amountKobo: totalKobo,
-      type: "cashback",
-      reference: claimReference,
-      metadata: { kind: "cashback_claim", awardIds: rows.map((r: any) => r.id) },
-    },
-    nativeDB,
-  )
+  try {
+    await creditWallet(
+      {
+        userId,
+        amountKobo: totalKobo,
+        type: "cashback",
+        reference: claimReference,
+        metadata: { kind: "cashback_claim", awardIds: rows.map((r: any) => r.id) },
+      },
+      nativeDB,
+    )
+  } catch (err) {
+    // The credit failed - put the awards back so the user can retry
+    // instead of the money silently burning (claimed but never paid).
+    await unclaimRows("cashback_awards", rows.map((r: any) => r.id), nativeDB)
+    throw err
+  }
 
   return { success: true, message: "Cashback claimed to your wallet", amountKobo: totalKobo }
 }
@@ -122,16 +147,22 @@ export async function claimReferralBonus(userId: string, nativeDB?: any): Promis
 
   const claimReference = `ZPREFCLAIM-${userId}-${Date.now()}`
 
-  await creditWallet(
-    {
-      userId,
-      amountKobo: totalKobo,
-      type: "referral_bonus",
-      reference: claimReference,
-      metadata: { kind: "referral_claim", referralIds: rows.map((r: any) => r.id) },
-    },
-    nativeDB,
-  )
+  try {
+    await creditWallet(
+      {
+        userId,
+        amountKobo: totalKobo,
+        type: "referral_bonus",
+        reference: claimReference,
+        metadata: { kind: "referral_claim", referralIds: rows.map((r: any) => r.id) },
+      },
+      nativeDB,
+    )
+  } catch (err) {
+    // Credit failed - roll the referral bonuses back to unclaimed.
+    await unclaimRows("referrals", rows.map((r: any) => r.id), nativeDB)
+    throw err
+  }
 
   return { success: true, message: "Referral bonus claimed to your wallet", amountKobo: totalKobo }
 }
@@ -158,16 +189,22 @@ export async function claimStreakReward(userId: string, nativeDB?: any): Promise
 
   const claimReference = `ZPDSCLAIM-${userId}-${Date.now()}`
 
-  await creditWallet(
-    {
-      userId,
-      amountKobo: totalKobo,
-      type: "daily_streak",
-      reference: claimReference,
-      metadata: { kind: "streak_claim", checkinIds: rows.map((r: any) => r.id) },
-    },
-    nativeDB,
-  )
+  try {
+    await creditWallet(
+      {
+        userId,
+        amountKobo: totalKobo,
+        type: "daily_streak",
+        reference: claimReference,
+        metadata: { kind: "streak_claim", checkinIds: rows.map((r: any) => r.id) },
+      },
+      nativeDB,
+    )
+  } catch (err) {
+    // Credit failed - roll the check-in rewards back to unclaimed.
+    await unclaimRows("daily_streak_checkins", rows.map((r: any) => r.id), nativeDB)
+    throw err
+  }
 
   return { success: true, message: "Check-in reward claimed to your wallet", amountKobo: totalKobo }
 }

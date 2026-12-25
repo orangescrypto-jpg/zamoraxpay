@@ -14,6 +14,8 @@ interface OrderDeliveredData { pins?: DeliveredPin[]; token?: string; units?: st
 interface OrderRow {
   id: string; service_type: string; network_or_biller: string; recipient: string; amount_kobo: number
   display_amount_kobo?: number; is_free_prize?: boolean; status: string; created_at: string; delivered_data?: string | null
+  // Gifting (retention feature): message attached when this purchase was sent as a gift.
+  gift_message?: string | null
 }
 interface WalletTransactionRow { id: string; type: string; direction: "credit" | "debit"; amount_kobo: number; status: string; created_at: string }
 type FeedItem = { kind: "order"; created_at: string; data: OrderRow } | { kind: "wallet"; created_at: string; data: WalletTransactionRow }
@@ -23,6 +25,8 @@ const WALLET_TYPE_LABELS: Record<string, string> = {
   reseller_upgrade: "Reseller Upgrade", admin_adjustment: "Adjustment", deposit_bonus: "Deposit Bonus", spin_reward: "Spin & Win Prize", korapay_charge: "Deposit Charges",
   ambassador_commission: "Ambassador Commission", ambassador_tier_bonus: "Ambassador Tier Bonus", ambassador_payout: "Ambassador Payout",
   a2c_credit: "Airtime-to-Cash", rewards_withdrawal: "Rewards Withdrawal",
+  // Savings Vault (retention feature): moving money between the main wallet and a vault.
+  savings_lock: "Vault Deposit", savings_unlock: "Vault Withdrawal",
 }
 
 const REPEAT_PATHS: Record<string, string> = {
@@ -58,6 +62,13 @@ export default function HistoryPage() {
   const [dateFrom, setDateFrom] = useState("")
   const [dateTo, setDateTo] = useState("")
   const [serviceFilter, setServiceFilter] = useState("all")
+  // Pagination: the API pages through history server-side now (25 rows
+  // per page), so "Load more" can keep appending older records forever
+  // instead of history silently ending at the newest 50.
+  const [page, setPage] = useState(1)
+  const [ordersHasMore, setOrdersHasMore] = useState(false)
+  const [walletHasMore, setWalletHasMore] = useState(false)
+  const [loadingMore, setLoadingMore] = useState(false)
   // FIX: the Service / From date / To date fields used to render open at all
   // times inside the sticky filter bar. On small screens that made the
   // sticky block tall enough to cover the whole transaction list with no
@@ -66,24 +77,39 @@ export default function HistoryPage() {
   // (search + status chips only) unless the user opens it.
   const [showMoreFilters, setShowMoreFilters] = useState(false)
 
+  async function fetchPage(session: { access_token: string }, targetPage: number) {
+    const res = await fetch(`/api/history?page=${targetPage}&pageSize=25`, {
+      headers: { Authorization: `Bearer ${session.access_token}` },
+    })
+    if (!res.ok) throw new Error("We couldn't load your transaction history.")
+    return (await res.json()) as {
+      orders: OrderRow[]
+      walletTransactions: WalletTransactionRow[]
+      ordersHasMore: boolean
+      walletHasMore: boolean
+    }
+  }
+
+  function mergeFeed(orders: OrderRow[], walletTransactions: WalletTransactionRow[]): FeedItem[] {
+    return [
+      ...orders.map((o): FeedItem => ({ kind: "order", created_at: o.created_at, data: o })),
+      ...walletTransactions.filter((w) => w.type !== "purchase").map((w): FeedItem => ({ kind: "wallet", created_at: w.created_at, data: w })),
+    ].sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+  }
+
   useEffect(() => {
     let cancelled = false
     async function load() {
-      setLoading(true); setError(null)
+      setLoading(true); setError(null); setPage(1)
       try {
         const supabase = createClient()
         const { data: { session } } = await supabase.auth.getSession()
         if (!session) { setItems([]); return }
-        const res = await fetch("/api/history", { headers: { Authorization: `Bearer ${session.access_token}` } })
-        if (!res.ok) throw new Error("We couldn't load your transaction history.")
-        const data = await res.json()
+        const data = await fetchPage(session, 1)
         if (cancelled) return
-        const orders: OrderRow[] = data.orders ?? []
-        const walletTransactions: WalletTransactionRow[] = data.walletTransactions ?? []
-        setItems([
-          ...orders.map((o): FeedItem => ({ kind: "order", created_at: o.created_at, data: o })),
-          ...walletTransactions.filter((w) => w.type !== "purchase").map((w): FeedItem => ({ kind: "wallet", created_at: w.created_at, data: w })),
-        ].sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()))
+        setItems(mergeFeed(data.orders ?? [], data.walletTransactions ?? []))
+        setOrdersHasMore(Boolean(data.ordersHasMore))
+        setWalletHasMore(Boolean(data.walletHasMore))
       } catch (e) {
         if (!cancelled) setError(e instanceof Error ? e.message : "We couldn't load your history.")
       } finally { if (!cancelled) setLoading(false) }
@@ -91,6 +117,31 @@ export default function HistoryPage() {
     load()
     return () => { cancelled = true }
   }, [retryCount])
+
+  async function loadMore() {
+    if (loadingMore || (!ordersHasMore && !walletHasMore)) return
+    setLoadingMore(true); setError(null)
+    try {
+      const supabase = createClient()
+      const { data: { session } } = await supabase.auth.getSession()
+      if (!session) return
+      const next = page + 1
+      const data = await fetchPage(session, next)
+      // Dedupe by feed key so a retry can never append the same row twice.
+      const seen = new Set(items.map((item) => `${item.kind}-${item.data.id}`))
+      const fresh = mergeFeed(data.orders ?? [], data.walletTransactions ?? []).filter(
+        (item) => !seen.has(`${item.kind}-${item.data.id}`),
+      )
+      setItems((current) => [...current, ...fresh])
+      setPage(next)
+      setOrdersHasMore(Boolean(data.ordersHasMore))
+      setWalletHasMore(Boolean(data.walletHasMore))
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "We couldn't load more transactions.")
+    } finally {
+      setLoadingMore(false)
+    }
+  }
 
   const serviceOptions = useMemo(() => Array.from(new Set(items.map((item) => item.kind === "order" ? item.data.service_type : "wallet"))).sort(), [items])
 
@@ -257,17 +308,18 @@ export default function HistoryPage() {
               return <div key={`order-${order.id}`} className="overflow-hidden rounded-2xl border border-border bg-card shadow-sm">
                 <button type="button" onClick={() => setExpandedId(isExpanded ? null : order.id)} className="flex w-full items-start gap-3 p-4 text-left transition hover:bg-muted/30">
                   <span className={`mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${meta.className}`}><meta.Icon className="h-4.5 w-4.5" /></span>
-                  <span className="min-w-0 flex-1"><span className="block truncate text-sm font-semibold capitalize text-secondary">{order.service_type.replaceAll("_", " ")} · {order.network_or_biller}</span><span className="mt-0.5 block truncate text-xs text-muted-foreground">{order.recipient}</span><span className="mt-1 block text-[11px] text-muted-foreground">{formatDate(order.created_at)} · {order.id}</span></span>
+                  <span className="min-w-0 flex-1"><span className="block truncate text-sm font-semibold capitalize text-secondary">{order.service_type.replaceAll("_", " ")} · {order.network_or_biller}{order.gift_message && <span title={order.gift_message} className="ml-1.5 inline-flex items-center rounded-full bg-pink-100 dark:bg-pink-950/60 px-1.5 py-0.5 text-[10px] font-semibold text-pink-700 dark:text-pink-300 align-middle">🎁 Gift</span>}</span><span className="mt-0.5 block truncate text-xs text-muted-foreground">{order.recipient}</span><span className="mt-1 block text-[11px] text-muted-foreground">{formatDate(order.created_at)} · {order.id}</span></span>
                   <span className="shrink-0 text-right"><span className="block text-sm font-semibold text-secondary">{formatNaira(amount)}</span><span className={`mt-1 inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold capitalize ${meta.className}`}>{order.status}</span></span>
                   {isExpanded ? <ChevronUp className="mt-3 h-4 w-4 text-muted-foreground" /> : <ChevronDown className="mt-3 h-4 w-4 text-muted-foreground" />}
                 </button>
                 {isExpanded && <div className="border-t border-border bg-muted/20 p-4">
                   <div className="grid grid-cols-2 gap-3 text-xs"><Detail label="Service" value={`${order.service_type.replaceAll("_", " ")} · ${order.network_or_biller}`} /><Detail label="Recipient" value={order.recipient} /><Detail label="Amount" value={formatNaira(amount)} /><Detail label="Reference" value={order.id} copy={copy} /></div>
                   {order.is_free_prize && <p className="mt-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 p-3 text-xs font-medium text-emerald-800 dark:text-emerald-200">This transaction was delivered as a free prize.</p>}
+                  {order.gift_message && <p className="mt-3 rounded-xl border border-pink-200 dark:border-pink-900/60 bg-pink-50 dark:bg-pink-950/40 p-3 text-xs text-pink-900 dark:text-pink-100"><span className="mr-1">🎁</span><span className="font-semibold">Gift message:</span> {order.gift_message}</p>}
                   {delivered?.pins?.map((p, i) => <DeliveredValue key={i} label="PIN" value={p.pin} serial={p.serialNumber} copy={copy} copied={copied} />)}
                   {delivered?.token && <DeliveredValue label="Token" value={delivered.token} serial={delivered.units ? `Units: ${delivered.units}` : undefined} copy={copy} copied={copied} />}
                   {delivered?.deliveryNote && <p className="mt-3 rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/40 p-3 text-xs text-amber-900 dark:text-amber-100">{delivered.deliveryNote}</p>}
-                  <div className="mt-4 flex flex-wrap items-center gap-2"><ReceiptButton service={`${order.service_type} · ${order.network_or_biller}`} reference={order.id} amount={formatNaira(amount)} status={order.status} date={formatDate(order.created_at)} recipient={order.recipient} />{repeat && <Link href={repeat} className="inline-flex items-center gap-1.5 rounded-xl bg-primary px-3 py-2 text-xs font-semibold text-white hover:opacity-90"><ArrowUpRight className="h-3.5 w-3.5" /> Buy again</Link>}</div>
+                  <div className="mt-4 flex flex-wrap items-center gap-2"><ReceiptButton service={`${order.service_type} · ${order.network_or_biller}`} reference={order.id} amount={formatNaira(amount)} status={order.status} date={formatDate(order.created_at)} recipient={order.recipient} /><Link href={`/history/${order.id}`} className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-card px-3 py-2 text-xs font-semibold text-secondary hover:border-primary/40 hover:text-primary"><ReceiptText className="h-3.5 w-3.5" /> Details</Link>{repeat && <Link href={repeat} className="inline-flex items-center gap-1.5 rounded-xl bg-primary px-3 py-2 text-xs font-semibold text-white hover:opacity-90"><ArrowUpRight className="h-3.5 w-3.5" /> Buy again</Link>}</div>
                 </div>}
               </div>
             }
@@ -276,6 +328,13 @@ export default function HistoryPage() {
             const label = WALLET_TYPE_LABELS[tx.type] ?? tx.type.replaceAll("_", " ")
             return <div key={`wallet-${tx.id}`} className="flex items-center gap-3 rounded-2xl border border-border bg-card p-4 shadow-sm"><span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${meta.className}`}>{tx.direction === "credit" ? <ArrowDownToLine className="h-4.5 w-4.5" /> : <ArrowUpRight className="h-4.5 w-4.5" />}</span><div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold capitalize text-secondary">{label}</p><p className="mt-1 text-[11px] text-muted-foreground">{formatDate(tx.created_at)} · {tx.id}</p></div><div className="text-right"><p className={`text-sm font-semibold ${tx.direction === "credit" ? "text-emerald-700 dark:text-emerald-300" : "text-secondary"}`}>{tx.direction === "credit" ? "+" : "-"}{formatNaira(tx.amount_kobo)}</p><span className={`mt-1 inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold capitalize ${meta.className}`}>{tx.status}</span></div></div>
           })}
+        </div>
+      )}
+      {(ordersHasMore || walletHasMore) && !loading && (
+        <div className="mt-4 text-center">
+          <button type="button" onClick={() => void loadMore()} disabled={loadingMore} className="inline-flex min-h-11 items-center justify-center rounded-xl border border-border bg-card px-6 text-sm font-semibold text-secondary transition hover:border-primary/40 hover:text-primary disabled:opacity-60">
+            {loadingMore ? "Loading…" : "Load older transactions"}
+          </button>
         </div>
       )}
       {copied && <div className="fixed bottom-20 left-1/2 z-50 -translate-x-1/2 rounded-full bg-secondary px-4 py-2 text-xs font-semibold text-white shadow-lg">Copied to clipboard</div>}

@@ -74,13 +74,81 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
       sets.push("full_name = ?")
       values.push(updates.fullName)
     }
-    if (updates.email !== undefined) {
-      sets.push("email = ?")
-      values.push(updates.email)
-    }
     if (updates.phone !== undefined) {
       sets.push("phone = ?")
       values.push(updates.phone)
+    }
+
+    // ── Email change (VERIFIED) ─────────────────────────────────────
+    // SECURITY: an unverified self-service email write is dangerous
+    // here because the Nomba webhook's fallback path resolves unknown
+    // payments by matching the paying customer's email against D1
+    // users.email - a user (or an attacker with a stolen session) could
+    // set their email to another account's address and catch that
+    // account's misattributed credits. So changing email now requires
+    // three things, enforced server-side:
+    //   1. the account password (re-authentication for the session),
+    //   2. a well-formed email address,
+    //   3. uniqueness - Supabase rejects a duplicate, and its error is
+    //      surfaced instead of silently overwriting.
+    // The address is ALSO updated in Supabase auth (the login identity),
+    // so D1 and Supabase never disagree about who this account is.
+    if (updates.email !== undefined) {
+      const newEmail = String(updates.email ?? "").trim().toLowerCase()
+      const currentPassword = typeof updates.currentPassword === "string" ? updates.currentPassword : ""
+      if (!currentPassword) {
+        return NextResponse.json(
+          { error: "Enter your account password to change your email address." },
+          { status: 400 },
+        )
+      }
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(newEmail)) {
+        return NextResponse.json({ error: "Enter a valid email address." }, { status: 400 })
+      }
+
+      // Re-authenticate: verify the supplied password against Supabase
+      // using the anon key (same mechanism the login route uses). We
+      // need the account's Supabase email - which for every account is
+      // the signup email still on file in D1 (email changes now go
+      // through this verified path only).
+      const userRow = await d1Query("SELECT email FROM users WHERE id = ?", [id])
+      const supabaseEmail = userRow.results?.[0]?.email
+      if (!supabaseEmail) {
+        return NextResponse.json({ error: "Account not found" }, { status: 404 })
+      }
+      const { createClient: createAnonClient } = await import("@supabase/supabase-js")
+      const anon = createAnonClient(
+        process.env.NEXT_PUBLIC_SUPABASE_URL!,
+        process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+        { auth: { autoRefreshToken: false, persistSession: false } },
+      )
+      const { error: pwError } = await anon.auth.signInWithPassword({
+        email: supabaseEmail,
+        password: currentPassword,
+      })
+      if (pwError) {
+        return NextResponse.json({ error: "Password is incorrect." }, { status: 403 })
+      }
+
+      // Sync the new address into Supabase auth. email_confirm: true is
+      // deliberate: the password check above just proved ownership, and
+      // without it an unconfirmed address would lock the user out of
+      // login when the Supabase project has "Confirm email" enabled.
+      const supabase = createServiceRoleClient()
+      const { error: adminError } = await supabase.auth.admin.updateUserById(id, {
+        email: newEmail,
+        email_confirm: true,
+      })
+      if (adminError) {
+        const alreadyTaken = /already.*(registered|in use|exists)|duplicate/i.test(adminError.message ?? "")
+        return NextResponse.json(
+          { error: alreadyTaken ? "That email address is already registered to another account." : "Could not update your email. Please try again." },
+          { status: 409 },
+        )
+      }
+
+      sets.push("email = ?")
+      values.push(newEmail)
     }
 
     if (sets.length === 0) return NextResponse.json({ error: "No valid fields to update" }, { status: 400 })

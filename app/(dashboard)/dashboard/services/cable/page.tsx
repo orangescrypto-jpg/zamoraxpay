@@ -15,6 +15,7 @@ import { PinKeypad } from "@/components/ui/pin-keypad"
 import { PurchaseReviewDialog } from "@/components/dashboard/PurchaseReviewDialog"
 import { BillerPicker } from "@/components/dashboard/BillerPicker"
 import { PlanCard, bestValueCodeAmong } from "@/components/dashboard/PlanCard"
+import { PromoCodeField, type ValidatedPromo } from "@/components/dashboard/PromoCodeField"
 import { BadgeCheck, ShieldAlert } from "lucide-react"
 
 const BILLERS = ["DSTV", "GOtv", "StarTimes", "Showmax"]
@@ -102,6 +103,11 @@ export default function CablePage() {
     priceKobo: number
   } | null>(null)
 
+  // RETENTION FEATURE — checkout promo code (validated read-only here;
+  // the server re-validates at purchase time inside purchaseFlow).
+  const [promoCode, setPromoCode] = useState("")
+  const [promoValidated, setPromoValidated] = useState<ValidatedPromo | null>(null)
+
   // Provider-backed verification (Phase 5): mySubwallet's smartcard
   // validation through OUR authenticated route. Debounced so typing does
   // not fire a request per keystroke. Optional - a verification failure is
@@ -162,6 +168,8 @@ export default function CablePage() {
         planCode: useplanCode,
         transactionPin: pin,
         expectedPriceKobo,
+        // RETENTION FEATURE — promo code (sent only when validated).
+        promoCode: promoValidated ? promoValidated.code : undefined,
       }),
     })
     const data = await res.json().catch(() => ({}))
@@ -192,7 +200,7 @@ export default function CablePage() {
         return
       }
       setResult({ success: Boolean(data.success), message: data.message ?? data.error ?? "The purchase could not be completed." })
-      if (data.success) { setSmartcardNumber(""); setPin(""); setVerification(null) }
+      if (data.success) { setSmartcardNumber(""); setPin(""); setVerification(null); setPromoValidated(null); setPromoCode("") }
     } catch (err) {
       setResult({ success: false, message: err instanceof Error ? err.message : "Cable TV payment failed. Please try again." })
     } finally {
@@ -217,7 +225,7 @@ export default function CablePage() {
         return
       }
       setResult({ success: Boolean(data.success), message: data.message ?? data.error ?? "The purchase could not be completed." })
-      if (data.success) { setSmartcardNumber(""); setPin(""); setVerification(null) }
+      if (data.success) { setSmartcardNumber(""); setPin(""); setVerification(null); setPromoValidated(null); setPromoCode("") }
     } catch (err) {
       setResult({ success: false, message: err instanceof Error ? err.message : "Cable TV payment failed. Please try again." })
     } finally {
@@ -336,6 +344,16 @@ export default function CablePage() {
           )}
         </div>
 
+        {/* RETENTION FEATURE: admin promo/coupon codes. */}
+        <PromoCodeField
+          serviceType="cable"
+          amountKobo={selectedPlan?.priceKobo ?? null}
+          code={promoCode}
+          onCodeChange={setPromoCode}
+          onValidated={setPromoValidated}
+          disabled={loading}
+        />
+
         <div>
           <label className="mb-2 block text-sm font-medium text-secondary dark:text-foreground">Transaction PIN</label>
           <PinKeypad value={pin} onChange={setPin} disabled={loading} />
@@ -356,6 +374,10 @@ export default function CablePage() {
           { label: "Customer", value: verification?.available && verification.verified && verification.name ? verification.name : "Not verified" },
           { label: "Package", value: planCode.replaceAll("_", " ") },
           { label: "Displayed price", value: selectedPlan ? formatNaira(selectedPlan.priceKobo) : "Price unavailable" },
+          // RETENTION FEATURE: promo row appears only when validated.
+          ...(promoValidated
+            ? [{ label: `Promo ${promoValidated.code}`, value: `${promoValidated.discountLabel} — you save ${formatNaira(promoValidated.discountKobo)}` }]
+            : []),
         ]}
         confirmLabel="Check price and continue"
         loading={loading}

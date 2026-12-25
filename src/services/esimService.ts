@@ -29,7 +29,7 @@
 //     standing until a human/reconcile resolves it - never a free eSIM.
 
 import { randomUUID } from "crypto"
-import { d1Query } from "@/lib/d1"
+import { d1Batch, d1Query } from "@/lib/d1"
 import { isFeatureEnabled, getActiveVtuProviders, getVtuProviderCredentials } from "@/src/services/config"
 import { getSettingNumber } from "@/src/services/siteSettings"
 import { resolveMySubwalletConfig } from "@/src/services/providers/vtu/mysubwallet"
@@ -256,10 +256,15 @@ export async function quotePackagePrice(
 
 // ── Sync (cron + admin button) ───────────────────────────────────────
 
+// PERF (D1 invocations): this used to run one d1Query PER catalog row -
+// a full sync is hundreds of rows, i.e. hundreds of subrequests from a
+// single Worker invocation (they count against the per-invocation cap
+// and each pays its own REST round-trip off-Workers). d1Batch squashes
+// them into ONE native batch() per 50 statements.
 async function upsertCacheRows(rows: Record<string, unknown>[], nativeDB?: any): Promise<void> {
-  for (const row of rows) {
-    await d1Query(
-      `INSERT INTO esim_catalog_cache
+  await d1Batch(
+    rows.map((row) => ({
+      sql: `INSERT INTO esim_catalog_cache
         (id, kind, country_id, country_code, country_name, image_url, package_id, name,
          data_quantity, data_unit, package_validity, package_validity_unit, price_ngn, package_type, is_global, last_synced_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
@@ -270,15 +275,15 @@ async function upsertCacheRows(rows: Record<string, unknown>[], nativeDB?: any):
          package_validity = excluded.package_validity, package_validity_unit = excluded.package_validity_unit,
          price_ngn = excluded.price_ngn, package_type = excluded.package_type, is_global = excluded.is_global,
          last_synced_at = datetime('now')`,
-      [
+      params: [
         row.id, row.kind, row.country_id ?? null, row.country_code ?? null, row.country_name ?? null,
         row.image_url ?? null, row.package_id ?? null, row.name ?? null, row.data_quantity ?? null,
         row.data_unit ?? null, row.package_validity ?? null, row.package_validity_unit ?? null,
         row.price_ngn ?? null, row.package_type ?? null, row.is_global ?? 0,
       ],
-      nativeDB,
-    )
-  }
+    })),
+    nativeDB,
+  )
 }
 
 export interface EsimCatalogSyncResult {

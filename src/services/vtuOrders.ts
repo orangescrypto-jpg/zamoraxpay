@@ -7,6 +7,7 @@ import { randomUUID } from "crypto"
 import type { VtuServiceType } from "@/src/types"
 import type { VtuRouterAttemptLog } from "@/src/services/vtuRouter"
 import type { VtuDeliveredData } from "@/src/services/providers/vtu/types"
+import { releasePromoForOrder } from "@/src/services/promoCodes"
 
 // Spin & Win: a voucher or discount coupon that was attached to an order is put
 // back to 'active' when that order FAILS or is REFUNDED, so a prize is never lost
@@ -40,6 +41,13 @@ export async function createPendingOrder(
     pricingTier: "retail" | "wholesale"
     isAutoReload?: boolean
     autoReloadRuleId?: string
+    // RETENTION FEATURE (data gifting): optional note stored when this
+    // purchase is explicitly a gift for the recipient number. Written
+    // as a SEPARATE best-effort UPDATE (not part of the INSERT) so a
+    // deployment that hasn't run migrations/2026-12-features.sql yet
+    // keeps working - a missing gift_message column can never break a
+    // real purchase, it only loses the note.
+    giftMessage?: string
   },
   nativeDB?: any,
 ): Promise<string> {
@@ -65,6 +73,11 @@ export async function createPendingOrder(
     ],
     nativeDB,
   )
+  if (params.giftMessage && params.giftMessage.trim()) {
+    await d1Query("UPDATE vtu_orders SET gift_message = ? WHERE id = ?", [params.giftMessage.trim().slice(0, 140), id], nativeDB).catch(
+      (err) => console.error("[vtuOrders] gift_message not stored (column missing? run migrations/2026-12-features.sql):", err),
+    )
+  }
   return id
 }
 
@@ -117,6 +130,9 @@ export async function finalizeOrder(
 export async function markOrderRefunded(orderId: string, nativeDB?: any): Promise<void> {
   await d1Query("UPDATE vtu_orders SET status = 'refunded', updated_at = datetime('now') WHERE id = ?", [orderId], nativeDB)
   await restoreVoucherForOrder(orderId, nativeDB)
+  // RETENTION FEATURE (promo codes): a refunded order gives its promo
+  // redemption back - the customer is made whole, the slot is freed.
+  await releasePromoForOrder(orderId, nativeDB)
 }
 
 // Every order left in "pending" status — any provider, any service
@@ -161,7 +177,13 @@ export async function resolvePendingOrder(
     ],
     nativeDB,
   )
-  if (result.status === "failed") await restoreVoucherForOrder(orderId, nativeDB)
+  if (result.status === "failed") {
+    await restoreVoucherForOrder(orderId, nativeDB)
+    // RETENTION FEATURE (promo codes): a pending order that the
+    // reconciliation sweep resolves as failed releases its promo
+    // redemption too.
+    await releasePromoForOrder(orderId, nativeDB)
+  }
 }
 
 // Used by the Pairgate webhook to resolve which order a callback
@@ -209,10 +231,15 @@ export function withDisplayAmount<T extends { amount_kobo?: number | null; base_
   return { ...order, display_amount_kobo: isFreePrize ? base : charged, is_free_prize: isFreePrize }
 }
 
-export async function getOrderHistory(userId: string, limit = 50, nativeDB?: any) {
+// Paginated order history. `limit` caps each page; `offset` pages
+// through older records (callers fetch limit+1 and use the extra row to
+// detect hasMore, so no COUNT query is spent per page). Previously this
+// was hard-capped at the newest 50 orders with no way back - older
+// transactions were simply unreachable from the UI.
+export async function getOrderHistory(userId: string, limit = 50, nativeDB?: any, offset = 0) {
   const result = await d1Query(
-    "SELECT * FROM vtu_orders_all WHERE user_id = ? ORDER BY created_at DESC LIMIT ?",
-    [userId, limit],
+    "SELECT * FROM vtu_orders_all WHERE user_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?",
+    [userId, limit, offset],
     nativeDB,
   )
   return (result.results ?? []).map(withDisplayAmount)
@@ -222,11 +249,12 @@ export async function getOrderHistory(userId: string, limit = 50, nativeDB?: any
 // bonuses, reseller upgrades, refunds, admin adjustments. This is
 // separate from vtu_orders (the purchase itself) — a single purchase
 // creates both a vtu_orders row and a 'purchase' wallet_transactions
-// row, linked via related_order_id.
-export async function getWalletTransactionHistory(userId: string, limit = 50, nativeDB?: any) {
+// row, linked via related_order_id. Same pagination contract as
+// getOrderHistory above.
+export async function getWalletTransactionHistory(userId: string, limit = 50, nativeDB?: any, offset = 0) {
   const result = await d1Query(
-    "SELECT * FROM wallet_transactions WHERE user_id = ? ORDER BY created_at DESC LIMIT ?",
-    [userId, limit],
+    "SELECT * FROM wallet_transactions WHERE user_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?",
+    [userId, limit, offset],
     nativeDB,
   )
   return result.results ?? []

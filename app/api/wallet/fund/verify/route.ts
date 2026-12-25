@@ -41,15 +41,33 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "reference is required" }, { status: 400 })
   }
 
-  // Which provider was this reference created with? The fund route
-  // records that on every attempt. A missing row falls through to the
-  // Korapay path so pre-existing references keep working; Paystack has
-  // no verify-by-reference path wired up (same limitation as the
-  // reconcile route) and its references simply never resolve here.
-  const pendingResult = await d1Query("SELECT provider FROM pending_wallet_fundings WHERE reference = ? LIMIT 1", [
-    reference,
-  ]).catch(() => null)
-  const provider = pendingResult?.results?.[0]?.provider
+  // Which provider was this reference created with, and WHO created it?
+  // SECURITY: the pending funding row is the only binding between a
+  // reference and the user who initialized that payment. Without the
+  // user_id check below, any authenticated user who learns another
+  // user's reference (leaked redirect URL, shared browser history,
+  // referrer header, ...) could race the webhook and pull that
+  // payment's credit onto their OWN wallet. The reference is UNIQUE, so
+  // only one of them would win - the legitimate payer silently loses
+  // their funding. If the row exists and belongs to someone else, this
+  // is someone probing for another user's reference: answer with the
+  // same 404 shape a missing reference gets, so the endpoint never
+  // confirms that a reference exists for a different account.
+  // A missing row falls through to the Korapay path so pre-migration
+  // references (created before pending_wallet_fundings existed) keep
+  // working; Paystack has no verify-by-reference path wired up (same
+  // limitation as the reconcile route) and its references simply never
+  // resolve here.
+  const pendingResult = await d1Query(
+    "SELECT user_id, provider FROM pending_wallet_fundings WHERE reference = ? LIMIT 1",
+    [reference],
+  ).catch(() => null)
+  const pending = pendingResult?.results?.[0]
+
+  if (pending && pending.user_id !== auth.uid) {
+    return NextResponse.json({ error: "Funding reference not found" }, { status: 404 })
+  }
+  const provider = pending?.provider
 
   if (provider === "nomba") {
     const result = await verifyNombaFundingAndCredit(auth.uid, reference, "verify-on-return")

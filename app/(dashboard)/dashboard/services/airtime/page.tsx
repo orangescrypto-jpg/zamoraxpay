@@ -18,6 +18,8 @@ import { PinKeypad } from "@/components/ui/pin-keypad"
 import { normalizeNgPhone } from "@/lib/phoneNormalize"
 import { RecentPhoneChips } from "@/components/ui/recent-phone-chips"
 import { pushRecentPhone } from "@/lib/recentPhones"
+import { PromoCodeField, type ValidatedPromo } from "@/components/dashboard/PromoCodeField"
+import { GiftMessageField, GiftShareButton, giftShareText } from "@/components/dashboard/GiftMessageField"
 
 const NETWORKS: NetworkName[] = ["MTN", "Airtel", "Glo", "9mobile"]
 
@@ -87,6 +89,16 @@ export default function AirtimePage() {
   const balanceTooLow =
     balanceKobo > 0 && amountKobo != null && amountKobo >= 10000 && amountKobo > balanceKobo
 
+  // RETENTION FEATURES — checkout promo code + gift message. The promo
+  // is validated read-only here (the server re-validates at purchase);
+  // the gift note rides along on the order when this is a gift for
+  // someone else's number.
+  const [promoCode, setPromoCode] = useState("")
+  const [promoValidated, setPromoValidated] = useState<ValidatedPromo | null>(null)
+  const [isGift, setIsGift] = useState(false)
+  const [giftMessage, setGiftMessage] = useState("")
+  const [giftShareText_, setGiftShareText_] = useState<string | null>(null)
+
   const networkMismatch = phone.length > 0 && !matchesSelectedNetwork(phone, network)
   const detected = detectNetwork(phone)
 
@@ -142,6 +154,10 @@ export default function AirtimePage() {
           amountKobo: Math.round(parseFloat(amount) * 100),
           transactionPin: pin,
           confirmNetworkMismatch,
+          // RETENTION FEATURES — promo code (only when validated, the
+          // server re-validates anyway) and gift message.
+          promoCode: promoValidated ? promoValidated.code : undefined,
+          giftMessage: isGift && giftMessage.trim() ? giftMessage.trim() : undefined,
         }),
       })
       const data = await res.json().catch(() => ({}))
@@ -161,10 +177,29 @@ export default function AirtimePage() {
         isPending: Boolean(data.isPending),
       })
       if (data.success) {
+        // RETENTION FEATURE (gifting): capture the share text BEFORE the
+        // form clears, so the success banner can offer "notify the
+        // recipient" for a completed gift.
+        if (isGift && phone.trim() && phone.trim() !== user?.phone) {
+          setGiftShareText_(
+            giftShareText({
+              serviceLabel: `${network} airtime`,
+              amountText: formatNaira(Math.round(parseFloat(amount) * 100)),
+              senderName: user?.fullName,
+              message: giftMessage,
+            }),
+          )
+        } else {
+          setGiftShareText_(null)
+        }
         pushRecentPhone(phone.trim())
         setPhone("")
         setAmount("")
         setPin("")
+        setIsGift(false)
+        setGiftMessage("")
+        setPromoValidated(null)
+        setPromoCode("")
         setNetworkConfirmNeeded(null)
         setAckMismatch(false)
         void refreshBalance()
@@ -222,6 +257,13 @@ export default function AirtimePage() {
           }
           onDismiss={() => setResult(null)}
         />
+      )}
+      {result?.success && giftShareText_ && (
+        <div className="mb-4 rounded-2xl border border-pink-200 bg-pink-50 p-4 dark:border-pink-900/60 dark:bg-pink-950/40">
+          <p className="text-sm font-medium text-pink-900 dark:text-pink-100">🎁 Gift sent to {phone.trim() || "your recipient"}!</p>
+          <p className="mt-1 text-xs text-pink-800 dark:text-pink-200">Let them know with a one-tap notification (WhatsApp, SMS or any app you choose).</p>
+          <GiftShareButton shareText={giftShareText_} />
+        </div>
       )}
       {result?.isPending && polledOrder?.status === "pending" && (
         <p className="mb-4 flex items-center gap-2 text-xs text-muted-foreground" aria-live="polite">
@@ -282,6 +324,18 @@ export default function AirtimePage() {
               </p>
             )
           )}
+          {/* RETENTION FEATURE (gifting): attach a note when buying for someone else. */}
+          {phone.trim() && phone.trim() !== user?.phone && (
+            <div className="mt-3">
+              <GiftMessageField
+                isGift={isGift}
+                onIsGiftChange={setIsGift}
+                message={giftMessage}
+                onMessageChange={setGiftMessage}
+                disabled={loading}
+              />
+            </div>
+          )}
         </div>
 
         <div>
@@ -297,6 +351,18 @@ export default function AirtimePage() {
           <p className="mt-1 text-xs text-muted-foreground">Minimum airtime purchase is ₦100.</p>
           <AmountChips className="mt-3" value={amount} onSelect={(n) => setAmount(String(n))} />
         </div>
+
+        {/* RETENTION FEATURE: admin promo/coupon codes. The saving is
+            validated and re-validated server-side; nothing here is
+            trusted for money math. */}
+        <PromoCodeField
+          serviceType="airtime"
+          amountKobo={amountKobo}
+          code={promoCode}
+          onCodeChange={setPromoCode}
+          onValidated={setPromoValidated}
+          disabled={loading}
+        />
 
         <div>
           <label className="mb-2 block text-sm font-medium text-secondary-text">Transaction PIN</label>
@@ -362,6 +428,11 @@ export default function AirtimePage() {
           { label: "Network", value: network },
           { label: "Phone number", value: phone.trim() },
           { label: "Amount", value: amount.trim() ? formatNaira(Math.round(Number(amount) * 100)) : "Not provided" },
+          // RETENTION FEATURES: promo + gift rows appear only when set.
+          ...(promoValidated
+            ? [{ label: `Promo ${promoValidated.code}`, value: `${promoValidated.discountLabel} — you save ${formatNaira(promoValidated.discountKobo)}` }]
+            : []),
+          ...(isGift && giftMessage.trim() ? [{ label: "Gift message", value: giftMessage.trim() }] : []),
         ]}
         confirmLabel="Continue to purchase"
         loading={loading}

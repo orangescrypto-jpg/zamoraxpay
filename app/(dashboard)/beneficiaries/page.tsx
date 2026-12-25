@@ -1,9 +1,12 @@
 // app/(dashboard)/beneficiaries/page.tsx
 "use client"
 
+import Link from "next/link"
 import { useEffect, useState } from "react"
+import { ArrowUpRight } from "lucide-react"
 import { createClient } from "@/src/services/providers/supabase/client"
 import { getJSON, setJSON } from "@/lib/storage"
+import { beneficiaryBuyHref } from "@/lib/beneficiaryBuy"
 
 interface Beneficiary {
   id: string
@@ -100,19 +103,35 @@ export default function BeneficiariesPage() {
         <div className="rounded-xl border border-dashed border-border px-5 py-10 text-center"><p className="font-medium text-secondary">No saved beneficiaries yet</p><p className="mt-1 text-sm text-muted-foreground">Save a recipient during a purchase to make repeat orders easier.</p></div>
       ) : (
         <div className="space-y-2">
-          {beneficiaries.map((b) => (
-            <div key={b.id} className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4 sm:flex-row sm:items-center sm:justify-between">
-              <div>
-                <p className="text-sm font-medium text-secondary">{b.nickname || b.recipient}</p>
-                <p className="text-xs text-muted-foreground capitalize">
-                  {b.service_type.replace("_", " ")} · {b.network_or_biller} · {b.recipient}
-                </p>
+          {beneficiaries.map((b) => {
+            // RETENTION FEATURE: one-tap repeat order - deep-links the
+            // service page with this beneficiary's number pre-filled.
+            const buyHref = beneficiaryBuyHref(b)
+            return (
+              <div key={b.id} className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <p className="text-sm font-medium text-secondary">{b.nickname || b.recipient}</p>
+                  <p className="text-xs text-muted-foreground capitalize">
+                    {b.service_type.replace("_", " ")} · {b.network_or_biller} · {b.recipient}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  {buyHref && (
+                    <Link
+                      href={buyHref}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-sm font-semibold text-white transition hover:opacity-90"
+                    >
+                      <ArrowUpRight className="h-3.5 w-3.5" />
+                      Buy
+                    </Link>
+                  )}
+                  <button type="button" onClick={() => handleDelete(b.id)} disabled={removingId !== null} className="rounded-lg border border-border px-3 py-1.5 text-sm text-destructive transition hover:bg-destructive/5 disabled:cursor-not-allowed disabled:opacity-50">
+                    {removingId === b.id ? "Removing..." : "Remove"}
+                  </button>
+                </div>
               </div>
-              <button type="button" onClick={() => handleDelete(b.id)} disabled={removingId !== null} className="self-start rounded-lg border border-border px-3 py-1.5 text-sm text-destructive transition hover:bg-destructive/5 disabled:cursor-not-allowed disabled:opacity-50 sm:self-auto">
-                {removingId === b.id ? "Removing..." : "Remove"}
-              </button>
-            </div>
-          ))}
+            )
+          })}
         </div>
       )}
     </div>

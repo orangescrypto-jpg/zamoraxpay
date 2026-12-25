@@ -8,7 +8,7 @@ export async function POST(req: NextRequest) {
   if (!auth.ok) return auth.error
 
   try {
-    const { network, phone, amountKobo, transactionPin, confirmNetworkMismatch } = await req.json()
+    const { network, phone, amountKobo, transactionPin, confirmNetworkMismatch, promoCode, giftMessage } = await req.json()
     if (!network || !phone || !amountKobo || !transactionPin) {
       return NextResponse.json({ error: "network, phone, amountKobo, and transactionPin are required" }, { status: 400 })
     }
@@ -32,6 +32,11 @@ export async function POST(req: NextRequest) {
       requestedAmountKobo: amountKobo,
       transactionPin,
       confirmNetworkMismatch: !!confirmNetworkMismatch,
+      // RETENTION FEATURES — promo code + gift message. Both optional;
+      // the promo is re-validated server-side inside purchaseFlow and a
+      // gift note is only stored when the data_gifting flag is on.
+      promoCode: typeof promoCode === "string" ? promoCode.trim().toUpperCase().slice(0, 24) : undefined,
+      giftMessage: typeof giftMessage === "string" ? giftMessage.trim().slice(0, 140) || undefined : undefined,
     })
 
     return NextResponse.json(result, { status: result.success ? 200 : 400 })

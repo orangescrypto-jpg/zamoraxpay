@@ -7,7 +7,7 @@ import { useSearchParams, useRouter } from "next/navigation"
 import { createClient } from "@/src/services/providers/supabase/client"
 import { formatNaira } from "@/lib/utils"
 import { getJSON, setJSON } from "@/lib/storage"
-import { Eye, EyeOff, ShieldCheck } from "lucide-react"
+import { Eye, EyeOff, ShieldCheck, PiggyBank, ArrowUpRight } from "lucide-react"
 import { AmountChips } from "@/components/ui/amount-chips"
 import { FundConfirmDialog } from "@/components/dashboard/FundConfirmDialog"
 import { PullToRefresh } from "@/components/shared/PullToRefresh"
@@ -331,6 +331,22 @@ function WalletPageInner() {
           under the main balance. The card renders itself empty-ish when
           there is no A2C money yet. */}
       <A2cWalletCard />
+
+      {/* RETENTION FEATURE — savings vault entry point. Remove this card,
+          /savings and src/services/savingsVault.ts to remove the feature. */}
+      <Link
+        href="/savings"
+        className="mb-6 mt-3 flex items-center gap-3 rounded-2xl border border-teal-200/70 bg-teal-50 p-4 transition hover:bg-teal-100 dark:border-teal-900/60 dark:bg-teal-950/40 dark:hover:bg-teal-900/40"
+      >
+        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-teal-100 text-teal-700 dark:bg-teal-900/60 dark:text-teal-300">
+          <PiggyBank className="h-5 w-5" />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block text-sm font-semibold text-secondary">Savings Vault</span>
+          <span className="mt-0.5 block text-xs text-muted-foreground">Lock money aside for the airtime, data and bills you're saving for.</span>
+        </span>
+        <ArrowUpRight className="h-4 w-4 shrink-0 text-teal-600 dark:text-teal-300" />
+      </Link>
 
       {balanceError && <div role="alert" className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/40 p-3 text-sm text-amber-900 dark:text-amber-100"><span>{balanceError}</span><button type="button" onClick={() => void loadBalance()} className="font-semibold underline underline-offset-2">Retry balance</button></div>}
 

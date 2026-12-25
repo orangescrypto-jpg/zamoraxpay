@@ -13,6 +13,16 @@ export default function SettingsPage() {
   const [savingProfile, setSavingProfile] = useState(false)
   const [profileMessage, setProfileMessage] = useState<string | null>(null)
 
+  // Verified email change (retention/UX feature + security fix): the
+  // server rejects an email update unless the account password is
+  // supplied, so the UI collects it here. Kept as its own section so a
+  // plain name/phone save never asks for a password.
+  const [email, setEmail] = useState(user?.email ?? "")
+  const [emailPassword, setEmailPassword] = useState("")
+  const [savingEmail, setSavingEmail] = useState(false)
+  const [emailMessage, setEmailMessage] = useState<string | null>(null)
+  const [emailError, setEmailError] = useState(false)
+
   const [currentPin, setCurrentPin] = useState("")
   const [newPin, setNewPin] = useState("")
   const [savingPin, setSavingPin] = useState(false)
@@ -22,7 +32,8 @@ export default function SettingsPage() {
     if (!user) return
     setFullName(user.fullName ?? "")
     setPhone(user.phone ?? "")
-  }, [user?.id, user?.fullName, user?.phone])
+    setEmail(user.email ?? "")
+  }, [user?.id, user?.fullName, user?.phone, user?.email])
 
   async function handleSaveProfile() {
     if (!user) return
@@ -39,6 +50,34 @@ export default function SettingsPage() {
       setProfileMessage(err instanceof Error ? err.message : "Update failed")
     } finally {
       setSavingProfile(false)
+    }
+  }
+
+  async function handleSaveEmail() {
+    if (!user) return
+    const trimmed = email.trim()
+    if (!trimmed || trimmed.toLowerCase() === (user.email ?? "").toLowerCase()) {
+      setEmailMessage("Enter a new email address to change it.")
+      setEmailError(true)
+      return
+    }
+    if (!emailPassword) {
+      setEmailMessage("Enter your account password to confirm this change.")
+      setEmailError(true)
+      return
+    }
+    setSavingEmail(true)
+    setEmailMessage(null)
+    setEmailError(false)
+    try {
+      await AuthService.updateProfile(user.id, { email: trimmed, currentPassword: emailPassword })
+      setEmailMessage("Email updated. Use the new address the next time you sign in.")
+      setEmailPassword("")
+    } catch (err) {
+      setEmailMessage(err instanceof Error ? err.message : "Could not update your email.")
+      setEmailError(true)
+    } finally {
+      setSavingEmail(false)
     }
   }
 
@@ -97,6 +136,43 @@ export default function SettingsPage() {
           className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50"
         >
           {savingProfile ? "Saving..." : "Save profile"}
+        </button>
+      </section>
+
+      <section className="rounded-2xl border border-border bg-card p-4 shadow-sm sm:p-6">
+        <h2 className="mb-1 font-heading font-semibold text-secondary dark:text-foreground">Email address</h2>
+        <p className="mb-4 text-sm text-muted-foreground">
+          Changing this requires your account password. This is the address you sign in with.
+        </p>
+        {(emailMessage || emailError) && (
+          <p className={`mb-3 text-sm ${emailError ? "text-destructive" : "text-accent"}`} role="status">
+            {emailMessage}
+          </p>
+        )}
+        <label className="mb-1 block text-sm font-medium text-secondary dark:text-foreground">Email</label>
+        <input
+          type="email"
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+          placeholder="you@example.com"
+          autoComplete="email"
+          className="mb-3 w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground"
+        />
+        <label className="mb-1 block text-sm font-medium text-secondary dark:text-foreground">Account password</label>
+        <input
+          type="password"
+          value={emailPassword}
+          onChange={(e) => setEmailPassword(e.target.value)}
+          placeholder="Confirm with your current password"
+          autoComplete="current-password"
+          className="mb-3 w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground"
+        />
+        <button
+          onClick={handleSaveEmail}
+          disabled={savingEmail}
+          className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50"
+        >
+          {savingEmail ? "Saving..." : "Save email"}
         </button>
       </section>
 

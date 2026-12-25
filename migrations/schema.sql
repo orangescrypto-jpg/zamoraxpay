@@ -397,6 +397,7 @@ CREATE TABLE IF NOT EXISTS vtu_orders (
   failure_reason    TEXT,
   is_auto_reload    INTEGER NOT NULL DEFAULT 0,
   auto_reload_rule_id TEXT,
+  gift_message      TEXT,            -- RETENTION FEATURE (data gifting): optional note when this purchase was sent as a gift - see migrations/2026-12-features.sql
   actual_provider_cost_kobo INTEGER, -- real cost of whichever provider fulfilled THIS order (null if failed / unmapped fallback) - compare against amount_kobo for real per-order margin
   created_at        TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at        TEXT NOT NULL DEFAULT (datetime('now'))
@@ -1534,3 +1535,61 @@ INSERT OR IGNORE INTO site_settings (key, label, description, value, value_type)
   ('spin_push_expiry_nudge', 'Push before a ticket expires', 'Remind users who still hold an unused spin close to its expiry.', 'true', 'boolean'),
   ('spin_push_expiry_window_hours', 'Expiry reminder window (hours)', 'Send the reminder when a ticket will expire within this many hours.', '3', 'number'),
   ('spin_push_anytime_ready', 'Push daily free spin reminder', 'Remind subscribed users each day that their anytime/weekend spin is ready.', 'false', 'boolean');
+
+-- =====================================================================
+-- SECTION: RETENTION + PROMO FEATURES (2026-12)
+-- Data gifting (gift_message lives on vtu_orders above), admin promo
+-- codes, and the savings vault. Also shipped as
+-- migrations/2026-12-features.sql for EXISTING databases (run-once
+-- ALTER TABLE there; this file covers fresh installs).
+-- =====================================================================
+
+CREATE TABLE IF NOT EXISTS promo_codes (
+  id                      TEXT PRIMARY KEY,
+  code                    TEXT NOT NULL UNIQUE,
+  description             TEXT,
+  discount_type           TEXT NOT NULL DEFAULT 'percentage', -- 'percentage' | 'flat'
+  discount_value          INTEGER NOT NULL,
+  max_discount_kobo       INTEGER NOT NULL DEFAULT 0,
+  min_purchase_kobo       INTEGER NOT NULL DEFAULT 0,
+  service_type            TEXT,
+  starts_at               TEXT,
+  expires_at              TEXT,
+  max_redemptions         INTEGER NOT NULL DEFAULT 0,
+  max_redemptions_per_user INTEGER NOT NULL DEFAULT 1,
+  times_used              INTEGER NOT NULL DEFAULT 0,
+  is_enabled              INTEGER NOT NULL DEFAULT 1,
+  created_by              TEXT,
+  created_at              TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at              TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_promo_codes_enabled ON promo_codes (is_enabled, service_type);
+
+CREATE TABLE IF NOT EXISTS promo_code_redemptions (
+  id             TEXT PRIMARY KEY,
+  promo_code_id  TEXT NOT NULL,
+  user_id        TEXT NOT NULL,
+  order_id       TEXT NOT NULL UNIQUE,
+  discount_kobo  INTEGER NOT NULL,
+  created_at     TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_promo_code_redemptions_code_user ON promo_code_redemptions (promo_code_id, user_id);
+CREATE INDEX IF NOT EXISTS idx_promo_code_redemptions_user ON promo_code_redemptions (user_id);
+
+CREATE TABLE IF NOT EXISTS savings_vaults (
+  id           TEXT PRIMARY KEY,
+  user_id      TEXT NOT NULL,
+  name         TEXT NOT NULL,
+  target_kobo  INTEGER NOT NULL DEFAULT 0,
+  balance_kobo INTEGER NOT NULL DEFAULT 0,
+  locked_until TEXT,
+  is_active    INTEGER NOT NULL DEFAULT 1,
+  created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at   TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_savings_vaults_user ON savings_vaults (user_id);
+
+INSERT OR IGNORE INTO feature_flags (key, label, description, is_enabled) VALUES
+  ('promo_codes',   'Promo Codes',   'Let customers enter admin-issued promo/coupon codes at checkout for a percentage or flat discount.', 1),
+  ('savings_vault', 'Savings Vault', 'Let customers lock wallet money into named vaults so it is earmarked for future purchases instead of being spent accidentally.', 1),
+  ('data_gifting',  'Send as Gift',  'Let customers attach a gift message when buying airtime/data for someone else, with a gift badge in history and a shareable gift notification.', 1);

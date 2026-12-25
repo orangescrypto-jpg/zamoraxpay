@@ -3,6 +3,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react"
 import Link from "next/link"
+import { useSearchParams } from "next/navigation"
 import { useAuth } from "@/hooks/useAuth"
 import { useAuthCachedFetch } from "@/hooks/useCachedFetch"
 import { useOrderStatusPolling } from "@/hooks/useOrderStatusPolling"
@@ -20,6 +21,8 @@ import { PurchaseReviewDialog } from "@/components/dashboard/PurchaseReviewDialo
 import { NetworkPicker } from "@/components/dashboard/NetworkPicker"
 import { PlanCard, bestValueCodeAmong } from "@/components/dashboard/PlanCard"
 import { DataBalanceCheck } from "@/components/ui/data-balance-check"
+import { PromoCodeField, type ValidatedPromo } from "@/components/dashboard/PromoCodeField"
+import { GiftMessageField, GiftShareButton, giftShareText } from "@/components/dashboard/GiftMessageField"
 
 const NETWORKS: NetworkName[] = ["MTN", "Airtel", "Glo", "9mobile"]
 
@@ -196,6 +199,10 @@ function validityChipFromPlanCode(code: string): string | null {
 
 export default function DataPage() {
   const { user } = useAuth()
+  // Deep-link support (retention feature): /dashboard/services/data?network=MTN&phone=0801...
+  // Pre-fills the form from saved-beneficiary "Buy" buttons and
+  // dashboard quick-buy cards - same contract the airtime page accepts.
+  const searchParams = useSearchParams()
   const [network, setNetwork] = useState(NETWORKS[0])
   const [phone, setPhone] = useState("")
   // Pre-fill with the user's own registered number for the common case
@@ -205,6 +212,15 @@ export default function DataPage() {
     if (user?.phone && phone === "") setPhone(user.phone)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.phone])
+  // Deep-link params win over the own-number prefill: an explicit
+  // ?phone= in the URL means the user tapped "Buy" FOR that number.
+  useEffect(() => {
+    const n = searchParams.get("network")
+    if (n && (NETWORKS as string[]).includes(n)) setNetwork(n as NetworkName)
+    const ph = searchParams.get("phone")
+    if (ph) setPhone(normalizeNgPhone(ph))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams])
   // groups/plansLoading/plansError now come from useAuthCachedFetch above
   // (cache-first, per-network localStorage key) instead of local state.
   const [bucket, setBucket] = useState<ValidityBucket>("daily")
@@ -367,6 +383,17 @@ export default function DataPage() {
   const priceKobo = selectedVariant?.priceKobo ?? null
   const balanceTooLow = balanceKobo > 0 && priceKobo != null && priceKobo > balanceKobo
 
+  // RETENTION FEATURES — checkout promo code + gift message. The promo
+  // is validated read-only here (the server re-validates at purchase
+  // time); the gift note rides on the order when buying for someone
+  // else's number. The promo resets automatically when the plan (and
+  // therefore the amount) changes - PromoCodeField watches amountKobo.
+  const [promoCode, setPromoCode] = useState("")
+  const [promoValidated, setPromoValidated] = useState<ValidatedPromo | null>(null)
+  const [isGift, setIsGift] = useState(false)
+  const [giftMessage, setGiftMessage] = useState("")
+  const [giftShareText_, setGiftShareText_] = useState<string | null>(null)
+
   const networkMismatch = phone.length > 0 && !matchesSelectedNetwork(phone, network)
   const detected = detectNetwork(phone)
 
@@ -428,6 +455,10 @@ export default function DataPage() {
         transactionPin: pin,
         expectedPriceKobo,
         confirmNetworkMismatch,
+        // RETENTION FEATURES — promo code (sent only when validated;
+        // the server re-validates) and gift message.
+        promoCode: promoValidated ? promoValidated.code : undefined,
+        giftMessage: isGift && giftMessage.trim() ? giftMessage.trim() : undefined,
       }),
     })
     const data = await res.json().catch(() => ({}))
@@ -473,6 +504,31 @@ export default function DataPage() {
     setReviewOpen(true)
   }
 
+  // Shared success handling for both submit paths: capture the gift
+  // share text BEFORE the form clears, then reset promo/gift state.
+  function onDataSuccess(chargedPriceKobo: number | null) {
+    if (isGift && phone.trim() && phone.trim() !== user?.phone) {
+      setGiftShareText_(
+        giftShareText({
+          serviceLabel: `${network} ${selectedVariant ? labelFromPlanCode(selectedVariant.planCode) : "data"}`,
+          amountText: formatNaira(chargedPriceKobo ?? selectedVariant?.priceKobo ?? 0),
+          senderName: user?.fullName,
+          message: giftMessage,
+        }),
+      )
+    } else {
+      setGiftShareText_(null)
+    }
+    pushRecentPhone(phone.trim())
+    setPhone("")
+    setPin("")
+    setIsGift(false)
+    setGiftMessage("")
+    setPromoValidated(null)
+    setPromoCode("")
+    void refreshBalance()
+  }
+
   async function confirmPurchaseReview() {
     if (loading || !planCode) return
     setReviewOpen(false)
@@ -486,7 +542,7 @@ export default function DataPage() {
         orderId: data.orderId,
         isPending: Boolean(data.isPending),
       })
-      if (data.success) { pushRecentPhone(phone.trim()); setPhone(""); setPin(""); void refreshBalance() }
+      if (data.success) onDataSuccess(data.chargedAmountKobo ?? selectedVariant?.priceKobo ?? null)
     } catch (err) {
       setResult({ success: false, message: err instanceof Error ? err.message : "Data purchase failed. Please try again." })
     } finally {
@@ -513,7 +569,7 @@ export default function DataPage() {
         orderId: data.orderId,
         isPending: Boolean(data.isPending),
       })
-      if (data.success) { pushRecentPhone(phone.trim()); setPhone(""); setPin(""); void refreshBalance() }
+      if (data.success) onDataSuccess(data.chargedAmountKobo ?? pendingConfirmation.priceKobo)
     } catch (err) {
       setResult({ success: false, message: err instanceof Error ? err.message : "Data purchase failed. Please try again." })
     } finally {
@@ -547,6 +603,13 @@ export default function DataPage() {
           }
           onDismiss={() => setResult(null)}
         />
+      )}
+      {result?.success && giftShareText_ && (
+        <div className="mb-4 rounded-2xl border border-pink-200 bg-pink-50 p-4 dark:border-pink-900/60 dark:bg-pink-950/40">
+          <p className="text-sm font-medium text-pink-900 dark:text-pink-100">🎁 Gift sent!</p>
+          <p className="mt-1 text-xs text-pink-800 dark:text-pink-200">Let them know with a one-tap notification (WhatsApp, SMS or any app you choose).</p>
+          <GiftShareButton shareText={giftShareText_} />
+        </div>
       )}
       {result?.success && (
         <DataBalanceCheck network={network} />
@@ -641,6 +704,16 @@ export default function DataPage() {
               </p>
             )
           )}
+          {/* RETENTION FEATURE (gifting): attach a note when buying for someone else. */}
+          <div className="mt-3">
+            <GiftMessageField
+              isGift={isGift}
+              onIsGiftChange={setIsGift}
+              message={giftMessage}
+              onMessageChange={setGiftMessage}
+              disabled={loading}
+            />
+          </div>
         </div>
 
         <div>
@@ -767,10 +840,23 @@ export default function DataPage() {
             </Link>
           </div>
         ) : (
-          <div>
-          <label className="mb-2 block text-sm font-medium text-secondary-text dark:text-foreground">Transaction PIN</label>
-          <PinKeypad value={pin} onChange={setPin} disabled={loading} />
-        </div>
+          <>
+            {/* RETENTION FEATURE: admin promo/coupon codes. The saving is
+                validated and re-validated server-side; nothing here is
+                trusted for money math. */}
+            <PromoCodeField
+              serviceType="data"
+              amountKobo={priceKobo}
+              code={promoCode}
+              onCodeChange={setPromoCode}
+              onValidated={setPromoValidated}
+              disabled={loading}
+            />
+            <div>
+              <label className="mb-2 block text-sm font-medium text-secondary-text dark:text-foreground">Transaction PIN</label>
+              <PinKeypad value={pin} onChange={setPin} disabled={loading} />
+            </div>
+          </>
         )}
 
         <button type="submit" disabled={loading || !!confirmState || !planCode || !user?.hasTransactionPin}
@@ -788,6 +874,11 @@ export default function DataPage() {
           { label: "Data plan", value: planCode ? labelFromPlanCode(planCode) : "No plan selected" },
           { label: "Plan type", value: category ? categoryLabel(category) : "Standard" },
           { label: "Displayed price", value: selectedVariant ? formatNaira(selectedVariant.priceKobo) : "Price unavailable" },
+          // RETENTION FEATURES: promo + gift rows appear only when set.
+          ...(promoValidated
+            ? [{ label: `Promo ${promoValidated.code}`, value: `${promoValidated.discountLabel} — you save ${formatNaira(promoValidated.discountKobo)}` }]
+            : []),
+          ...(isGift && giftMessage.trim() ? [{ label: "Gift message", value: giftMessage.trim() }] : []),
         ]}
         confirmLabel="Check price and continue"
         loading={loading}

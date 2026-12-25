@@ -13,6 +13,7 @@ import Link from "next/link"
 import { createClient } from "@/src/services/providers/supabase/client"
 import { PurchaseReviewDialog } from "@/components/dashboard/PurchaseReviewDialog"
 import { BillerPicker } from "@/components/dashboard/BillerPicker"
+import { PromoCodeField, type ValidatedPromo } from "@/components/dashboard/PromoCodeField"
 import { BadgeCheck, ShieldAlert } from "lucide-react"
 
 const BILLERS = ["IKEDC", "EKEDC", "AEDC", "PHEDC", "IBEDC", "KEDCO"]
@@ -42,6 +43,10 @@ export default function ElectricityPage() {
   const [meterType, setMeterType] = useState<"prepaid" | "postpaid">("prepaid")
   const [amount, setAmount] = useState("")
   const [pin, setPin] = useState("")
+  // RETENTION FEATURE — checkout promo code (validated read-only here;
+  // the server re-validates at purchase time inside purchaseFlow).
+  const [promoCode, setPromoCode] = useState("")
+  const [promoValidated, setPromoValidated] = useState<ValidatedPromo | null>(null)
   const [loading, setLoading] = useState(false)
   const [reviewOpen, setReviewOpen] = useState(false)
   const [result, setResult] = useState<{ success: boolean; message: string } | null>(null)
@@ -194,7 +199,15 @@ export default function ElectricityPage() {
       const res = await fetch("/api/vtu/electricity", {
         method: "POST",
         headers: { "Content-Type": "application/json", ...headers },
-        body: JSON.stringify({ biller, meterNumber, meterType, amountKobo, transactionPin: pin }),
+        body: JSON.stringify({
+          biller,
+          meterNumber,
+          meterType,
+          amountKobo,
+          transactionPin: pin,
+          // RETENTION FEATURE — promo code (sent only when validated).
+          promoCode: promoValidated ? promoValidated.code : undefined,
+        }),
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok && !data.message && !data.error) throw new Error("We could not process this payment. Please try again.")
@@ -207,6 +220,8 @@ export default function ElectricityPage() {
         setAmount("")
         setPin("")
         setVerification(null)
+        setPromoValidated(null)
+        setPromoCode("")
       }
     } catch (error) {
       setResult({ success: false, message: error instanceof Error ? error.message : "A connection error occurred. Please try again." })
@@ -388,6 +403,16 @@ export default function ElectricityPage() {
           )}
         </div>
 
+        {/* RETENTION FEATURE: admin promo/coupon codes. */}
+        <PromoCodeField
+          serviceType="electricity"
+          amountKobo={amount ? Math.round(parseFloat(amount) * 100) : null}
+          code={promoCode}
+          onCodeChange={setPromoCode}
+          onValidated={setPromoValidated}
+          disabled={loading}
+        />
+
         <div>
           <label className="mb-2 block text-sm font-medium text-secondary dark:text-foreground">Transaction PIN</label>
           <PinKeypad value={pin} onChange={setPin} disabled={loading} />
@@ -410,6 +435,10 @@ export default function ElectricityPage() {
           { label: "Amount", value: amount.trim() ? `₦${Number(amount).toLocaleString()}` : "Not provided" },
           ...(quote && quote.amountKobo === Math.round(Number(amount) * 100) ? [{ label: "Estimated total", value: `₦${(quote.totalKobo / 100).toLocaleString()}` }] : []),
           ...(makeRecurring ? [{ label: "Repeat schedule", value: frequency }] : []),
+          // RETENTION FEATURE: promo row appears only when validated.
+          ...(promoValidated
+            ? [{ label: `Promo ${promoValidated.code}`, value: `${promoValidated.discountLabel} — you save ₦${(promoValidated.discountKobo / 100).toLocaleString()}` }]
+            : []),
         ]}
         confirmLabel="Confirm payment"
         loading={loading}

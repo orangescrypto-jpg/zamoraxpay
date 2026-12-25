@@ -22,6 +22,7 @@ import { awardCashbackForOrder } from "@/src/services/cashback"
 import { maybeAwardReferralBonus } from "@/src/services/referral"
 import { maybeAwardAmbassadorCommission } from "@/src/services/ambassador"
 import { claimBestCoupon, linkCouponToOrder, releaseCoupon } from "@/src/services/spinVouchers"
+import { redeemPromoCode, releasePromoForOrder, validatePromoCode } from "@/src/services/promoCodes"
 import { detectNetwork, matchesSelectedNetwork } from "@/lib/networkDetect"
 import type { VtuServiceType } from "@/src/types"
 import type { VtuDeliveredData } from "@/src/services/providers/vtu/types"
@@ -37,6 +38,14 @@ export interface PurchaseFlowParams {
   transactionPin: string
   isAutoReload?: boolean
   autoReloadRuleId?: string
+  // RETENTION FEATURE — admin promo code the customer typed at checkout.
+  // Validated server-side here; a code that expired/was capped between
+  // preview and purchase fails SOFT (no discount, purchase continues at
+  // full price) so a coupon problem can never block paying a bill.
+  promoCode?: string
+  // RETENTION FEATURE — data gifting: optional note stored on the order
+  // when this purchase is explicitly a gift for the recipient number.
+  giftMessage?: string
   // Price the customer saw on the buy page for this exact planCode.
   // If the resolved price at purchase time doesn't match (plan was
   // repriced, or the row backing it changed between page-load and
@@ -63,6 +72,9 @@ export interface PurchaseFlowResult {
   // Spin & Win: how much a discount coupon (won on the spin) took off this purchase, in kobo.
   // 0 / absent when no coupon applied. chargedAmountKobo is already the discounted amount.
   couponDiscountKobo?: number
+  // RETENTION FEATURE — how much the customer's own promo code took off
+  // this purchase, in kobo. chargedAmountKobo is already the discounted amount.
+  promoDiscountKobo?: number
   deliveredData?: VtuDeliveredData
   // True when the provider accepted the order but hasn't confirmed
   // actual delivery yet - order is saved as "pending", cashback/referral
@@ -224,28 +236,61 @@ export async function runPurchaseFlow(params: PurchaseFlowParams): Promise<Purch
     // succeed - the router is the actual source of truth on attempt.
   }
 
+  // 3e-PRE. RETENTION FEATURE — customer-entered promo code. Validated
+  // here (server-side, never trusting the checkout preview) and applied
+  // to the charge. Runs BEFORE the auto spin coupon below so the two
+  // never stack: a code the customer deliberately typed wins, otherwise
+  // an eligible spin coupon auto-applies as before. A code that expired
+  // or hit a cap between checkout preview and purchase fails SOFT - no
+  // discount, the bill still gets paid at full price. The actual
+  // redemption row is only written once the order exists (see step 4).
+  let promoId: string | null = null
+  let promoDiscountKobo = 0
+  if (params.promoCode && params.promoCode.trim()) {
+    try {
+      const validation = await validatePromoCode({
+        userId: params.userId,
+        code: params.promoCode,
+        serviceType: params.serviceType,
+        amountKobo: pricing.chargeAmountKobo,
+      })
+      if (validation.valid && validation.promoCodeId && validation.discountKobo && validation.discountKobo > 0) {
+        promoId = validation.promoCodeId
+        promoDiscountKobo = validation.discountKobo
+        pricing.chargeAmountKobo -= promoDiscountKobo
+      }
+    } catch (err) {
+      // A promo problem must never block paying a bill.
+      console.error("[purchaseFlow] promo code lookup failed:", err)
+    }
+  }
+
   // 3e. Spin & Win discount coupon. If the customer has a "% off your next purchase"
   // coupon from the spin that fits this purchase, it is applied automatically. This runs
   // AFTER the price-confirmation gate above (so the price shown on the buy page is still
   // the undiscounted one) and immediately before the order is created. The coupon is
   // claimed atomically (once only) and attached to the order below; if the order fails
   // for any reason, vtuOrders.ts puts the coupon back so it is never lost.
+  // Skipped when a customer promo code already discounted this purchase (3e-PRE) so
+  // the two discounts never stack.
   let couponId: string | null = null
   let couponDiscountKobo = 0
-  try {
-    const coupon = await claimBestCoupon({
-      userId: params.userId,
-      serviceType: params.serviceType,
-      chargeAmountKobo: pricing.chargeAmountKobo,
-    })
-    if (coupon) {
-      couponId = coupon.id
-      couponDiscountKobo = coupon.discountKobo
-      pricing.chargeAmountKobo -= coupon.discountKobo
+  if (promoDiscountKobo === 0) {
+    try {
+      const coupon = await claimBestCoupon({
+        userId: params.userId,
+        serviceType: params.serviceType,
+        chargeAmountKobo: pricing.chargeAmountKobo,
+      })
+      if (coupon) {
+        couponId = coupon.id
+        couponDiscountKobo = coupon.discountKobo
+        pricing.chargeAmountKobo -= coupon.discountKobo
+      }
+    } catch (err) {
+      // The spin tables may not exist yet, or the lookup failed - a coupon problem must never block a purchase.
+      console.error("[purchaseFlow] coupon lookup failed:", err)
     }
-  } catch (err) {
-    // The spin tables may not exist yet, or the lookup failed - a coupon problem must never block a purchase.
-    console.error("[purchaseFlow] coupon lookup failed:", err)
   }
 
   // 4. Create the pending order record.
@@ -263,12 +308,42 @@ export async function runPurchaseFlow(params: PurchaseFlowParams): Promise<Purch
       pricingTier: pricing.tierUsed,
       isAutoReload: params.isAutoReload,
       autoReloadRuleId: params.autoReloadRuleId,
+      // RETENTION FEATURE (data gifting): stored best-effort by
+      // createPendingOrder - see vtuOrders.ts for why it must never
+      // break the INSERT itself.
+      giftMessage: params.giftMessage,
     })
   } catch (err) {
     if (couponId) await releaseCoupon(couponId).catch(() => undefined)
     throw err
   }
   if (couponId) await linkCouponToOrder(couponId, orderId).catch((err) => console.error("[purchaseFlow] coupon link failed:", err))
+
+  // RETENTION FEATURE — redeem the promo code now that the order exists
+  // (order_id is the UNIQUE key, so exactly one redemption per order).
+  // If the code was capped/consumed between checkout preview and here,
+  // the purchase continues at FULL price: the discount goes back on the
+  // charge and the already-created order row is corrected before the
+  // wallet is debited, so the money math stays exact.
+  if (promoId) {
+    const redeemed = await redeemPromoCode({
+      promoCodeId: promoId,
+      userId: params.userId,
+      orderId,
+      discountKobo: promoDiscountKobo,
+    }).catch((err) => {
+      console.error("[purchaseFlow] promo redemption failed:", err)
+      return false
+    })
+    if (!redeemed) {
+      promoId = null
+      pricing.chargeAmountKobo += promoDiscountKobo
+      promoDiscountKobo = 0
+      await d1Query("UPDATE vtu_orders SET amount_kobo = ? WHERE id = ?", [pricing.chargeAmountKobo, orderId]).catch((err) =>
+        console.error("[purchaseFlow] promo fallback amount correction failed:", orderId, err),
+      )
+    }
+  }
 
   // 5. Debit wallet BEFORE attempting fulfillment (never let a user's
   // balance and their order fulfillment race each other).
@@ -289,6 +364,9 @@ export async function runPurchaseFlow(params: PurchaseFlowParams): Promise<Purch
       attempts: [],
       failureReason: debit.message,
     })
+    // Failed orders release their coupon AND promo redemption (the
+    // customer keeps neither the discount nor a used slot).
+    if (promoId) await releasePromoForOrder(orderId).catch(() => undefined)
     return { success: false, message: debit.message ?? "Insufficient wallet balance", orderId }
   }
 
@@ -404,6 +482,9 @@ export async function runPurchaseFlow(params: PurchaseFlowParams): Promise<Purch
       relatedOrderId: orderId,
     })
     newBalanceKobo = refund.newBalanceKobo
+    // The order failed - give the promo redemption back (same contract
+    // as the spin coupon restore inside finalizeOrder).
+    if (promoId) await releasePromoForOrder(orderId).catch(() => undefined)
   } else if (isPending) {
     // Debit stands (provider accepted the order - do not refund a
     // request that's genuinely in flight). Cashback and referral are
@@ -467,14 +548,17 @@ export async function runPurchaseFlow(params: PurchaseFlowParams): Promise<Purch
       : succeeded
         ? cashbackEarnedKobo > 0
           ? `Purchase successful - you earned ₦${(cashbackEarnedKobo / 100).toLocaleString()} cashback`
-          : couponDiscountKobo > 0
-            ? `Purchase successful - your spin coupon saved you ₦${(couponDiscountKobo / 100).toLocaleString()}`
-            : "Purchase successful"
+          : promoDiscountKobo > 0
+            ? `Purchase successful - your promo code saved you ₦${(promoDiscountKobo / 100).toLocaleString()}`
+            : couponDiscountKobo > 0
+              ? `Purchase successful - your spin coupon saved you ₦${(couponDiscountKobo / 100).toLocaleString()}`
+              : "Purchase successful"
         : `${failureMessage ?? routerResult.message} Your wallet has been refunded.`,
     chargedAmountKobo: pricing.chargeAmountKobo,
     newBalanceKobo,
     cashbackEarnedKobo,
     couponDiscountKobo,
+    promoDiscountKobo,
     deliveredData: succeeded ? deliveredData : undefined,
     isPending,
   }

@@ -8,7 +8,7 @@ export async function POST(req: NextRequest) {
   if (!auth.ok) return auth.error
 
   try {
-    const { biller, meterNumber, amountKobo, meterType, transactionPin } = await req.json()
+    const { biller, meterNumber, amountKobo, meterType, transactionPin, promoCode } = await req.json()
     if (!biller || !meterNumber || !amountKobo || !transactionPin) {
       return NextResponse.json(
         { error: "biller, meterNumber, amountKobo, and transactionPin are required" },
@@ -24,6 +24,8 @@ export async function POST(req: NextRequest) {
       planCode: meterType ?? null, // 'prepaid' | 'postpaid'
       requestedAmountKobo: amountKobo,
       transactionPin,
+      // RETENTION FEATURE — promo code, re-validated server-side in purchaseFlow.
+      promoCode: typeof promoCode === "string" ? promoCode.trim().toUpperCase().slice(0, 24) : undefined,
     })
 
     return NextResponse.json(result, { status: result.success ? 200 : 400 })

@@ -29,6 +29,7 @@ import {
   Star,
   ArrowUp,
   ArrowDown,
+  PiggyBank,
   type LucideIcon,
   Eye,
   EyeOff,
@@ -39,6 +40,7 @@ import { useAuth } from "@/hooks/useAuth"
 import { createClient } from "@/src/services/providers/supabase/client"
 import { formatNaira } from "@/lib/utils"
 import { getJSON, setJSON } from "@/lib/storage"
+import { beneficiaryBuyHref } from "@/lib/beneficiaryBuy"
 import { DashboardAnnouncement } from "@/components/dashboard/DashboardAnnouncement"
 import {
   DashboardPopupAnnouncement,
@@ -118,6 +120,20 @@ interface WalletTx {
   created_at: string
 }
 
+// RETENTION FEATURE — quick-buy: a recent successful airtime/data
+// recipient, rendered as a one-tap card that deep-links the buy page
+// with the number pre-filled. Comes from the dashboard summary API
+// (piggybacked query, no extra request). Removing the quickBuy field
+// from the summary API, the section below, and lib/beneficiaryBuy.ts
+// removes the feature entirely.
+interface QuickBuyRecipient {
+  serviceType: string
+  networkOrBiller: string
+  recipient: string
+  times: number
+  lastAt: string
+}
+
 type ActivityItem =
   | { kind: "order"; id: string; created_at: string; data: Order }
   | { kind: "wallet"; id: string; created_at: string; data: WalletTx }
@@ -139,6 +155,9 @@ const QUICK_LINKS: {
   { href: "/refund", label: "Withdraw", icon: ArrowDownToLine, category: "money", tileClass: "from-emerald-500 to-green-700 text-white" },
   { href: "/dashboard/services/airtime-to-cash", label: "A2C Wallet", icon: Banknote, category: "money", tileClass: "from-lime-500 to-emerald-700 text-white" },
   { href: "/rewards", label: "Rewards", icon: Gift, category: "money", tileClass: "from-violet-500 to-purple-700 text-white" },
+  // RETENTION FEATURE — savings vault quick action. Remove this entry,
+  // /savings and src/services/savingsVault.ts to remove the feature.
+  { href: "/savings", label: "Vault", icon: PiggyBank, category: "money", tileClass: "from-teal-500 to-emerald-700 text-white" },
   { href: "/play", label: "Play & Earn", icon: PartyPopper, category: "money", tileClass: "from-fuchsia-500 to-pink-700 text-white" },
   { href: "/dashboard/services/airtime", label: "Airtime", icon: Smartphone, category: "spend", tileClass: "from-blue-100 to-blue-200 text-blue-700 dark:from-blue-950/60 dark:to-blue-900/60 dark:text-blue-300" },
   { href: "/dashboard/services/data", label: "Data", icon: Wifi, category: "spend", tileClass: "from-violet-100 to-violet-200 text-violet-700 dark:from-violet-950/60 dark:to-violet-900/60 dark:text-violet-300" },
@@ -184,6 +203,9 @@ const WALLET_LABELS: Record<string, string> = {
   ambassador_payout: "Ambassador payout",
   a2c_credit: "Airtime-to-Cash",
   rewards_withdrawal: "Rewards withdrawal",
+  // RETENTION FEATURE — savings vault ledger labels.
+  savings_lock: "Vault deposit",
+  savings_unlock: "Vault withdrawal",
 }
 
 export default function DashboardPage() {
@@ -197,6 +219,7 @@ export default function DashboardPage() {
   })
   const [balanceUpdatedAt, setBalanceUpdatedAt] = useState<number | null>(null)
   const [activity, setActivity] = useState<ActivityItem[]>([])
+  const [quickBuy, setQuickBuy] = useState<QuickBuyRecipient[]>([])
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [retryCount, setRetryCount] = useState(0)
@@ -276,7 +299,7 @@ export default function DashboardPage() {
       // and re-mounts feel instant on 2G/3G networks - the user sees
       // their balance, recent transactions, and quick actions without
       // waiting for a fresh fetch.
-      const cached = getJSON<{ balanceKobo?: number; a2cBalanceKobo?: number; rewardsBalanceKobo?: number; orders?: Order[]; walletTransactions?: WalletTx[]; streak?: { canCheckInToday?: boolean; nextRewardKobo?: number }; activity?: ActivityItem[] } | null>(SUMMARY_CACHE_KEY, null as unknown as { balanceKobo?: number; a2cBalanceKobo?: number; rewardsBalanceKobo?: number; orders?: Order[]; walletTransactions?: WalletTx[]; streak?: { canCheckInToday?: boolean; nextRewardKobo?: number }; activity?: ActivityItem[] } | null)
+      const cached = getJSON<{ balanceKobo?: number; a2cBalanceKobo?: number; rewardsBalanceKobo?: number; orders?: Order[]; walletTransactions?: WalletTx[]; streak?: { canCheckInToday?: boolean; nextRewardKobo?: number }; activity?: ActivityItem[]; quickBuy?: QuickBuyRecipient[] } | null>(SUMMARY_CACHE_KEY, null as unknown as { balanceKobo?: number; a2cBalanceKobo?: number; rewardsBalanceKobo?: number; orders?: Order[]; walletTransactions?: WalletTx[]; streak?: { canCheckInToday?: boolean; nextRewardKobo?: number }; activity?: ActivityItem[]; quickBuy?: QuickBuyRecipient[] } | null)
       if (cached && !cancelled) {
         if (typeof cached.balanceKobo === "number") {
           setBalanceKobo(cached.balanceKobo)
@@ -292,6 +315,7 @@ export default function DashboardPage() {
         if (Array.isArray(cached.activity)) {
           setActivity(cached.activity.slice(0, 5))
         }
+        if (Array.isArray(cached.quickBuy)) setQuickBuy(cached.quickBuy)
         // We have a cached render - mark loading false even before the
         // network call returns. The fresh fetch will silently update
         // state when it lands.
@@ -333,6 +357,7 @@ export default function DashboardPage() {
 
         const recentActivity = merged.slice(0, 5)
         setActivity(recentActivity)
+        setQuickBuy(Array.isArray(data.quickBuy) ? data.quickBuy.slice(0, 6) : [])
 
         // Persist to localStorage for the next mount.
         try {
@@ -342,6 +367,7 @@ export default function DashboardPage() {
             rewardsBalanceKobo: data.rewardsBalanceKobo ?? 0,
             streak: data.streak,
             activity: recentActivity,
+            quickBuy: Array.isArray(data.quickBuy) ? data.quickBuy.slice(0, 6) : [],
             cachedAt: Date.now(),
           }, SUMMARY_TTL_MS)
         } catch { /* storage may be unavailable - non-fatal */ }
@@ -562,6 +588,39 @@ export default function DashboardPage() {
           })}
         </div> : <div className="mt-3 rounded-2xl border border-dashed border-border bg-card px-5 py-8 text-center"><p className="text-sm font-medium text-secondary">No matching actions</p><p className="mt-1 text-xs text-muted-foreground">Try another service name.</p><button type="button" onClick={() => setQuickActionQuery("")} className="mt-3 text-xs font-semibold text-primary hover:underline">Clear search</button></div>}
       </div>
+
+      {/* RETENTION FEATURE — quick-buy cards for recent successful
+          recipients. Two taps total: tap card → review & pay. The href
+          deep-links the airtime/data page with the number pre-filled. */}
+      {quickBuy.length > 0 && !loading && (
+        <section className="mt-5 rounded-2xl border border-border/70 bg-card p-4 shadow-sm sm:p-5" aria-labelledby="quick-buy-title">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <h2 id="quick-buy-title" className="text-sm font-semibold text-secondary">Quick buy</h2>
+              <p className="mt-1 text-xs text-muted-foreground">Repeat a recent purchase with the number pre-filled.</p>
+            </div>
+            <Link href="/beneficiaries" className="text-xs font-semibold text-primary hover:underline">Saved</Link>
+          </div>
+          <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
+            {quickBuy.map((r) => {
+              const href = beneficiaryBuyHref({ service_type: r.serviceType, network_or_biller: r.networkOrBiller, recipient: r.recipient })
+              if (!href) return null
+              return (
+                <Link
+                  key={`${r.serviceType}-${r.recipient}`}
+                  href={href}
+                  className="group flex min-w-0 flex-col justify-center gap-1 rounded-xl border border-border bg-card px-3 py-3 transition hover:border-primary/40 hover:bg-primary/5"
+                >
+                  <span className="truncate text-sm font-semibold text-secondary group-hover:text-primary">{r.recipient}</span>
+                  <span className="truncate text-[11px] capitalize text-muted-foreground">
+                    {r.serviceType.replaceAll("_", " ")} · {r.networkOrBiller}{r.times > 1 ? ` · ${r.times}×` : ""}
+                  </span>
+                </Link>
+              )
+            })}
+          </div>
+        </section>
+      )}
 
       {recentServices.length > 0 && !loading && (
         <section className="mt-5 rounded-2xl border border-border/70 bg-card p-4 shadow-sm sm:p-5" aria-labelledby="recent-services-title">

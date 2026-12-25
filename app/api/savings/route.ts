@@ -1,5 +1,5 @@
 // app/api/savings/route.ts
-// RETENTION FEATURE — savings vault list/create. All money movement
+// RETENTION FEATURE; savings vault list/create. All money movement
 // (lock/unlock) lives in /api/savings/[id] and requires the transaction
 // PIN; this route only reads and creates the named pots.
 import { NextRequest, NextResponse } from "next/server"

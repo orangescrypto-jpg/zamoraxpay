@@ -1,9 +1,9 @@
 // src/services/savingsVault.ts
-// RETENTION FEATURE — savings vaults ("lock ₦X for airtime").
+// RETENTION FEATURE; savings vaults ("lock ₦X for airtime").
 //
 // A vault is a user-created pot: money moves OUT of the main wallet into
 // the vault (ledger debit type 'savings_lock') and back out on demand
-// (ledger credit type 'savings_unlock'). The point is an EARMARK — money
+// (ledger credit type 'savings_unlock'). The point is an EARMARK; money
 // in a vault can't be frittered away on small impulse spends, it's set
 // aside for the purchases the user is saving for, most of all airtime
 // and data.
@@ -22,7 +22,7 @@
 //    round-trip laundering path.
 //  - The vault balance is a stored column updated with guarded atomic
 //    statements (balance = balance ± ?), the same pattern wallet.ts
-//    uses — no read-modify-write races.
+//    uses; no read-modify-write races.
 //
 // REMOVING THIS FEATURE LATER: delete this file, the /api/savings
 // routes, app/(dashboard)/savings, the two QUICK_LINKS/nav entries, the
@@ -44,12 +44,17 @@ export interface SavingsVault {
   createdAt: string
 }
 
+function toSafeInt(value: unknown): number {
+  const n = Number(value)
+  return Number.isFinite(n) ? n : 0
+}
+
 function mapVault(r: any): SavingsVault {
   return {
     id: r.id,
     name: r.name,
-    targetKobo: Number(r.target_kobo ?? 0),
-    balanceKobo: Number(r.balance_kobo ?? 0),
+    targetKobo: toSafeInt(r.target_kobo),
+    balanceKobo: toSafeInt(r.balance_kobo),
     lockedUntil: r.locked_until ?? null,
     createdAt: r.created_at,
   }
@@ -130,7 +135,7 @@ export async function lockFunds(
   if (!debit.success) return { success: false, message: debit.message ?? "Not enough wallet balance to lock that amount." }
 
   // Atomic vault credit. If this fails, put the wallet money straight
-  // back — never leave money in limbo between wallet and vault.
+  // back; never leave money in limbo between wallet and vault.
   let updated: { results?: any[] }
   try {
     updated = await d1Query(
@@ -162,7 +167,7 @@ export async function unlockFunds(
   const pin = await verifyPin(userId, params.transactionPin, nativeDB)
   if (!pin.ok) return { success: false, message: pin.message ?? "PIN check failed." }
 
-  // Guarded atomic vault debit — the "do you have enough in the vault"
+  // Guarded atomic vault debit; the "do you have enough in the vault"
   // check and the subtraction happen inside one statement, so parallel
   // unlocks can never overdraw a vault.
   const updated = await d1Query(
@@ -188,7 +193,7 @@ export async function unlockFunds(
     )
     return { success: true, message: "Moved back to your wallet.", vaultBalanceKobo: Number(vaultBalanceKobo), newWalletBalanceKobo: credit.newBalanceKobo }
   } catch (err) {
-    // Credit failed — put the money back in the vault so nothing is lost.
+    // Credit failed; put the money back in the vault so nothing is lost.
     await d1Query(
       "UPDATE savings_vaults SET balance_kobo = balance_kobo + ? WHERE id = ? AND user_id = ?",
       [amountKobo, params.vaultId, userId],

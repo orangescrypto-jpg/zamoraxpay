@@ -150,7 +150,20 @@ export async function lockFunds(
     ).catch(() => undefined)
     throw err
   }
-  const vaultBalanceKobo = Number(updated.results?.[0]?.balance_kobo ?? 0)
+
+  // The UPDATE matched no row (vault deleted/deactivated mid-request, or a
+  // race). Nothing was actually credited to the vault, so the wallet debit
+  // must be rolled back; never report success while money is unaccounted
+  // for.
+  if (!updated.results?.[0]) {
+    await creditWallet(
+      { userId, amountKobo, type: "savings_unlock", reference: `ZPSVRETRY-${randomUUID()}`, metadata: { kind: "vault_lock_rollback", vaultId: params.vaultId } },
+      nativeDB,
+    ).catch(() => undefined)
+    return { success: false, message: "Could not find that vault to lock money into. Your wallet has not been charged." }
+  }
+
+  const vaultBalanceKobo = toSafeInt(updated.results[0].balance_kobo)
   return { success: true, message: "Locked into your vault.", vaultBalanceKobo, newWalletBalanceKobo: debit.newBalanceKobo }
 }
 

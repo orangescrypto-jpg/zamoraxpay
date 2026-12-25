@@ -21,6 +21,11 @@ export async function GET() {
   const siteKey = await getTurnstileSiteKey().catch(() => null)
   return NextResponse.json(
     { turnstileSiteKey: siteKey },
-    { headers: { "Cache-Control": "public, max-age=60" } },
+    // no-store: this is a one-line public value and must NEVER be served
+    // stale. A cached old key here means "widget renders with a key that
+    // no longer matches the secret" -> every signup rejected with
+    // invalid-input-response until the cache expires. Cheap endpoint,
+    // always fetch it fresh (browser + Cloudflare edge).
+    { headers: { "Cache-Control": "no-store" } },
   )
 }

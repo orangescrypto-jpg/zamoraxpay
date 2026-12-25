@@ -1,3 +1,4 @@
+// app/api/dashboard/summary/route.ts
 import { NextRequest, NextResponse } from "next/server"
 import { requireAuth } from "@/lib/auth-server"
 import { d1Query } from "@/lib/d1"
@@ -8,11 +9,15 @@ import { getCombinedPoolBalances } from "@/src/services/withdrawals"
 // One authenticated dashboard read replaces three separate API requests.
 // The underlying D1 reads still run in parallel, but the browser only
 // creates one Worker/function invocation for the dashboard summary.
+//
+// Quick-buy is NOT computed here any more: it is built client-side from
+// each device's local purchase log (lib/quickBuyStore.ts), so it is
+// per-device and no longer costs a query on every dashboard load.
 export async function GET(req: NextRequest) {
   const auth = await requireAuth(req)
   if (!auth.ok) return auth.error
 
-  const [walletResult, orders, walletTransactions, streak, poolBalances, quickBuy] = await Promise.all([
+  const [walletResult, orders, walletTransactions, streak, poolBalances] = await Promise.all([
     // Balance and cashback live on the same row; one read is enough.
     d1Query("SELECT balance_kobo, cashback_kobo FROM wallets WHERE user_id = ?", [auth.uid]),
     // The dashboard renders only the five newest feed items. Five from each
@@ -26,19 +31,6 @@ export async function GET(req: NextRequest) {
     // rollups), not three separate pool computations each re-scanning
     // the ledger on every dashboard view. See getCombinedPoolBalances.
     getCombinedPoolBalances(auth.uid),
-    // RETENTION FEATURE — quick-buy: the user's most recent successful
-    // airtime/data recipients in ONE grouped query (piggybacked on this
-    // already-batched read instead of costing a separate API call).
-    // The dashboard renders them as one-tap "buy again" cards.
-    d1Query(
-      `SELECT service_type, network_or_biller, recipient, COUNT(*) AS times, MAX(created_at) AS last_at
-         FROM vtu_orders
-        WHERE user_id = ? AND status = 'success' AND service_type IN ('airtime', 'data')
-        GROUP BY service_type, network_or_biller, recipient
-        ORDER BY last_at DESC
-        LIMIT 6`,
-      [auth.uid],
-    ),
   ])
 
   const wallet = walletResult.results?.[0] as { balance_kobo?: number; cashback_kobo?: number } | undefined
@@ -51,12 +43,5 @@ export async function GET(req: NextRequest) {
     orders,
     walletTransactions,
     streak,
-    quickBuy: (quickBuy.results ?? []).map((r: any) => ({
-      serviceType: String(r.service_type),
-      networkOrBiller: String(r.network_or_biller),
-      recipient: String(r.recipient),
-      times: Number(r.times) || 1,
-      lastAt: String(r.last_at),
-    })),
   })
 }

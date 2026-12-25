@@ -41,6 +41,7 @@ import { createClient } from "@/src/services/providers/supabase/client"
 import { formatNaira } from "@/lib/utils"
 import { getJSON, setJSON } from "@/lib/storage"
 import { beneficiaryBuyHref } from "@/lib/beneficiaryBuy"
+import { getQuickBuyRecipients, type QuickBuyRecipient } from "@/lib/quickBuyStore"
 import { DashboardAnnouncement } from "@/components/dashboard/DashboardAnnouncement"
 import {
   DashboardPopupAnnouncement,
@@ -122,17 +123,10 @@ interface WalletTx {
 
 // RETENTION FEATURE — quick-buy: a recent successful airtime/data
 // recipient, rendered as a one-tap card that deep-links the buy page
-// with the number pre-filled. Comes from the dashboard summary API
-// (piggybacked query, no extra request). Removing the quickBuy field
-// from the summary API, the section below, and lib/beneficiaryBuy.ts
-// removes the feature entirely.
-interface QuickBuyRecipient {
-  serviceType: string
-  networkOrBiller: string
-  recipient: string
-  times: number
-  lastAt: string
-}
+// with the number pre-filled. Built entirely from this device's local
+// purchase log (lib/quickBuyStore.ts), per device, no server round
+// trip. Removing lib/quickBuyStore.ts, the section below, and
+// lib/beneficiaryBuy.ts removes the feature entirely.
 
 type ActivityItem =
   | { kind: "order"; id: string; created_at: string; data: Order }
@@ -290,6 +284,13 @@ export default function DashboardPage() {
     .filter((link, index, list) => list.findIndex((candidate) => candidate.href === link.href) === index)
     .slice(0, 3)
 
+  // Quick buy is derived entirely from this device's local purchase log
+  // (lib/quickBuyStore.ts), independent of the summary cache/network
+  // cycle below, so it is per-device and needs no server round trip.
+  useEffect(() => {
+    setQuickBuy(getQuickBuyRecipients())
+  }, [])
+
   useEffect(() => {
     let cancelled = false
 
@@ -299,7 +300,7 @@ export default function DashboardPage() {
       // and re-mounts feel instant on 2G/3G networks - the user sees
       // their balance, recent transactions, and quick actions without
       // waiting for a fresh fetch.
-      const cached = getJSON<{ balanceKobo?: number; a2cBalanceKobo?: number; rewardsBalanceKobo?: number; orders?: Order[]; walletTransactions?: WalletTx[]; streak?: { canCheckInToday?: boolean; nextRewardKobo?: number }; activity?: ActivityItem[]; quickBuy?: QuickBuyRecipient[] } | null>(SUMMARY_CACHE_KEY, null as unknown as { balanceKobo?: number; a2cBalanceKobo?: number; rewardsBalanceKobo?: number; orders?: Order[]; walletTransactions?: WalletTx[]; streak?: { canCheckInToday?: boolean; nextRewardKobo?: number }; activity?: ActivityItem[]; quickBuy?: QuickBuyRecipient[] } | null)
+      const cached = getJSON<{ balanceKobo?: number; a2cBalanceKobo?: number; rewardsBalanceKobo?: number; orders?: Order[]; walletTransactions?: WalletTx[]; streak?: { canCheckInToday?: boolean; nextRewardKobo?: number }; activity?: ActivityItem[] } | null>(SUMMARY_CACHE_KEY, null as unknown as { balanceKobo?: number; a2cBalanceKobo?: number; rewardsBalanceKobo?: number; orders?: Order[]; walletTransactions?: WalletTx[]; streak?: { canCheckInToday?: boolean; nextRewardKobo?: number }; activity?: ActivityItem[] } | null)
       if (cached && !cancelled) {
         if (typeof cached.balanceKobo === "number") {
           setBalanceKobo(cached.balanceKobo)
@@ -315,7 +316,6 @@ export default function DashboardPage() {
         if (Array.isArray(cached.activity)) {
           setActivity(cached.activity.slice(0, 5))
         }
-        if (Array.isArray(cached.quickBuy)) setQuickBuy(cached.quickBuy)
         // We have a cached render - mark loading false even before the
         // network call returns. The fresh fetch will silently update
         // state when it lands.
@@ -357,7 +357,6 @@ export default function DashboardPage() {
 
         const recentActivity = merged.slice(0, 5)
         setActivity(recentActivity)
-        setQuickBuy(Array.isArray(data.quickBuy) ? data.quickBuy.slice(0, 6) : [])
 
         // Persist to localStorage for the next mount.
         try {
@@ -367,7 +366,6 @@ export default function DashboardPage() {
             rewardsBalanceKobo: data.rewardsBalanceKobo ?? 0,
             streak: data.streak,
             activity: recentActivity,
-            quickBuy: Array.isArray(data.quickBuy) ? data.quickBuy.slice(0, 6) : [],
             cachedAt: Date.now(),
           }, SUMMARY_TTL_MS)
         } catch { /* storage may be unavailable - non-fatal */ }

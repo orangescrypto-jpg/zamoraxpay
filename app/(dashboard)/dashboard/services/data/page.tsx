@@ -15,6 +15,7 @@ import { PinKeypad } from "@/components/ui/pin-keypad"
 import { normalizeNgPhone } from "@/lib/phoneNormalize"
 import { RecentPhoneChips } from "@/components/ui/recent-phone-chips"
 import { pushRecentPhone } from "@/lib/recentPhones"
+import { recordQuickBuy } from "@/lib/quickBuyStore"
 import { AmountChips } from "@/components/ui/amount-chips"
 import { detectNetwork, matchesSelectedNetwork, type NetworkName } from "@/lib/networkDetect"
 import { PurchaseReviewDialog } from "@/components/dashboard/PurchaseReviewDialog"
@@ -520,6 +521,7 @@ export default function DataPage() {
       setGiftShareText_(null)
     }
     pushRecentPhone(phone.trim())
+    recordQuickBuy({ serviceType: "data", networkOrBiller: network, recipient: phone.trim() })
     setPhone("")
     setPin("")
     setIsGift(false)

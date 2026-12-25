@@ -15,6 +15,11 @@
 //   AdSenseLoader component)
 // - 'unsafe-inline' on style is required by Next.js styled-jsx / Tailwind
 //   CSS-in-JS runtime.
+// BUGFIX (Turnstile invisible on /signup): the CSP never allowed
+// https://challenges.cloudflare.com, so browsers silently blocked both the
+// Turnstile script AND the iframe it renders its checkbox into — the widget
+// never appeared and the submit button stayed disabled. It must be in BOTH
+// script-src (api.js) and frame-src (the challenge iframe).
 // SECURITY FIX (audit finding: CSP contradiction): the comment said
 // 'unsafe-eval' stays disabled but the policy included it. It is now
 // actually removed — no shipped code needs eval (dev-mode React
@@ -24,14 +29,17 @@ const supabaseHost = process.env.NEXT_PUBLIC_SUPABASE_URL
   : "*.supabase.co"
 const r2Host = process.env.NEXT_PUBLIC_R2_HOSTNAME || "*.r2.dev"
 const isDev = process.env.NODE_ENV === "development"
+// Cloudflare Turnstile needs challenges.cloudflare.com in script-src (the
+// api.js loader) AND frame-src (the checkbox/verify iframe). Without these
+// the signup CAPTCHA silently never renders — see components/ui/turnstile-widget.tsx.
 const csp = [
   "default-src 'self'",
-  `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ""} https://pagead2.googlesyndication.com https://www.googletagmanager.com https://www.google-analytics.com`,
+  `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ""} https://challenges.cloudflare.com https://pagead2.googlesyndication.com https://www.googletagmanager.com https://www.google-analytics.com`,
   `style-src 'self' 'unsafe-inline' https://fonts.googleapis.com`,
   `img-src 'self' data: blob: https: ${supabaseHost.startsWith("*.") ? supabaseHost : "https://" + supabaseHost} https://${r2Host} https://lh3.googleusercontent.com`,
   `font-src 'self' data: https://fonts.gstatic.com`,
   `connect-src 'self' https: ${supabaseHost.startsWith("*.") ? supabaseHost : "https://" + supabaseHost} https://${r2Host}`,
-  `frame-src 'self' https://www.google.com https://googleads.g.doubleclick.net`,
+  `frame-src 'self' https://challenges.cloudflare.com https://www.google.com https://googleads.g.doubleclick.net`,
   `object-src 'none'`,
   `base-uri 'self'`,
   `form-action 'self' https:`,

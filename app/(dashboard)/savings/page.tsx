@@ -1,10 +1,10 @@
 // app/(dashboard)/savings/page.tsx
 "use client"
-// RETENTION FEATURE — Savings Vault UI. Users create named pots, lock
+// RETENTION FEATURE: Savings Vault UI. Users create named pots, lock
 // wallet money into them (PIN-gated), and unlock it back when they're
 // ready to spend. Vaulted money is an earmark for future purchases:
 // unlocked money returns to the wallet as spend-only balance (not a
-// withdrawable pool) — see src/services/savingsVault.ts.
+// withdrawable pool); see src/services/savingsVault.ts.
 import { useCallback, useEffect, useState } from "react"
 import Link from "next/link"
 import { Lock, Plus, Trash2, Unlock, Vault } from "lucide-react"
@@ -36,7 +36,7 @@ export default function SavingsPage() {
   const [lockedUntil, setLockedUntil] = useState("")
   const [creating, setCreating] = useState(false)
 
-  // Move-money dialog (lock/unlock) — one dialog, mode-driven.
+  // Move-money dialog (lock/unlock); one dialog, mode-driven.
   const [moveMode, setMoveMode] = useState<null | { mode: "lock" | "unlock"; vault: VaultRow }>(null)
   const [moveAmount, setMoveAmount] = useState("")
   const [movePin, setMovePin] = useState("")
@@ -134,7 +134,7 @@ export default function SavingsPage() {
     }
   }
 
-  const totalLocked = vaults.reduce((sum, v) => sum + (v.balance_kobo ?? 0), 0)
+  const totalLocked = vaults.reduce((sum, v) => sum + (Number.isFinite(v.balance_kobo) ? v.balance_kobo : 0), 0)
 
   return (
     <div className="container max-w-2xl py-8">
@@ -142,7 +142,7 @@ export default function SavingsPage() {
         <div>
           <h1 className="flex items-center gap-2 text-2xl font-heading font-bold text-secondary"><Vault className="h-6 w-6 text-primary" /> Savings Vault</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Lock money away for the purchases you're saving for. Unlock anytime — it always comes back to your wallet.
+            Lock money away for the purchases you're saving for. Unlock anytime, it always comes back to your wallet.
           </p>
         </div>
         <button type="button" onClick={() => setShowCreate((v) => !v)} className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-primary px-3.5 py-2.5 text-sm font-semibold text-white hover:opacity-90">
@@ -191,7 +191,9 @@ export default function SavingsPage() {
       ) : (
         <div className="space-y-3">
           {vaults.map((v) => {
-            const pct = v.target_kobo > 0 ? Math.min(100, Math.round((v.balance_kobo / v.target_kobo) * 100)) : null
+            const targetKobo = Number.isFinite(v.target_kobo) ? v.target_kobo : 0
+            const balanceKobo = Number.isFinite(v.balance_kobo) ? v.balance_kobo : 0
+            const pct = targetKobo > 0 ? Math.min(100, Math.round((balanceKobo / targetKobo) * 100)) : null
             return (
               <div key={v.id} className="rounded-2xl border border-border bg-card p-4 shadow-sm sm:p-5">
                 <div className="flex items-start justify-between gap-3">
@@ -199,14 +201,14 @@ export default function SavingsPage() {
                     <p className="truncate text-sm font-semibold text-secondary">{v.name}</p>
                     {v.locked_until && <p className="mt-0.5 text-[11px] text-muted-foreground">Unlock date: {v.locked_until.slice(0, 10)} (unlock early anytime)</p>}
                   </div>
-                  <p className="shrink-0 text-lg font-bold tabular-nums text-secondary">{formatNaira(v.balance_kobo)}</p>
+                  <p className="shrink-0 text-lg font-bold tabular-nums text-secondary">{formatNaira(balanceKobo)}</p>
                 </div>
                 {pct !== null && (
                   <div className="mt-3">
                     <div className="h-2 overflow-hidden rounded-full bg-muted">
                       <div className="h-full rounded-full bg-primary" style={{ width: `${Math.max(3, pct)}%` }} />
                     </div>
-                    <p className="mt-1 text-[11px] text-muted-foreground">{pct}% of your {formatNaira(v.target_kobo)} target</p>
+                    <p className="mt-1 text-[11px] text-muted-foreground">{pct}% of your {formatNaira(targetKobo)} target</p>
                   </div>
                 )}
                 <div className="mt-4 flex flex-wrap gap-2">
@@ -229,7 +231,7 @@ export default function SavingsPage() {
       )}
 
       <p className="mt-6 rounded-2xl border border-border bg-muted/30 p-4 text-xs leading-relaxed text-muted-foreground">
-        Money in a vault is still yours and always unlockable — the vault just keeps it out of everyday impulse spending.
+        Money in a vault is still yours and always unlockable, the vault just keeps it out of everyday impulse spending.
         Unlocked money returns to your wallet ready to spend on airtime, data and bills. It isn't part of the withdrawable
         rewards balance, and locking/unlocking requires your transaction PIN.
       </p>

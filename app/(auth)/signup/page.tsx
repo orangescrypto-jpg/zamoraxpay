@@ -323,6 +323,7 @@ export default function SignupPage() {
           <TurnstileWidget
             onVerify={(token) => setTurnstileToken(token)}
             onExpire={() => setTurnstileToken(null)}
+            onError={() => setTurnstileToken(null)}
             resetSignal={turnstileResetSignal}
             siteKey={turnstileSiteKey}
           />

@@ -1,7 +1,7 @@
 // app/api/savings/[id]/route.ts
-// RETENTION FEATURE — move money in/out of a savings vault (PIN-gated)
+// RETENTION FEATURE; move money in/out of a savings vault (PIN-gated)
 // and delete an empty vault. Both movements are atomic guarded updates
-// with rollback — see src/services/savingsVault.ts for the money rules.
+// with rollback; see src/services/savingsVault.ts for the money rules.
 import { NextRequest, NextResponse } from "next/server"
 import { requireAuth } from "@/lib/auth-server"
 import { deleteVault, lockFunds, unlockFunds } from "@/src/services/savingsVault"

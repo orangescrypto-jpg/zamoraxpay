@@ -4,7 +4,9 @@ const sw = self;
 // Bump this on every deploy so old caches are torn down instead of served
 // stale. (Previously hardcoded "v1" forever - stale cache was likely the
 // cause of the "loads then disappears" bug.)
-const CACHE_NAME = "zamoraxpay-v4";
+// v5: Turnstile CSP fix deploy — forces every returning client to drop
+// cached JS/HTML from before the fix so the signup CAPTCHA appears.
+const CACHE_NAME = "zamoraxpay-v5";
 const STATIC_ASSETS = [
   "/",
   "/manifest.json",

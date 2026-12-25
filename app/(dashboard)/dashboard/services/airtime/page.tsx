@@ -18,6 +18,7 @@ import { PinKeypad } from "@/components/ui/pin-keypad"
 import { normalizeNgPhone } from "@/lib/phoneNormalize"
 import { RecentPhoneChips } from "@/components/ui/recent-phone-chips"
 import { pushRecentPhone } from "@/lib/recentPhones"
+import { recordQuickBuy } from "@/lib/quickBuyStore"
 import { PromoCodeField, type ValidatedPromo } from "@/components/dashboard/PromoCodeField"
 import { GiftMessageField, GiftShareButton, giftShareText } from "@/components/dashboard/GiftMessageField"
 
@@ -193,6 +194,7 @@ export default function AirtimePage() {
           setGiftShareText_(null)
         }
         pushRecentPhone(phone.trim())
+        recordQuickBuy({ serviceType: "airtime", networkOrBiller: network, recipient: phone.trim() })
         setPhone("")
         setAmount("")
         setPin("")

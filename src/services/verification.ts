@@ -3,39 +3,25 @@
 //
 // The Buy Cable / Electricity / Betting pages call OUR authenticated API
 // routes (see app/api/verify/*) - never the provider directly, and never
-// with a provider key in the browser. This service resolves which provider
-// is currently enabled for the service and, when that provider is
-// mySubwallet, uses its verification endpoints:
-//   GET  /api/cable/cable-validation?cable=&iuc=  -> { status, name }
-//   GET  /api/bill/bill-validation?disco=&meter_number=&meter_type=
-//                                                 -> { status, customer_name, customer_address }
-//   POST /api/verifybetting { betting_id, customer_id }
-//                                                 -> { status: true (boolean!), data:{ customer_name } }
+// with a provider key in the browser.
 //
-// GRACEFUL FALLBACK: when mySubwallet is not the active provider for the
-// service (another provider is enabled, or none is), verification returns
-// { available: false } instead of an error - the pages then simply skip the
-// verified-name banner, exactly the behavior those pages had before this
-// existed. Only failures from an ACTIVE mySubwallet (wrong smartcard, bad
-// meter, unknown betting ID) surface as verification errors.
+// Verification is provider-neutral: every enabled provider for the service
+// that has a verify endpoint is asked (currently mySubwallet and
+// ClubKonnect), whatever its priority. One confirmation is enough. A warning
+// is shown only when all of them fail to confirm. This does not affect
+// which provider processes the purchase; vtuRouter.ts decides that.
 //
-// IMPORTANT: "active" here means mySubwallet is the TOP-PRIORITY provider
-// for this service (isPrimary below), not merely one of several enabled
-// providers. The purchase itself is routed by vtuRouter.ts in priority
-// order, so if a lower-priority provider (e.g. ClubKonnect) is the one
-// that will actually process the purchase, running mySubwallet's
-// verification first would wrongly block a valid purchase: mySubwallet
-// may not have that biller mapped yet, or its own verify call can fail
-// for reasons unrelated to whether the account is real. When mySubwallet
-// is not primary, verification is skipped entirely (available: false)
-// rather than surfaced as a false "could not be verified" error.
+// When no enabled provider can verify, the result is { available: false }
+// and the pages skip the verified-name banner.
 
 import { getActiveVtuProviders, getVtuProviderCredentials } from "@/src/services/config"
+import { verifySmartcard, verifyMeter, verifyBettingAccount } from "@/src/services/providers/vtu/mysubwallet"
 import {
-  verifySmartcard,
-  verifyMeter,
-  verifyBettingAccount,
-} from "@/src/services/providers/vtu/mysubwallet"
+  verifyClubkonnectSmartcard,
+  verifyClubkonnectMeter,
+  verifyClubkonnectBetting,
+} from "@/src/services/providers/vtu/clubkonnect"
+import type { VtuProviderCredentials } from "@/src/services/providers/vtu/types"
 
 export interface VerificationOutcome {
   // true = a live provider-backed verification ran and returned a name.
@@ -48,21 +34,32 @@ export interface VerificationOutcome {
   message?: string
 }
 
-async function activeCredentials(serviceType: "cable" | "electricity" | "betting", nativeDB?: any) {
-  const active = await getActiveVtuProviders(serviceType, nativeDB)
-  const mySubwallet = active.find((p) => p.providerKey === "mysubwallet")
-  if (!mySubwallet) return null
-  // Only verify against mySubwallet when it is actually the provider that
-  // will process this purchase. Otherwise a lower-priority provider (e.g.
-  // ClubKonnect) will be the one billed, and mySubwallet's own verify
-  // result - whichever way it goes - has no bearing on that purchase.
-  if (active[0]?.providerKey !== "mysubwallet") return null
-  const credentials = await getVtuProviderCredentials("mysubwallet", nativeDB)
-  return { credentials, isPrimary: true }
-}
+type Verifier = (credentials: VtuProviderCredentials) => Promise<{ name: string; address?: string }>
 
-function failure(message: string): VerificationOutcome {
-  return { available: true, verified: false, message }
+async function verifyWithAny(
+  serviceType: "cable" | "electricity" | "betting",
+  verifiers: Record<string, Verifier>,
+  failureMessage: string,
+  nativeDB?: any,
+): Promise<VerificationOutcome> {
+  const active = (await getActiveVtuProviders(serviceType, nativeDB)).filter((p) => verifiers[p.providerKey])
+  if (active.length === 0) return { available: false }
+
+  // Ask them all at once; results keep the admin's priority order.
+  const results = await Promise.allSettled(
+    active.map(async (p) => verifiers[p.providerKey](await getVtuProviderCredentials(p.providerKey, nativeDB))),
+  )
+  for (const result of results) {
+    if (result.status === "fulfilled") {
+      return { available: true, verified: true, name: result.value.name, address: result.value.address }
+    }
+  }
+
+  // Keep the reasons in the server log; customers get one neutral message.
+  results.forEach((result, i) => {
+    if (result.status === "rejected") console.warn(`[verify:${serviceType}] ${active[i].providerKey}:`, result.reason)
+  })
+  return { available: true, verified: false, message: failureMessage }
 }
 
 export async function verifySmartcardForCheckout(
@@ -70,14 +67,15 @@ export async function verifySmartcardForCheckout(
   smartcardNumber: string,
   nativeDB?: any,
 ): Promise<VerificationOutcome> {
-  const resolved = await activeCredentials("cable", nativeDB)
-  if (!resolved) return { available: false }
-  try {
-    const result = await verifySmartcard(biller, smartcardNumber, resolved.credentials)
-    return { available: true, verified: true, name: result.name }
-  } catch (err) {
-    return failure(err instanceof Error ? err.message : "This smartcard number could not be verified")
-  }
+  return verifyWithAny(
+    "cable",
+    {
+      mysubwallet: (c) => verifySmartcard(biller, smartcardNumber, c),
+      clubkonnect: (c) => verifyClubkonnectSmartcard(biller, smartcardNumber, c),
+    },
+    "We could not confirm this smartcard number.",
+    nativeDB,
+  )
 }
 
 export async function verifyMeterForCheckout(
@@ -86,14 +84,15 @@ export async function verifyMeterForCheckout(
   meterType: "prepaid" | "postpaid",
   nativeDB?: any,
 ): Promise<VerificationOutcome> {
-  const resolved = await activeCredentials("electricity", nativeDB)
-  if (!resolved) return { available: false }
-  try {
-    const result = await verifyMeter(biller, meterNumber, meterType, resolved.credentials)
-    return { available: true, verified: true, name: result.name, address: result.address }
-  } catch (err) {
-    return failure(err instanceof Error ? err.message : "This meter number could not be verified")
-  }
+  return verifyWithAny(
+    "electricity",
+    {
+      mysubwallet: (c) => verifyMeter(biller, meterNumber, meterType, c),
+      clubkonnect: (c) => verifyClubkonnectMeter(biller, meterNumber, meterType, c),
+    },
+    "We could not confirm this meter number.",
+    nativeDB,
+  )
 }
 
 export async function verifyBettingForCheckout(
@@ -101,12 +100,13 @@ export async function verifyBettingForCheckout(
   customerId: string,
   nativeDB?: any,
 ): Promise<VerificationOutcome> {
-  const resolved = await activeCredentials("betting", nativeDB)
-  if (!resolved) return { available: false }
-  try {
-    const result = await verifyBettingAccount(biller, customerId, resolved.credentials)
-    return { available: true, verified: true, name: result.name }
-  } catch (err) {
-    return failure(err instanceof Error ? err.message : "This betting account could not be verified")
-  }
+  return verifyWithAny(
+    "betting",
+    {
+      mysubwallet: (c) => verifyBettingAccount(biller, customerId, c),
+      clubkonnect: (c) => verifyClubkonnectBetting(biller, customerId, c),
+    },
+    "We could not confirm this betting account.",
+    nativeDB,
+  )
 }

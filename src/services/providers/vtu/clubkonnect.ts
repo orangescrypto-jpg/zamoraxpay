@@ -438,3 +438,50 @@ export const clubkonnectAdapter: IVtuProviderAdapter = {
     return first
   },
 }
+
+// ── Checkout verification ──────────────────────────────────────────────
+// Used by src/services/verification.ts. Returns the customer name, or
+// throws when ClubKonnect cannot confirm the identifier.
+
+async function verifyCustomer(
+  path: string,
+  params: Record<string, string>,
+  credentials: VtuProviderCredentials,
+): Promise<{ name: string }> {
+  const baseUrl = credentials.baseUrl || process.env.CLUBKONNECT_BASE_URL || "https://www.nellobytesystems.com"
+  const userId = credentials.userId || process.env.CLUBKONNECT_USERID
+  const apiKey = credentials.apiKey || process.env.CLUBKONNECT_APIKEY
+  if (!userId || !apiKey) throw new Error("ClubKonnect UserID/APIKey not configured")
+
+  const json = await getJson(buildUrl(baseUrl, path, { UserID: userId, APIKey: apiKey, ...params }))
+  const name = String(json?.customer_name ?? "").trim()
+  // Failures arrive in the same field, e.g. "Error, Invalid Customer ID".
+  if (!name || /^error|invalid/i.test(name)) throw new Error(name || "ClubKonnect could not verify this account")
+  return { name }
+}
+
+export async function verifyClubkonnectBetting(biller: string, customerId: string, credentials: VtuProviderCredentials) {
+  const code = resolveClubkonnectBettingCode(
+    { serviceType: "betting", networkOrBiller: biller } as VtuPurchaseRequest,
+    credentials,
+  )
+  if (code == null) throw new Error(`ClubKonnect does not offer ${biller}`)
+  return verifyCustomer("/APIVerifyBettingV1.asp", { BettingCompany: code, CustomerID: customerId.trim() }, credentials)
+}
+
+export async function verifyClubkonnectSmartcard(biller: string, iuc: string, credentials: VtuProviderCredentials) {
+  return verifyCustomer("/APIVerifyCableTVV1.asp", { CableTV: biller.toLowerCase(), SmartCardNo: iuc.trim() }, credentials)
+}
+
+export async function verifyClubkonnectMeter(
+  disco: string,
+  meterNumber: string,
+  meterType: "prepaid" | "postpaid",
+  credentials: VtuProviderCredentials,
+) {
+  return verifyCustomer(
+    "/APIVerifyElectricityV1.asp",
+    { ElectricCompany: disco, MeterNo: meterNumber.trim(), MeterType: meterType === "postpaid" ? "02" : "01" },
+    credentials,
+  )
+}

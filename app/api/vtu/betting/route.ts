@@ -1,92 +1,44 @@
-// app/api/vtu/betting/platforms/route.ts
-// app/api/vtu/betting/platforms/route.ts
-// Dynamic betting platform list for the Fund Betting Wallet page.
+// app/api/vtu/betting/route.ts
+// POST /api/vtu/betting — Fund Betting Wallet purchase.
 //
-// Unions the platforms both providers' synced catalogs actually offer:
-//   - mySubwallet:  credentials.bettingBillerIds     (GET /api/betting-billers,
-//                    synced by syncMySubwalletPlans)
-//   - ClubKonnect:  credentials.clubkonnectBettingCodes (GET /APIBettingTypeV2.asp,
-//                    synced by syncClubkonnectBetting)
-// deduped by normalized display name (lowercase, letters+digits only — the
-// exact same compression resolveBettingId() and
-// resolveClubkonnectBettingCode() match on at purchase time), and only
-// including providers that are currently ENABLED and support the "betting"
-// service in vtu_provider_configs. A platform shown here therefore has at
-// least one active provider that can fulfil it, and picking it can never hit
-// a provider that doesn't offer it.
-//
-// Replaces the hardcoded PLATFORMS array the betting page used to ship:
-// that list silently drifted from what the providers offer (e.g. SportyBet
-// is only on ClubKonnect as "prd-sporty-bet"; a platform neither provider
-// offers would debit, fail at every provider, and refund — a guaranteed
-// failed transaction).
-//
-// Empty result = no enabled provider has any synced betting catalog (sync
-// hasn't run yet, or every provider is toggled off) — the page falls back to
-// its static list while this is loading, and shows a clear empty state if
-// this comes back empty.
+// NOTE: this file previously contained a copy of the platforms/route.ts GET
+// handler and had NO POST export, so the page's POST returned an empty 405
+// and res.json() threw "Unexpected end of JSON input". The platform list
+// lives in ./platforms/route.ts.
 import { NextRequest, NextResponse } from "next/server"
 import { requireAuth } from "@/lib/auth-server"
-import { getActiveVtuProviders, getVtuProviderCredentials } from "@/src/services/config"
+import { runPurchaseFlow } from "@/src/services/purchaseFlow"
 
-// Same normalization the adapters' resolvers use: trim, lowercase, strip
-// everything except letters and digits ("Sporty Bet" -> "sportybet").
-function normalizePlatformKey(name: string): string {
-  return String(name ?? "")
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]/g, "")
-}
-
-function parseNameMap(raw: string | undefined): Record<string, string | number> {
-  if (!raw) return {}
-  try {
-    const parsed = JSON.parse(raw)
-    return parsed && typeof parsed === "object" ? parsed : {}
-  } catch {
-    return {}
-  }
-}
-
-export async function GET(req: NextRequest) {
+export async function POST(req: NextRequest) {
   const auth = await requireAuth(req)
   if (!auth.ok) return auth.error
 
   try {
-    // Only providers that are enabled AND support betting get their catalog
-    // consulted — a disabled provider's platforms must not be offered.
-    const activeProviders = await getActiveVtuProviders("betting")
-    const activeKeys = new Set(activeProviders.map((p) => p.providerKey))
-
-    // display name per normalized key; mySubwallet's catalog is read first
-    // because its display names are what the UI has always shown, and a
-    // dedupe collision keeps the first-seen name.
-    const byKey = new Map<string, string>()
-
-    if (activeKeys.has("mysubwallet")) {
-      const credentials = await getVtuProviderCredentials("mysubwallet")
-      const map = parseNameMap(credentials.bettingBillerIds)
-      for (const [name] of Object.entries(map)) {
-        const key = normalizePlatformKey(name)
-        if (key && !byKey.has(key)) byKey.set(key, String(name).trim())
-      }
+    const { platform, accountId, amountKobo, transactionPin, promoCode } = await req.json()
+    if (!platform || !accountId || !amountKobo || !transactionPin) {
+      return NextResponse.json(
+        { error: "platform, accountId, amountKobo, and transactionPin are required" },
+        { status: 400 },
+      )
     }
 
-    if (activeKeys.has("clubkonnect")) {
-      const credentials = await getVtuProviderCredentials("clubkonnect")
-      const map = parseNameMap(credentials.clubkonnectBettingCodes)
-      for (const [name] of Object.entries(map)) {
-        const key = normalizePlatformKey(name)
-        if (key && !byKey.has(key)) byKey.set(key, String(name).trim())
-      }
+    const MIN_BETTING_KOBO = 5000 // ₦50 — matches the betting page's client-side minimum
+    if (typeof amountKobo !== "number" || !Number.isInteger(amountKobo) || amountKobo < MIN_BETTING_KOBO) {
+      return NextResponse.json({ error: "Minimum betting wallet funding is ₦50" }, { status: 400 })
     }
 
-    const platforms = [...byKey.values()].sort((a, b) => a.localeCompare(b))
-    return NextResponse.json({ platforms })
+    const result = await runPurchaseFlow({
+      userId: auth.uid,
+      serviceType: "betting",
+      networkOrBiller: String(platform),
+      recipient: String(accountId).trim(),
+      requestedAmountKobo: amountKobo,
+      transactionPin,
+      promoCode: typeof promoCode === "string" ? promoCode.trim().toUpperCase().slice(0, 24) : undefined,
+    })
+
+    return NextResponse.json(result, { status: result.success ? 200 : 400 })
   } catch (err) {
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Could not load betting platforms" },
-      { status: 500 },
-    )
+    return NextResponse.json({ error: err instanceof Error ? err.message : "Purchase failed" }, { status: 500 })
   }
 }

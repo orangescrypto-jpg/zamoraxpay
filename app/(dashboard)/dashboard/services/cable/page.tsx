@@ -238,10 +238,8 @@ export default function CablePage() {
       <h1 className="mb-6 text-2xl font-heading font-bold text-secondary">Pay Cable TV</h1>
 
       <div className="mb-4 rounded-md border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900 dark:border-blue-900/60 dark:bg-blue-950/40 dark:text-blue-100">
-        <p className="font-medium">Before you buy</p>
-        <p className="mt-1">
-          If a purchase fails, it usually means the plan is not currently available, or that your smartcard
-          or IUC number is not eligible for it. Please try another plan, or check back later.
+        <p>
+          If a purchase fails, your money is refunded to your wallet instantly and you can try another plan.
         </p>
       </div>
 

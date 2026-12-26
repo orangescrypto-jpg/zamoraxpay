@@ -22,6 +22,7 @@ import { createClient } from "@/src/services/providers/supabase/client"
 import { PurchaseReviewDialog } from "@/components/dashboard/PurchaseReviewDialog"
 import { BillerPicker } from "@/components/dashboard/BillerPicker"
 import { BadgeCheck, ShieldAlert } from "lucide-react"
+import { PromoCodeField, type ValidatedPromo } from "@/components/dashboard/PromoCodeField"
 
 const FALLBACK_PLATFORMS = ["Bet9ja", "SportyBet", "NairaBet", "BetKing", "1xBet"]
 
@@ -55,6 +56,10 @@ export default function BettingPage() {
   // admin is never silently added on top of what the review shows.
   const [quote, setQuote] = useState<{ amountKobo: number; convenienceFeeKobo: number; totalKobo: number } | null>(null)
   const [quoteLoading, setQuoteLoading] = useState(false)
+  // RETENTION FEATURE: checkout promo code (validated read-only here;
+  // the server re-validates inside purchaseFlow).
+  const [promoCode, setPromoCode] = useState("")
+  const [promoValidated, setPromoValidated] = useState<ValidatedPromo | null>(null)
 
   // Load the dynamic platform list on mount.
   useEffect(() => {
@@ -165,11 +170,11 @@ export default function BettingPage() {
       const res = await fetch("/api/vtu/betting", {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${session?.access_token}` },
-        body: JSON.stringify({ platform, accountId, amountKobo: Math.round(parseFloat(amount) * 100), transactionPin: pin }),
+        body: JSON.stringify({ platform, accountId, amountKobo: Math.round(parseFloat(amount) * 100), transactionPin: pin, promoCode: promoValidated ? promoValidated.code : undefined }),
       })
       const data = await res.json()
       setResult({ success: Boolean(data.success), message: data.message ?? data.error ?? "The purchase could not be completed." })
-      if (data.success) { setAccountId(""); setAmount(""); setPin(""); setVerification(null) }
+      if (data.success) { setAccountId(""); setAmount(""); setPin(""); setVerification(null); setPromoValidated(null); setPromoCode("") }
     } catch (err) {
       setResult({ success: false, message: err instanceof Error ? err.message : "Betting wallet funding failed. Please try again." })
     } finally {
@@ -271,6 +276,16 @@ export default function BettingPage() {
           <AmountChips className="mt-3" value={amount} onSelect={(n) => setAmount(String(n))} />
         </div>
 
+        {/* RETENTION FEATURE: admin promo/coupon codes. */}
+        <PromoCodeField
+          serviceType="betting"
+          amountKobo={Number(amount) > 0 ? Math.round(Number(amount) * 100) : null}
+          code={promoCode}
+          onCodeChange={setPromoCode}
+          onValidated={setPromoValidated}
+          disabled={loading}
+        />
+
         <div>
           <label className="mb-2 block text-sm font-medium text-secondary dark:text-foreground">Transaction PIN</label>
           <PinKeypad value={pin} onChange={setPin} disabled={loading} />
@@ -294,6 +309,10 @@ export default function BettingPage() {
           // stale quote never misstates the total the customer confirms.
           ...(quote && quote.amountKobo === Math.round(Number(amount) * 100)
             ? [{ label: "Estimated total", value: `₦${(quote.totalKobo / 100).toLocaleString()}` }]
+            : []),
+          // RETENTION FEATURE: promo row appears only when validated.
+          ...(promoValidated
+            ? [{ label: `Promo ${promoValidated.code}`, value: `${promoValidated.discountLabel}, you save ₦${(promoValidated.discountKobo / 100).toLocaleString()}` }]
             : []),
         ]}
         confirmLabel="Fund wallet"

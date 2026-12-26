@@ -675,7 +675,7 @@ export default function DataPage() {
 
       <div className="mb-4 rounded-md border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900 dark:border-blue-900/60 dark:bg-blue-950/40 dark:text-blue-100">
         <p>
-          If a purchase fails, your money is refunded to your wallet instantly and you can try another plan.
+          If a purchase fails, your money is refunded to your wallet instantly and you can try another plan. A purchase can fail when the number is not eligible for the plan, or when the plan is no longer available at that moment.
         </p>
       </div>
 

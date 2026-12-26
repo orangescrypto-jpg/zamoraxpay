@@ -24,7 +24,7 @@ export async function POST(req: NextRequest) {
   if (!auth.ok) return auth.error
 
   try {
-    const { network, denomination, quantity, transactionPin } = await req.json()
+    const { network, denomination, quantity, transactionPin, promoCode } = await req.json()
     if (!network || !denomination || !quantity || !transactionPin) {
       return NextResponse.json(
         { error: "network, denomination, quantity, and transactionPin are required" },
@@ -49,6 +49,8 @@ export async function POST(req: NextRequest) {
       planCode: String(denomination), // "100" | "200" | "500" — drives pricing + provider plan mapping
       quantity,
       transactionPin,
+      // RETENTION FEATURE: promo code, re-validated server-side in purchaseFlow.
+      promoCode: typeof promoCode === "string" ? promoCode.trim().toUpperCase().slice(0, 24) : undefined,
     })
 
     return NextResponse.json(result, { status: result.success ? 200 : 400 })

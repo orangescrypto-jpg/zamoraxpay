@@ -292,7 +292,7 @@ function WalletPageInner() {
       <div className="mb-6 flex items-center justify-between">
         <h1 className="text-2xl font-heading font-bold text-secondary">Wallet</h1>
         <Link href="/refund" className="text-sm font-medium text-primary hover:underline">
-          Refund →
+          Withdraw →
         </Link>
       </div>
 

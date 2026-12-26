@@ -20,7 +20,6 @@ import { ArrowRight, X } from "lucide-react"
 import { getRaw, setRaw } from "@/lib/storage"
 
 const TOURS_COMPLETED_KEY = "zamoraxpay:tours-completed:v1"
-const TOUR_TRIGGER_KEY = "zamoraxpay:tour-retrigger:v1"
 
 export interface TourStep {
   selector: string          // CSS selector of the element to highlight

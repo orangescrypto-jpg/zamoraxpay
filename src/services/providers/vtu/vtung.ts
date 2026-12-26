@@ -47,6 +47,12 @@
 // PINs already are.
 
 import { fetchWithRetry } from "@/lib/fetch-with-retry"
+import {
+  isAmbiguousHttpStatus,
+  isPreSendNetworkError,
+  resolveSentOutcomeByRequery,
+  unconfirmedPurchaseResult,
+} from "@/src/services/providers/vtu/ambiguousSend"
 import type {
   IVtuProviderAdapter,
   VtuPurchaseRequest,
@@ -175,6 +181,73 @@ function extractDeliveredData(json: any): VtuDeliveredData | undefined {
   return undefined
 }
 
+// Explicit provider-side failure values for requeries. Anything
+// unrecognized maps to "pending" (inconclusive), never "failed": the
+// reconcile cron refunds on "failed", and an unknown status string or an
+// unreachable requery is not evidence the customer's order failed.
+const VTUNG_EXPLICIT_FAILURE = /(fail|revers|cancel|refund)/
+
+// Shared by checkStatus and the ambiguous paths inside purchase(): the
+// requery (POST /api/v2/requery) takes the request_id WE sent - see
+// buildBody, which truncates it to 50 chars, so the same truncation
+// applies wherever we requery.
+async function checkStatusImpl(providerReference: string, credentials: VtuProviderCredentials): Promise<VtuStatusResult> {
+  const baseUrl = credentials.baseUrl || process.env.VTUNG_BASE_URL || "https://vtu.ng/wp-json"
+
+  const token = await getToken(baseUrl, credentials)
+  if (!token) {
+    // Auth unavailable means never answerable, not "the order failed" -
+    // "failed" here would make the reconcile cron refund an unverified
+    // order, so it stays pending for an admin to resolve.
+    return { status: "pending", message: "VTU.ng authentication failed; requery blocked" }
+  }
+
+  try {
+    const res = await fetchWithRetry(
+      `${baseUrl}/api/v2/requery`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ request_id: providerReference }),
+      },
+      { retries: 2, timeoutMs: 10_000, retryUnsafe: false },
+    )
+    let json: any
+    try {
+      json = (await res.json()) as any
+    } catch {
+      // Non-JSON answer: UNKNOWN, not failed - keep the order parked and
+      // let the cron retry, so we never refund an order that may actually
+      // have been delivered.
+      return { status: "pending", message: "VTU.ng requery could not be read; will retry", raw: undefined }
+    }
+    const raw = json?.data?.status as string | undefined
+    const rawText = raw == null ? "" : String(raw).toLowerCase()
+    const status =
+      rawText === "completed-api"
+        ? "success"
+        : VTUNG_EXPLICIT_FAILURE.test(rawText)
+          ? "failed"
+          : "pending" // processing-api or anything unrecognized: inconclusive, not failed
+    // checkStatus only gets the reference, not the original
+    // serviceType, so - same pattern as vtpass.ts's checkStatus -
+    // try both extraction shapes; the fields (token/units vs pins)
+    // don't collide, so this is safe.
+    const deliveredData = extractDeliveredData(json) ?? extractEpinData(json)
+    return { status, message: json?.message ?? "", deliveredData, raw: json }
+  } catch (err) {
+    // Timeout / connection error while requerying: UNKNOWN, not failed.
+    // Never interpret "could not ask" as "failed".
+    return {
+      status: "pending",
+      message: err instanceof Error ? `VTU.ng requery unreachable: ${err.message}` : "VTU.ng requery unreachable; will retry",
+    }
+  }
+}
+
 export const vtungAdapter: IVtuProviderAdapter = {
   key: "vtung",
   label: "VTU.ng",
@@ -199,21 +272,46 @@ export const vtungAdapter: IVtuProviderAdapter = {
       return { success: false, message: "VTU.ng authentication failed - check username/password credentials" }
     }
 
+    // The requery (POST /api/v2/requery) takes the request_id WE sent -
+    // buildBody truncates it to 50 chars, so requery with that same
+    // value. Every ambiguous path below requeries before concluding.
+    const requestId = req.internalReference.slice(0, 50)
     try {
-      const res = await fetchWithRetry(
-        `${baseUrl}${endpoint}`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${token}`,
+      const body = JSON.stringify(buildBody(req))
+      let res: Response
+      try {
+        res = await fetchWithRetry(
+          `${baseUrl}${endpoint}`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${token}`,
+            },
+            body,
           },
-          body: JSON.stringify(buildBody(req)),
-        },
-        { retries: 2, timeoutMs: 15_000, retryUnsafe: false },
-      )
+          { retries: 2, timeoutMs: 15_000, retryUnsafe: false },
+        )
+      } catch (err) {
+        // Timeout / connection reset / unknown transport error: the
+        // request may still have been received and processed. NEVER
+        // success:false here - that is what caused double fulfillment.
+        if (!isPreSendNetworkError(err)) {
+          return unconfirmedPurchaseResult("VTU.ng", requestId, err instanceof Error ? err.message : "transport error")
+        }
+        throw err // DNS / refused / TLS handshake: nothing was sent, safe to fail over
+      }
 
-      const json = (await res.json()) as any
+      let json: any
+      try {
+        json = (await res.json()) as any
+      } catch (err) {
+        // The response arrived but is unreadable (HTML gateway page,
+        // truncated body): the provider may already have processed the
+        // purchase. NEVER success:false here either.
+        return unconfirmedPurchaseResult("VTU.ng", requestId, err instanceof Error ? err.message : "unreadable response")
+      }
+
       const data = json?.data
       // VTU.ng returns code:"success" with a status string inside data
       // that can be processing-api / completed-api / refunded / etc.
@@ -223,7 +321,8 @@ export const vtungAdapter: IVtuProviderAdapter = {
       // order is in flight, which the router should treat as success
       // (status is then tracked via requery/webhook).
       const status = data?.status as string | undefined
-      const ok = res.ok && json?.code === "success" && status !== "refunded" && status !== "cancelled" && status !== "failed"
+      const statusText = status == null ? "" : String(status).toLowerCase()
+      const ok = res.ok && json?.code === "success" && statusText !== "refunded" && statusText !== "cancelled" && statusText !== "failed"
 
       if (ok) {
         return {
@@ -232,8 +331,8 @@ export const vtungAdapter: IVtuProviderAdapter = {
           // state (see comment above) - only "completed-api" (or any
           // other non-processing status VTU.ng returns) is a confirmed
           // final delivery.
-          isPending: status === "processing-api",
-          providerReference: data?.request_id ?? req.internalReference,
+          isPending: statusText === "processing-api",
+          providerReference: data?.request_id ?? requestId,
           message: json?.message ?? "Purchase successful via VTU.ng",
           deliveredData:
             req.serviceType === "electricity"
@@ -245,12 +344,26 @@ export const vtungAdapter: IVtuProviderAdapter = {
         }
       }
 
+      // Not an explicit acceptance. An ambiguous outcome (5xx/408, or a
+      // body that reads accepted-but-processing rather than an explicit
+      // rejection) must NOT be reported as a clean failure: requery by
+      // the request_id we sent, and park as pending when that is
+      // inconclusive. Parseable, explicit rejections (4xx / code != 0
+      // with a message) still fall through to success:false so the
+      // router keeps falling back - including the not-eligible wording
+      // its classifier matches on.
+      if (isAmbiguousHttpStatus(res) || /(processing|pending)/i.test(String(json?.message ?? ""))) {
+        return await resolveSentOutcomeByRequery("VTU.ng", () => checkStatusImpl(requestId, credentials), requestId)
+      }
+
       return {
         success: false,
         message: json?.message ?? "VTU.ng returned a failing status",
         raw: json,
       }
     } catch (err) {
+      // Only failures thrown BEFORE the request was sent reach here
+      // (config/build errors, DNS, connection refused, TLS handshake).
       return {
         success: false,
         message: err instanceof Error ? err.message : "VTU.ng request failed",
@@ -259,42 +372,6 @@ export const vtungAdapter: IVtuProviderAdapter = {
   },
 
   async checkStatus(providerReference: string, credentials: VtuProviderCredentials): Promise<VtuStatusResult> {
-    const baseUrl = credentials.baseUrl || process.env.VTUNG_BASE_URL || "https://vtu.ng/wp-json"
-
-    const token = await getToken(baseUrl, credentials)
-    if (!token) {
-      return { status: "failed", message: "VTU.ng authentication failed - check username/password credentials" }
-    }
-
-    try {
-      const res = await fetchWithRetry(
-        `${baseUrl}/api/v2/requery`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({ request_id: providerReference }),
-        },
-        { retries: 2, timeoutMs: 10_000, retryUnsafe: false },
-      )
-      const json = (await res.json()) as any
-      const raw = json?.data?.status as string | undefined
-      const status =
-        raw === "completed-api"
-          ? "success"
-          : raw === "refunded" || raw === "cancelled" || raw === "failed"
-            ? "failed"
-            : "pending"
-      // checkStatus only gets the reference, not the original
-      // serviceType, so - same pattern as vtpass.ts's checkStatus -
-      // try both extraction shapes; the fields (token/units vs pins)
-      // don't collide, so this is safe.
-      const deliveredData = extractDeliveredData(json) ?? extractEpinData(json)
-      return { status, message: json?.message ?? "", deliveredData, raw: json }
-    } catch (err) {
-      return { status: "failed", message: err instanceof Error ? err.message : "Status check failed" }
-    }
+    return checkStatusImpl(providerReference, credentials)
   },
 }

@@ -19,7 +19,7 @@ interface ReceiptButtonProps {
 // iframe can't read Tailwind/CSS variables from the parent document.
 const BRAND = {
   orange: "#CC4B00",
-  orangeSoft: "rgba(255, 107, 0, 0.10)",
+  orangeSoft: "rgba(204, 75, 0, 0.10)",
   navy: "#0F172A",
   navySoft: "#1E293B",
   ink: "#0F172A",

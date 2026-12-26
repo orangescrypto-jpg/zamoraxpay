@@ -49,6 +49,7 @@
 // silent wrong-network delivery for ported numbers.
 
 import { fetchWithRetry } from "@/lib/fetch-with-retry"
+import { isPreSendNetworkError, unconfirmedPurchaseResult } from "@/src/services/providers/vtu/ambiguousSend"
 import type {
   IVtuProviderAdapter,
   VtuPurchaseRequest,
@@ -64,20 +65,58 @@ const NETWORK_CODES: Record<string, string> = {
   "9MOBILE": "4",
 }
 
-async function postJson(baseUrl: string, path: string, apiKey: string, body: Record<string, unknown>): Promise<any> {
-  const res = await fetchWithRetry(
-    `${baseUrl}${path}`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: apiKey,
+// BUY-only wrapper (airtime/data): on any post-send ambiguity returns
+// the unconfirmed pending outcome. ConnectBridge's documented API sends
+// no merchant reference and has NO requery endpoint (see checkStatus),
+// so a post-send ambiguity with no readable response has no requery
+// path and must park for admin review - reporting failure here let the
+// router fall back to a second provider while ConnectBridge also
+// delivered (the double-delivery bug). Only provably pre-send errors
+// (DNS, connection refused, TLS handshake) fail over.
+// FLAG: their request bodies show no reference/idempotency field we
+// could send; if ConnectBridge documents one later, add it here and
+// pass it as providerReference so queued orders can at least be
+// tracked by it.
+async function guardedBuyPost(
+  baseUrl: string,
+  path: string,
+  apiKey: string,
+  body: Record<string, unknown>,
+): Promise<VtuPurchaseResult> {
+  let res: Response
+  try {
+    res = await fetchWithRetry(
+      `${baseUrl}${path}`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: apiKey,
+        },
+        body: JSON.stringify(body),
       },
-      body: JSON.stringify(body),
-    },
-    { retries: 2, timeoutMs: 15_000, retryUnsafe: false },
-  )
-  return res.json()
+      { retries: 2, timeoutMs: 15_000, retryUnsafe: false },
+    )
+  } catch (err) {
+    if (!isPreSendNetworkError(err)) {
+      return unconfirmedPurchaseResult("ConnectBridge", undefined, err instanceof Error ? err.message : "transport error")
+    }
+    throw err
+  }
+  let json: any
+  try {
+    json = (await res.json()) as any
+  } catch (err) {
+    // Response arrived but is unreadable (HTML gateway page, truncated
+    // body): the provider may already have processed the purchase.
+    return unconfirmedPurchaseResult("ConnectBridge", undefined, err instanceof Error ? err.message : "unreadable response")
+  }
+  // A body without either of ConnectBridge's two status fields cannot be
+  // trusted as a rejection (proxy error JSON, rate-limiter output).
+  if (json?.Status === undefined && json?.status === undefined) {
+    return unconfirmedPurchaseResult("ConnectBridge", undefined, "unrecognized response shape")
+  }
+  return mapPurchaseResult(json)
 }
 
 export const connectbridgeAdapter: IVtuProviderAdapter = {
@@ -103,25 +142,23 @@ export const connectbridgeAdapter: IVtuProviderAdapter = {
               message: `ConnectBridge has no known network code for "${req.networkOrBiller}"`,
             }
           }
-          const json = await postJson(baseUrl, "/airtime", apiKey, {
+          return await guardedBuyPost(baseUrl, "/airtime", apiKey, {
             amount: String(req.amountKobo / 100),
             network: networkCode,
             phone: req.recipient,
             Ported_number: true,
           })
-          return mapPurchaseResult(json)
         }
 
         case "data": {
           if (!req.planCode) {
             return { success: false, message: "ConnectBridge data purchase requires a plan_code" }
           }
-          const json = await postJson(baseUrl, "/data", apiKey, {
+          return await guardedBuyPost(baseUrl, "/data", apiKey, {
             plan: req.planCode,
             phone: req.recipient,
             Ported_number: true,
           })
-          return mapPurchaseResult(json)
         }
 
         default:

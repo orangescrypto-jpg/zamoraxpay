@@ -2,6 +2,7 @@
 "use client"
 
 import { useEffect, useMemo, useState } from "react"
+import { getStoredReferralCode } from "@/components/shared/ReferralCapture"
 import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
 import { Eye, EyeOff } from "lucide-react"
@@ -60,10 +61,18 @@ export default function SignupPage() {
 
   // Pre-fill from a referral link, e.g. /signup?ref=ZPAB12CD. The
   // field stays editable so the person can still type their own code
-  // (or clear one that got there by mistake).
+  // (or clear one that got there by mistake). If the URL has no code,
+  // fall back to the code ReferralCapture saved locally when the
+  // visitor FIRST landed on the site (they often sign up days later
+  // from another page, and the live query param is long gone).
   useEffect(() => {
     const ref = searchParams.get("ref")
-    if (ref) setReferralCode(ref.toUpperCase())
+    if (ref) {
+      setReferralCode(ref.toUpperCase())
+      return
+    }
+    const stored = getStoredReferralCode()
+    if (stored) setReferralCode(stored.toUpperCase())
   }, [searchParams])
 
   // Fetch the Turnstile SITE key at request time (admin-set value in D1,
@@ -153,6 +162,35 @@ export default function SignupPage() {
     }
   }
 
+  // Confirmation-wall state for the resend button (60s cooldown so the
+  // Supabase rate limit isn't hammered by double-clicks).
+  const [resendState, setResendState] = useState<"idle" | "sending" | "sent" | "error">("idle")
+  const [resendCooldown, setResendCooldown] = useState(0)
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return
+    const timer = setTimeout(() => setResendCooldown((n) => n - 1), 1000)
+    return () => clearTimeout(timer)
+  }, [resendCooldown])
+
+  async function handleResendConfirmation() {
+    setResendState("sending")
+    try {
+      const res = await fetch("/api/auth/resend-confirmation", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.error ?? "Failed to resend")
+      setResendState("sent")
+      setResendCooldown(60)
+    } catch {
+      setResendState("error")
+      setResendCooldown(60)
+    }
+  }
+
   if (confirmationNotice) {
     return (
       <div className="container flex min-h-[70vh] items-center justify-center py-12">
@@ -162,6 +200,30 @@ export default function SignupPage() {
             We&apos;ve sent a confirmation link to <strong>{email}</strong>. Click it to activate your account, then
             come back and log in.
           </p>
+          <div className="mt-5">
+            <button
+              type="button"
+              onClick={handleResendConfirmation}
+              disabled={resendState === "sending" || resendCooldown > 0}
+              className="rounded-md border border-border px-4 py-2 text-sm font-medium text-primary disabled:opacity-60"
+            >
+              {resendState === "sending"
+                ? "Sending..."
+                : resendCooldown > 0
+                  ? `Resend available in ${resendCooldown}s`
+                  : "Didn't get it? Resend email"}
+            </button>
+            {resendState === "sent" && (
+              <p className="mt-2 text-xs text-muted-foreground" role="status">
+                Sent. If it still doesn&apos;t arrive, check your spam folder.
+              </p>
+            )}
+            {resendState === "error" && (
+              <p className="mt-2 text-xs text-destructive" role="alert">
+                Couldn&apos;t resend just now. Please wait a minute and try again.
+              </p>
+            )}
+          </div>
         </div>
       </div>
     )

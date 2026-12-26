@@ -10,18 +10,15 @@
 // logged in, their session token is attached too, so the subscription
 // is also usable for account-specific sends later.
 //
-// Renders TWICE on screen at once: sticky at the top (existing) and
-// sticky at the bottom (new). Both come from this one component so
-// they always reflect the same state — dismissing one dismisses both,
-// enabling from either marks both subscribed. Only the "prompt" banner
-// is duplicated top+bottom; the "denied" hint still only shows at the
-// top, since two identical unblock-instructions banners on screen at
-// once would be redundant clutter rather than a helpful nudge.
+// Renders ONCE: a sticky banner at the top. A previous version showed
+// it twice (top AND bottom) and ignored dismissals entirely, which was
+// the single most churn-inducing pattern in the app: visitors who
+// weren't interested got an un-dismissable wall on every single page.
 //
-// Dismiss is NOT persisted anywhere (no localStorage, no sessionStorage).
-// It only hides the banner for the current page render — a reload or a
-// new visit shows it again. It keeps re-showing until the visitor
-// actually enables notifications (state becomes "subscribed").
+// Dismiss IS persisted now (localStorage, 14-day TTL): a visitor who
+// says "not now" gets 14 quiet days before being asked again. The
+// banner still returns after the TTL (push is genuinely valuable here,
+// e.g. cheap-data alerts) and disappears forever once subscribed.
 //
 // If the browser/OS permission is "denied", there's no programmatic
 // way back — the browser will never re-prompt, and re-calling
@@ -29,13 +26,21 @@
 // instantly with no UI. So instead of hiding entirely, this shows a
 // quieter, separately-dismissible hint pointing the visitor to their
 // browser's own site-settings toggle, since that's the only real path
-// back to re-enabling.
+// back to re-enabling. That hint's dismissal is also persisted (7 days).
 "use client"
 
 import { useEffect, useState } from "react"
 import { Bell, BellOff, X } from "lucide-react"
 import { createClient } from "@/src/services/providers/supabase/client"
 import { subscribeToPush } from "@/hooks/usePWA"
+import { getJSON, setJSON, storageKey } from "@/lib/storage"
+
+// "Not now" is remembered for 14 days so the banner stops re-showing
+// on every visit; the denied-hint dismissal is remembered for 7 days.
+const PROMPT_DISMISS_KEY = storageKey("notify-banner-dismissed")
+const DENIED_DISMISS_KEY = storageKey("notify-denied-hint-dismissed")
+const PROMPT_DISMISS_TTL_MS = 14 * 24 * 60 * 60 * 1000
+const DENIED_DISMISS_TTL_MS = 7 * 24 * 60 * 60 * 1000
 
 type PushState = "checking" | "unsupported" | "prompt" | "subscribing" | "subscribed" | "denied"
 type BrowserKind = "chrome" | "firefox" | "safari" | "edge" | "other"
@@ -60,13 +65,21 @@ const UNBLOCK_STEPS: Record<BrowserKind, string> = {
 
 export function EnableNotificationsBanner() {
   const [state, setState] = useState<PushState>("checking")
-  const [dismissed, setDismissed] = useState(false)
-  const [deniedHintDismissed, setDeniedHintDismissed] = useState(false)
+  // Start hidden so a recent dismissal (persisted) is respected before
+  // the TTL check below has run.
+  const [dismissed, setDismissed] = useState(true)
+  const [deniedHintDismissed, setDeniedHintDismissed] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [browser, setBrowser] = useState<BrowserKind>("other")
 
   useEffect(() => {
     setBrowser(detectBrowser())
+  }, [])
+
+  useEffect(() => {
+    // Respect a recent dismissal instead of nagging on every page load.
+    setDismissed(getJSON<boolean>(PROMPT_DISMISS_KEY, false) === true)
+    setDeniedHintDismissed(getJSON<boolean>(DENIED_DISMISS_KEY, false) === true)
   }, [])
 
   useEffect(() => {
@@ -138,10 +151,12 @@ export function EnableNotificationsBanner() {
 
   function handleDismiss() {
     setDismissed(true)
+    setJSON(PROMPT_DISMISS_KEY, true, PROMPT_DISMISS_TTL_MS)
   }
 
   function handleDismissDeniedHint() {
     setDeniedHintDismissed(true)
+    setJSON(DENIED_DISMISS_KEY, true, DENIED_DISMISS_TTL_MS)
   }
 
   if (state === "checking" || state === "unsupported" || state === "subscribed") {
@@ -201,13 +216,8 @@ export function EnableNotificationsBanner() {
   )
 
   return (
-    <>
-      <div className="sticky top-0 z-50 flex items-center justify-between gap-3 bg-primary px-4 py-2 text-primary-foreground">
-        {bannerContent}
-      </div>
-      <div className="fixed inset-x-0 bottom-0 z-50 flex items-center justify-between gap-3 bg-primary px-4 py-2 text-primary-foreground">
-        {bannerContent}
-      </div>
-    </>
+    <div className="sticky top-0 z-50 flex items-center justify-between gap-3 bg-primary px-4 py-2 text-primary-foreground">
+      {bannerContent}
+    </div>
   )
 }

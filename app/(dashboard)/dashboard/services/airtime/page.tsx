@@ -19,6 +19,11 @@ import { normalizeNgPhone } from "@/lib/phoneNormalize"
 import { RecentPhoneChips } from "@/components/ui/recent-phone-chips"
 import { pushRecentPhone } from "@/lib/recentPhones"
 import { recordQuickBuy } from "@/lib/quickBuyStore"
+import { savePurchaseDraft, loadPurchaseDraft, clearPurchaseDraft, type PurchaseDraft } from "@/lib/purchaseDraft"
+import { queueFailedPurchase } from "@/lib/purchaseQueue"
+import PurchaseRetryBanner, { notifyPurchaseQueueChanged } from "@/components/shared/PurchaseRetryBanner"
+import PurchaseDraftBanner from "@/components/shared/PurchaseDraftBanner"
+import { isNetworkFailure } from "@/lib/networkFailure" 
 import { PromoCodeField, type ValidatedPromo } from "@/components/dashboard/PromoCodeField"
 import { GiftMessageField, GiftShareButton, giftShareText } from "@/components/dashboard/GiftMessageField"
 
@@ -52,8 +57,24 @@ export default function AirtimePage() {
     if (n && (NETWORKS as string[]).includes(n)) selectNetwork(n as NetworkName)
     const ph = searchParams.get("phone")
     if (ph) setPhone(normalizeNgPhone(ph))
+    // Queued-retry support: restore a saved amount from the retry link.
+    const amt = searchParams.get("amount")
+    if (amt && Number(amt) >= 100 && Number(amt) <= 100_000) setAmount(String(Math.round(Number(amt))))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams])
+
+  // RETENTION FEATURE (draft/resume): with no deep-link prefill, offer
+  // to continue the last half-filled airtime form saved on this device.
+  const [draftBanner, setDraftBanner] = useState<PurchaseDraft | null>(null)
+  useEffect(() => {
+    const hasDeepLink = searchParams.get("network") || searchParams.get("phone")
+    if (hasDeepLink) return
+    const draft = loadPurchaseDraft("airtime")
+    // Only offer when it differs from what the form already shows
+    // (otherwise the banner is noise right after a fresh visit).
+    if (draft && (draft.phone || draft.amount)) setDraftBanner(draft)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
   // Pre-fill with the user's own registered number for the common case
   // (buying for self) - still a plain editable input, so switching to
   // someone else's number just means typing over it.
@@ -102,6 +123,14 @@ export default function AirtimePage() {
 
   const networkMismatch = phone.length > 0 && !matchesSelectedNetwork(phone, network)
   const detected = detectNetwork(phone)
+
+  // RETENTION FEATURE (draft/resume): persist the non-sensitive form
+  // (network, number, amount) as the user types. The PIN is NEVER
+  // saved. Cleared automatically on a successful purchase.
+  useEffect(() => {
+    if (!phone.trim() && !amount) return
+    savePurchaseDraft({ serviceType: "airtime", networkOrBiller: network, phone: phone.trim(), amount })
+  }, [network, phone, amount])
 
   useEffect(() => {
     setNetworkConfirmNeeded(null)
@@ -194,7 +223,14 @@ export default function AirtimePage() {
           setGiftShareText_(null)
         }
         pushRecentPhone(phone.trim())
-        recordQuickBuy({ serviceType: "airtime", networkOrBiller: network, recipient: phone.trim() })
+        recordQuickBuy({
+          serviceType: "airtime",
+          networkOrBiller: network,
+          recipient: phone.trim(),
+          amountKobo: Math.round(parseFloat(amount) * 100),
+        })
+        clearPurchaseDraft("airtime")
+        setDraftBanner(null)
         setPhone("")
         setAmount("")
         setPin("")
@@ -207,7 +243,23 @@ export default function AirtimePage() {
         void refreshBalance()
       }
     } catch (err) {
-      setResult({ success: false, message: err instanceof Error ? err.message : "Airtime purchase failed. Please try again." })
+      const msg = err instanceof Error ? err.message : "Airtime purchase failed. Please try again."
+      if (isNetworkFailure(err)) {
+        // RETENTION FEATURE (purchase queue): the request never reached
+        // the server, so save the intent for a one-tap retry instead of
+        // losing it. Nothing was charged.
+        queueFailedPurchase({
+          serviceType: "airtime",
+          networkOrBiller: network,
+          recipient: phone.trim(),
+          amountKobo: amountKobo ?? undefined,
+          href: `/dashboard/services/airtime?network=${encodeURIComponent(network)}&phone=${encodeURIComponent(phone.trim())}&amount=${encodeURIComponent(amount)}`,
+        })
+        notifyPurchaseQueueChanged()
+        setResult({ success: false, message: "Network problem. Your purchase details are saved below so you can retry when you're back online." })
+      } else {
+        setResult({ success: false, message: msg })
+      }
     } finally {
       setLoading(false)
     }
@@ -236,6 +288,27 @@ export default function AirtimePage() {
   return (
     <div className="container max-w-md py-8">
       <h1 className="mb-6 text-2xl font-heading font-bold text-secondary-text">Buy Airtime</h1>
+
+      <PurchaseRetryBanner />
+
+      {draftBanner && (
+        <PurchaseDraftBanner
+          draft={draftBanner}
+          summary={[draftBanner.networkOrBiller, draftBanner.phone, draftBanner.amount ? `₦${draftBanner.amount}` : ""].filter(Boolean).join(" · ")}
+          onApply={() => {
+            if (draftBanner.networkOrBiller && (NETWORKS as string[]).includes(draftBanner.networkOrBiller)) {
+              selectNetwork(draftBanner.networkOrBiller as NetworkName)
+            }
+            if (draftBanner.phone) setPhone(draftBanner.phone)
+            if (draftBanner.amount) setAmount(draftBanner.amount)
+            setDraftBanner(null)
+          }}
+          onDiscard={() => {
+            clearPurchaseDraft("airtime")
+            setDraftBanner(null)
+          }}
+        />
+      )}
 
       {result && (
         <ResultBanner
@@ -432,7 +505,7 @@ export default function AirtimePage() {
           { label: "Amount", value: amount.trim() ? formatNaira(Math.round(Number(amount) * 100)) : "Not provided" },
           // RETENTION FEATURES: promo + gift rows appear only when set.
           ...(promoValidated
-            ? [{ label: `Promo ${promoValidated.code}`, value: `${promoValidated.discountLabel} — you save ${formatNaira(promoValidated.discountKobo)}` }]
+            ? [{ label: `Promo ${promoValidated.code}`, value: `${promoValidated.discountLabel}, you save ${formatNaira(promoValidated.discountKobo)}` }]
             : []),
           ...(isGift && giftMessage.trim() ? [{ label: "Gift message", value: giftMessage.trim() }] : []),
         ]}

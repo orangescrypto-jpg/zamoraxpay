@@ -10,10 +10,10 @@ import {
   FileText,
   Shield,
   HelpCircle,
+  Gift,
   X,
 } from "lucide-react"
 import { ThemeToggle } from "@/components/theme-toggle"
-import { cn } from "@/lib/utils"
 
 interface MoreSheetProps {
   open: boolean
@@ -25,6 +25,7 @@ interface MoreSheetProps {
 const LINKS = [
   { href: "/settings", label: "Settings", icon: Settings },
   { href: "/wallet", label: "Wallet", icon: Wallet },
+  { href: "/rewards", label: "Rewards", icon: Gift },
   { href: "/reseller", label: "Become a Reseller", icon: Store },
   { href: "/refund", label: "Refund", icon: HelpCircle },
   { href: "/privacy-policy", label: "Privacy", icon: Shield },
@@ -83,13 +84,6 @@ export function MoreSheet({ open, onClose, onSignOut, isAuthenticated }: MoreShe
               Log in
             </Link>
           )}
-          <div className="mt-4 space-y-1 rounded-2xl border border-border bg-muted/30 px-3 py-3">
-            <p className="text-xs font-medium text-secondary dark:text-foreground">Notifications tip</p>
-            <p className="text-[11px] leading-relaxed text-muted-foreground">
-              For quieter evenings, mute device notifications system-wide. In-app alerts still work when you open ZamoraxPay.
-            </p>
-          </div>
-          <p className="mt-3 px-1 text-center text-[10px] text-muted-foreground">ZamoraxPay · UI pack</p>
         </div>
         <div className="h-[max(0.75rem,env(safe-area-inset-bottom))]" />
       </div>

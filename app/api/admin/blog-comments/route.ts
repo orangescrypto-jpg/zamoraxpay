@@ -1,10 +1,10 @@
 // app/api/admin/blog-comments/route.ts
 import { NextRequest, NextResponse } from "next/server"
-import { requireStaff } from "@/lib/auth-server"
+import { requireAdmin } from "@/lib/auth-server"
 import { listAllCommentsAdmin } from "@/src/services/blogComments"
 
 export async function GET(req: NextRequest) {
-  const auth = await requireStaff(req)
+  const auth = await requireAdmin(req)
   if (!auth.ok) return auth.error
 
   const { searchParams } = new URL(req.url)

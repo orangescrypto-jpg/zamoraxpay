@@ -3,7 +3,7 @@
 import { useState } from "react"
 import Link from "next/link"
 import { usePathname, useRouter } from "next/navigation"
-import { Home, LayoutGrid, ReceiptText, Gift, MoreHorizontal } from "lucide-react"
+import { Home, LayoutGrid, ReceiptText, Wallet, MoreHorizontal } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { MoreSheet } from "@/components/layout/MoreSheet"
 import { useAuth } from "@/hooks/useAuth"
@@ -15,8 +15,12 @@ const ITEMS = [
   // Airtime is the most common purchase. The index pins Airtime/Data
   // at the top so the old shortcut's purpose survives.
   { href: "/dashboard/services", label: "Services", icon: LayoutGrid },
+  // Wallet is the most-used money surface; it used to live only in the
+  // More sheet, one tap too deep for how often people check a balance.
+  { href: "/wallet", label: "Wallet", icon: Wallet },
   { href: "/history", label: "Activity", icon: ReceiptText },
-  { href: "/rewards", label: "Rewards", icon: Gift },
+  // Rewards moved to the More sheet to make room (it's still one tap
+  // away, and the streak/spin games live on the dashboard too).
 ]
 
 export function MobileBottomNav() {
@@ -25,15 +29,28 @@ export function MobileBottomNav() {
   const { isAuthenticated, signOut } = useAuth()
   const [moreOpen, setMoreOpen] = useState(false)
 
-  if (
-    !pathname?.startsWith("/dashboard") &&
-    !pathname?.startsWith("/wallet") &&
-    !pathname?.startsWith("/rewards") &&
-    !pathname?.startsWith("/history") &&
-    !pathname?.startsWith("/settings") &&
-    !pathname?.startsWith("/refund") &&
-    !pathname?.startsWith("/reseller")
-  ) {
+  // Every authenticated app page should keep the bottom nav: a page
+  // without it is a mobile dead-end (no tabs, no back affordance beyond
+  // the browser). Engagement pages like cashback / daily-streak / spin /
+  // savings used to drop the nav right where a daily habit was forming.
+  const NAV_PREFIXES = [
+    "/dashboard",
+    "/wallet",
+    "/rewards",
+    "/history",
+    "/settings",
+    "/refund",
+    "/reseller",
+    "/cashback",
+    "/daily-streak",
+    "/spin",
+    "/play",
+    "/savings",
+    "/beneficiaries",
+    "/ambassador",
+    "/referrals",
+  ]
+  if (!pathname || !NAV_PREFIXES.some((prefix) => pathname.startsWith(prefix))) {
     return null
   }
 

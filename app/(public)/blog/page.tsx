@@ -73,14 +73,19 @@ export const revalidate = 3600
 export default async function BlogListPage({
   searchParams,
 }: {
-  searchParams: Promise<{ category?: string; page?: string }>
+  searchParams: Promise<{ category?: string; page?: string; q?: string }>
 }) {
-  const { category, page: pageParam } = await searchParams
+  // ?q= is the search contract the root layout's SearchAction advertises
+  // (Google sitelinks search box: /blog?q={query}). The filtering happens
+  // server-side in listPublishedPostsPaginated; robots.txt intentionally
+  // keeps ?q= URLs out of the index, they are result pages only.
+  const { category, page: pageParam, q: rawQuery } = await searchParams
+  const searchQuery = rawQuery?.trim().slice(0, 100) || undefined
   const page = Math.max(1, parseInt(pageParam ?? "1", 10) || 1)
 
   const pageSize = category ? CATEGORY_POSTS_PER_PAGE : POSTS_PER_PAGE
-  const [{ posts, totalPages }, categoriesResult] = await Promise.all([
-    listPublishedPostsPaginated(category, page, pageSize),
+  const [{ posts, totalPages, totalCount }, categoriesResult] = await Promise.all([
+    listPublishedPostsPaginated(category, page, pageSize, undefined, searchQuery),
     d1Query("SELECT * FROM blog_categories ORDER BY sort_order"),
   ])
   const categories = categoriesResult.results ?? []
@@ -89,6 +94,7 @@ export default async function BlogListPage({
   const buildPageHref = (p: number) => {
     const params = new URLSearchParams()
     if (category) params.set("category", category)
+    if (searchQuery) params.set("q", searchQuery)
     if (p > 1) params.set("page", String(p))
     const qs = params.toString()
     return qs ? `/blog?${qs}` : "/blog"
@@ -100,6 +106,9 @@ export default async function BlogListPage({
     : "Guides, announcements, and updates from the ZamoraxPay team."
 
   const featured = posts[0]
+
+  // Search result header (only when a query is active).
+  const searching = Boolean(searchQuery)
 
   return (
     <div className="bg-background">
@@ -127,7 +136,7 @@ export default async function BlogListPage({
       </section>
 
       <div className="container py-10 sm:py-14">
-        {featured && !category && (
+        {featured && !category && !searching && (
           <section className="mb-10 grid overflow-hidden rounded-2xl border border-border bg-card shadow-soft transition-shadow hover:shadow-card md:grid-cols-[1.15fr_0.85fr]">
             <Link href={`/blog/${featured.slug}`} className="group relative min-h-[220px] overflow-hidden bg-secondary sm:min-h-[280px] md:min-h-[320px]">
               <Image src={featured.coverImageUrl || "/blog-fallback-cover.svg"} alt="" fill sizes="(max-width: 768px) 100vw, 1200px" className="object-cover transition duration-500 group-hover:scale-105" />
@@ -139,6 +148,27 @@ export default async function BlogListPage({
               {featured.excerpt && <p className="mt-3 line-clamp-4 text-sm leading-6 text-muted-foreground">{featured.excerpt}</p>}
               <Link href={`/blog/${featured.slug}`} className="mt-5 inline-flex w-fit items-center gap-1.5 rounded-lg bg-primary px-4 py-2.5 text-xs font-semibold text-primary-foreground transition hover:brightness-110">Read article <span aria-hidden>→</span></Link>
             </div>
+          </section>
+        )}
+
+        {searching && (
+          <section className="mb-8 rounded-2xl border border-border bg-card p-5 shadow-soft">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-heading font-bold text-foreground">
+                  {posts.length > 0 ? `${totalCount} result${totalCount === 1 ? "" : "s"} for "${searchQuery}"` : `No results for "${searchQuery}"`}
+                </h2>
+                {posts.length > 0 && <p className="mt-1 text-sm text-muted-foreground">Showing page {page} of {totalPages}.</p>}
+              </div>
+              <Link href="/blog" className="rounded-lg border border-border px-3 py-1.5 text-xs font-semibold text-secondary hover:border-primary/40 hover:text-primary">
+                Clear search
+              </Link>
+            </div>
+            {posts.length === 0 && (
+              <p className="mt-3 text-sm text-muted-foreground">
+                Try a different word, or browse the categories below for the topic you had in mind.
+              </p>
+            )}
           </section>
         )}
 

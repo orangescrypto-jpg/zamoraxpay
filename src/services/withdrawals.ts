@@ -979,13 +979,48 @@ async function requestWithdrawalInternal(
   if (hasSourceType) rowValues.push(source)
   rowValues.push("pending")
 
-  await d1Query(
-    `INSERT INTO withdrawals
-      ${columnList}
-     VALUES (${rowValues.map(() => "?").join(", ")})`,
-    rowValues,
-    nativeDB,
-  )
+  // D1 has no cross-statement transaction (see lib/d1.ts), so the hold
+  // debit and the withdrawals INSERT are two independent writes. If the
+  // INSERT fails AFTER the debit applied, the money would sit in limbo:
+  // the ledger shows a hold no admin queue can see or reject. Compensate
+  // by reversing the hold with a deterministic refund reference, so a
+  // retry of the reversal can never double-credit.
+  try {
+    await d1Query(
+      `INSERT INTO withdrawals
+        ${columnList}
+       VALUES (${rowValues.map(() => "?").join(", ")})`,
+      rowValues,
+      nativeDB,
+    )
+  } catch (insertErr) {
+    console.error(
+      `[withdrawals] Failed to persist withdrawal row ${withdrawalId} after hold debit; reversing hold for user ${params.userId}:`,
+      insertErr,
+    )
+    try {
+      await refundWallet(
+        {
+          userId: params.userId,
+          amountKobo: params.amountKobo,
+          reference: `${sourceConfig.referencePrefix}${withdrawalId}-refund`,
+          relatedOrderId: withdrawalId,
+        },
+        nativeDB,
+      )
+    } catch (refundErr) {
+      // Last-resort log: the hold remains but no row exists. Reconcile
+      // manually from the wallet_transactions reference above.
+      console.error(
+        `[withdrawals] CRITICAL: hold reversal for withdrawal ${withdrawalId} also failed; manual reconciliation required:`,
+        refundErr,
+      )
+    }
+    return {
+      success: false,
+      message: "We could not submit your withdrawal request just now. No money was taken; please try again.",
+    }
+  }
 
   return {
     success: true,

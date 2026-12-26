@@ -35,8 +35,22 @@ export default async function AuthorProfilePage({ params }: { params: Promise<{ 
 
   const posts = await listPublishedPostsByAuthor(author.id)
 
+  // Person JSON-LD: tells Google who wrote these posts, which supports
+  // author attribution (E-E-A-T) for the blog. Profile pages are
+  // "profile" type with the same name/bio/photo the page shows.
+  const personJsonLd = {
+    "@context": "https://schema.org",
+    "@type": "Person",
+    name: author.name,
+    description: author.bio ?? undefined,
+    ...(author.photoUrl ? { image: author.photoUrl } : {}),
+    url: `${BASE}/blog/authors/${author.slug}`,
+    worksFor: { "@type": "Organization", name: "ZamoraxPay" },
+  }
+
   return (
     <div className="bg-background">
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(personJsonLd) }} />
       <Breadcrumbs
         items={[
           { label: "Home", href: "/" },

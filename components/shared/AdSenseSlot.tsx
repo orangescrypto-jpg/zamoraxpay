@@ -11,6 +11,7 @@
 
 import { useEffect, useRef, useState } from "react"
 import { getAdSenseConfig } from "./publicConfigClient"
+import { adsAllowedByConsent, readConsentCookie, CONSENT_CHANGED_EVENT } from "@/components/legal/consent"
 
 interface AdSenseSlotProps {
   slotKey: "homepage_footer" | "blog_post"
@@ -34,8 +35,22 @@ export function AdSenseSlot({ slotKey, className }: AdSenseSlotProps) {
       .catch(() => setConfig({ enabled: false, clientId: "", slot: "" }))
   }, [slotKey])
 
+  // Consent gate (client mirror of AdSenseLoader): ad units must not
+  // render or push unless the visitor consented to advertising. Slots
+  // re-check whenever consent changes (e.g. the banner is answered on
+  // this very page view).
+  const [consentAllowsAds, setConsentAllowsAds] = useState<boolean | null>(null)
+
+  useEffect(() => {
+    setConsentAllowsAds(adsAllowedByConsent(readConsentCookie()))
+    const recheck = () => setConsentAllowsAds(adsAllowedByConsent(readConsentCookie()))
+    window.addEventListener(CONSENT_CHANGED_EVENT, recheck)
+    return () => window.removeEventListener(CONSENT_CHANGED_EVENT, recheck)
+  }, [])
+
   useEffect(() => {
     if (!config?.enabled || !config.clientId || !config.slot) return
+    if (!consentAllowsAds) return
     if (pushed.current) return
     try {
       // @ts-expect-error adsbygoogle is injected by the AdSense script
@@ -45,9 +60,10 @@ export function AdSenseSlot({ slotKey, className }: AdSenseSlotProps) {
       // AdSense script may not have loaded yet — safe to ignore, the
       // slot will simply stay empty on this render.
     }
-  }, [config])
+  }, [config, consentAllowsAds])
 
   if (!config || !config.enabled || !config.clientId || !config.slot) return null
+  if (!consentAllowsAds) return null
 
   return (
     <div className={className}>

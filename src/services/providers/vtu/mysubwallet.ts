@@ -44,6 +44,11 @@
 
 import { fetchWithRetry } from "@/lib/fetch-with-retry"
 import { readJsonOrThrow } from "@/src/services/providers/vtu/safeJson"
+import {
+  isAmbiguousHttpStatus,
+  isPreSendNetworkError,
+  resolveSentOutcomeByRequery,
+} from "@/src/services/providers/vtu/ambiguousSend"
 import type {
   IVtuProviderAdapter,
   VtuPurchaseRequest,
@@ -282,6 +287,52 @@ function extractElectricityToken(req: VtuPurchaseRequest, json: any): VtuDeliver
   return { token: String(json.token) }
 }
 
+// Module-level so purchase()'s ambiguous paths can requery through the
+// same logic (GET /api/requery/{request-id} is keyed by the request-id we
+// send in every purchase body, so req.internalReference always works).
+async function checkStatusImpl(providerReference: string, credentials: VtuProviderCredentials): Promise<VtuStatusResult> {
+  const config = resolveConfig(credentials, "MYSUBWALLET_API_KEY", "MYSUBWALLET_BASE_URL")
+  if (!config) return { status: "pending", message: "mySubwallet API key not configured; requery blocked" }
+
+  try {
+    const res = await fetchWithRetry(
+      `${config.baseUrl}/api/requery/${encodeURIComponent(providerReference)}`,
+      { method: "GET", headers: headers(config.apiKey) },
+      { retries: 2, timeoutMs: 15_000 },
+    )
+
+    let json: any
+    try {
+      json = await readJsonOrThrow(res, "mySubwallet")
+    } catch {
+      // Network-level or non-JSON answer: UNKNOWN, not failed. Returning
+      // "pending" keeps the order parked and the cron retrying, so we never
+      // refund an order that may actually have been delivered.
+      return { status: "pending", message: "mySubwallet requery could not be read; will retry", raw: undefined }
+    }
+
+    const envelopeStatus = String(json?.status ?? "").toLowerCase()
+
+    // 404 {status: "fail"} means "not found on our account" - a definite
+    // failed for our purposes.
+    if (envelopeStatus === "fail") {
+      return { status: "failed", message: json?.message ?? "Transaction not found on mySubwallet", raw: json }
+    }
+
+    const rawTx = String(json?.data?.transaction_status ?? "").toLowerCase()
+    // Their documented values are success | process | failed; "pending" is
+    // accepted defensively in case the docs revision drifts.
+    const status =
+      rawTx === "success" ? "success" : rawTx === "failed" ? "failed" : rawTx === "process" || rawTx === "pending" ? "pending" : "pending"
+
+    return { status, message: json?.data?.message ?? json?.message ?? "", raw: json }
+  } catch {
+    // Timeout / connection error: UNKNOWN. Same contract as above - never
+    // interpret "could not ask" as "failed".
+    return { status: "pending", message: "mySubwallet requery is unreachable; will retry" }
+  }
+}
+
 export const mysubwalletAdapter: IVtuProviderAdapter = {
   key: "mysubwallet",
   label: "mySubwallet",
@@ -316,16 +367,21 @@ export const mysubwalletAdapter: IVtuProviderAdapter = {
       let json: any
       try {
         json = await readJsonOrThrow(res, "mySubwallet")
-      } catch (err) {
-        // Non-JSON (HTML error page, gateway timeout): treat as a plain
-        // failure. The router falls through to the next provider. We do NOT
-        // mark pending here: with no parseable response we cannot know the
-        // provider accepted the order, and the idempotent request-id means a
-        // fallback provider attempt cannot double-charge this one either.
-        return {
-          success: false,
-          message: err instanceof Error ? err.message : "mySubwallet returned a non-JSON response",
-        }
+      } catch {
+        // Non-JSON (HTML error page, gateway timeout): the request was
+        // SENT and the gateway answered - the order may have been created
+        // and delivered even though we cannot read the reply. Requery by
+        // the idempotent request-id we sent instead of reporting a clean
+        // failure: reporting failure here let the router fall back to a
+        // second provider while mySubwallet ALSO delivered (the
+        // double-delivery bug). Note that request-id idempotency only
+        // protects against re-sending to mySubwallet itself, never
+        // against a DIFFERENT provider fulfilling the same order.
+        return resolveSentOutcomeByRequery(
+          "mySubwallet",
+          () => checkStatusImpl(req.internalReference, credentials),
+          req.internalReference,
+        )
       }
 
       const status = String(json?.status ?? "").toLowerCase()
@@ -350,57 +406,43 @@ export const mysubwalletAdapter: IVtuProviderAdapter = {
         }
       }
 
+      // An explicit "fail" envelope on a non-ambiguous HTTP status is a
+      // definite rejection: safe for the router to fall back. Anything
+      // else (5xx/408, or a body whose status we cannot interpret) may
+      // still have been processed: requery, park as pending if the
+      // requery is inconclusive.
+      if (status !== "fail" || isAmbiguousHttpStatus(res)) {
+        return resolveSentOutcomeByRequery(
+          "mySubwallet",
+          () => checkStatusImpl(req.internalReference, credentials),
+          req.internalReference,
+        )
+      }
+
       return {
         success: false,
         message: json?.message ?? "mySubwallet returned a failing status",
         raw: json,
       }
     } catch (err) {
+      // fetchWithRetry itself threw. With retryUnsafe:true it has already
+      // retried the idempotent POST twice - so by the time we get here the
+      // request has very likely reached mySubwallet at least once. Only
+      // provably pre-send errors (DNS, connection refused, TLS handshake)
+      // are safe to fail over; everything else requeries first.
+      if (!isPreSendNetworkError(err)) {
+        return resolveSentOutcomeByRequery(
+          "mySubwallet",
+          () => checkStatusImpl(req.internalReference, credentials),
+          req.internalReference,
+        )
+      }
       return { success: false, message: err instanceof Error ? err.message : "mySubwallet request failed" }
     }
   },
 
   async checkStatus(providerReference: string, credentials: VtuProviderCredentials): Promise<VtuStatusResult> {
-    const config = resolveConfig(credentials, "MYSUBWALLET_API_KEY", "MYSUBWALLET_BASE_URL")
-    if (!config) return { status: "failed", message: "mySubwallet API key not configured" }
-
-    try {
-      const res = await fetchWithRetry(
-        `${config.baseUrl}/api/requery/${encodeURIComponent(providerReference)}`,
-        { method: "GET", headers: headers(config.apiKey) },
-        { retries: 2, timeoutMs: 15_000 },
-      )
-
-      let json: any
-      try {
-        json = await readJsonOrThrow(res, "mySubwallet")
-      } catch {
-        // Network-level or non-JSON answer: UNKNOWN, not failed. Returning
-        // "pending" keeps the order parked and the cron retrying, so we never
-        // refund an order that may actually have been delivered.
-        return { status: "pending", message: "mySubwallet requery could not be read; will retry", raw: undefined }
-      }
-
-      const envelopeStatus = String(json?.status ?? "").toLowerCase()
-
-      // 404 {status: "fail"} means "not found on our account" - a definite
-      // failed for our purposes.
-      if (envelopeStatus === "fail") {
-        return { status: "failed", message: json?.message ?? "Transaction not found on mySubwallet", raw: json }
-      }
-
-      const rawTx = String(json?.data?.transaction_status ?? "").toLowerCase()
-      // Their documented values are success | process | failed; "pending" is
-      // accepted defensively in case the docs revision drifts.
-      const status =
-        rawTx === "success" ? "success" : rawTx === "failed" ? "failed" : rawTx === "process" || rawTx === "pending" ? "pending" : "pending"
-
-      return { status, message: json?.data?.message ?? json?.message ?? "", raw: json }
-    } catch {
-      // Timeout / connection error: UNKNOWN. Same contract as above - never
-      // interpret "could not ask" as "failed".
-      return { status: "pending", message: "mySubwallet requery is unreachable; will retry" }
-    }
+    return checkStatusImpl(providerReference, credentials)
   },
 }
 

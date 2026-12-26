@@ -45,6 +45,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
 
   const listingRoutes: MetadataRoute.Sitemap = []
   const postRoutes: MetadataRoute.Sitemap = []
+  const authorRoutes: MetadataRoute.Sitemap = []
 
   try {
     // Blog listing pages 2..N
@@ -79,6 +80,29 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       }
     }
 
+    // Author profile pages (only authors with at least one published
+    // post, so empty profiles never generate dead sitemap URLs).
+    try {
+      const authors = await d1Query(
+        `SELECT a.slug, MAX(p.published_at) AS latest
+           FROM blog_authors a
+           JOIN blog_posts p ON p.author_id = a.id AND p.status = 'published'
+          WHERE a.is_active = 1
+          GROUP BY a.slug`,
+      )
+      for (const a of (authors.results ?? []) as any[]) {
+        authorRoutes.push({
+          url: `${base}/blog/authors/${a.slug}`,
+          lastModified: a.latest ? new Date(a.latest) : now,
+          changeFrequency: "weekly",
+          priority: 0.4,
+        })
+      }
+    } catch {
+      // blog_authors may not exist on a database that has not run the
+      // authors migration yet; skip silently.
+    }
+
     // Individual post URLs with image sitemap entries.
     const posts = await listPublishedPosts()
     for (const p of posts.slice(0, 5000)) {
@@ -98,5 +122,5 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     return staticRoutes
   }
 
-  return [...staticRoutes, ...listingRoutes, ...postRoutes]
+  return [...staticRoutes, ...listingRoutes, ...postRoutes, ...authorRoutes]
 }

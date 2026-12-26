@@ -3,7 +3,7 @@
 // to reinvent `try { JSON.parse(localStorage.getItem(KEY) || "null") } catch {}`
 // boilerplate with subtle differences (some validated shapes, some didn't;
 // some had SSR guards, some didn't). This file is the single source of
-// truth: get / set / remove / pushUnique / hasTTL / useLocalStorage.
+// truth: get / set / remove / pushUnique / hasTTL / getWithTtl.
 //
 // Design rules:
 //  - All reads are SSR-safe (window check + try/catch returning fallback).

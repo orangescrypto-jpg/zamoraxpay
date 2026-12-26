@@ -53,6 +53,7 @@
 
 import { fetchWithRetry } from "@/lib/fetch-with-retry"
 import { readJsonOrThrow } from "@/src/services/providers/vtu/safeJson"
+import { isPreSendNetworkError, unconfirmedPurchaseResult } from "@/src/services/providers/vtu/ambiguousSend"
 import type {
   IVtuProviderAdapter,
   VtuPurchaseRequest,
@@ -114,6 +115,104 @@ function resolveServiceId(req: VtuPurchaseRequest, credentials: VtuProviderCrede
   return req.networkOrBiller
 }
 
+// BUY-only wrapper: posts the form, maps the result, and on any
+// post-send ambiguity returns the unconfirmed pending outcome instead of
+// a clean failure. VTUGate's buy endpoints send NO merchant reference
+// and their status endpoint (/transactionstatus) is keyed by the
+// external_reference VTUGate generates only in its response, so a
+// post-send ambiguity with no readable response has NO requery path and
+// must park for admin review - reporting failure here let the router
+// fall back to a second provider while VTUGate also delivered (the
+// double-delivery bug). Only provably pre-send errors (DNS, connection
+// refused, TLS handshake) propagate to the outer catch and fail over.
+// Verify calls (cable/electricity) create no order, so they keep the
+// plain postForm error path.
+async function buyForm(
+  baseUrl: string,
+  path: string,
+  apiKey: string,
+  fields: Record<string, string | number | boolean | undefined>,
+  map: (json: any) => VtuPurchaseResult,
+): Promise<VtuPurchaseResult> {
+  let res: Response
+  try {
+    res = await fetchWithRetry(
+      `${baseUrl}${path}`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: formBody(fields),
+      },
+      { retries: 2, timeoutMs: 15_000, retryUnsafe: false },
+    )
+  } catch (err) {
+    if (!isPreSendNetworkError(err)) {
+      return unconfirmedPurchaseResult("VTUGate", undefined, err instanceof Error ? err.message : "transport error")
+    }
+    throw err
+  }
+  let json: any
+  try {
+    json = await readJsonOrThrow(res, "VTUGate")
+  } catch (err) {
+    // Response arrived but is unreadable (HTML gateway page, truncated
+    // body): the provider may already have processed the purchase.
+    return unconfirmedPurchaseResult("VTUGate", undefined, err instanceof Error ? err.message : "unreadable response")
+  }
+  // A body that isn't VTUGate's own envelope shape (proxy error JSON,
+  // rate-limiter output) cannot be trusted as a rejection either.
+  if (json?.status === undefined && json?.data === undefined) {
+    return unconfirmedPurchaseResult("VTUGate", undefined, "unrecognized response shape")
+  }
+  return map(json)
+}
+
+// Explicit provider-side failure values for requeries. Anything
+// unrecognized maps to "pending" (inconclusive), never "failed": the
+// reconcile cron refunds on "failed", and an unknown status string or an
+// unreachable requery is not evidence the customer's order failed.
+const VTUGATE_EXPLICIT_FAILURE = /(fail|revers|cancel|refund)/
+
+async function checkStatusImpl(providerReference: string, credentials: VtuProviderCredentials): Promise<VtuStatusResult> {
+  const baseUrl = credentials.baseUrl || process.env.VTUGATE_BASE_URL || "https://api.vtugate.com/api/v1"
+  const apiKey = credentials.apiKey || process.env.VTUGATE_API_KEY
+
+  if (!apiKey) {
+    // Not configured means never answerable, not "the order failed" -
+    // "failed" here would make the reconcile cron refund an unverified
+    // order, so it stays pending for an admin to resolve.
+    return { status: "pending", message: "VTUGate API key not configured; requery blocked" }
+  }
+
+  try {
+    const json = await postForm(baseUrl, "/transactionstatus", apiKey, {
+      external_reference: providerReference,
+      requery: true,
+    })
+    const raw = json?.data?.status
+    const rawText = raw == null ? "" : String(raw).toLowerCase()
+    const status =
+      rawText === "success"
+        ? "success"
+        : rawText === "pending"
+          ? "pending"
+          : rawText && VTUGATE_EXPLICIT_FAILURE.test(rawText)
+            ? "failed"
+            : "pending" // unrecognized status: inconclusive, not failed
+    return { status, message: json?.data?.provider_message ?? json?.message ?? "", raw: json }
+  } catch (err) {
+    // Timeout / connection error while requerying: UNKNOWN, not failed.
+    // Never interpret "could not ask" as "failed".
+    return {
+      status: "pending",
+      message: err instanceof Error ? `VTUGate requery unreachable: ${err.message}` : "VTUGate requery unreachable; will retry",
+    }
+  }
+}
+
 export const vtugateAdapter: IVtuProviderAdapter = {
   key: "vtugate",
   label: "VTUGate",
@@ -143,25 +242,35 @@ export const vtugateAdapter: IVtuProviderAdapter = {
     try {
       switch (req.serviceType) {
         case "airtime": {
-          const json = await postForm(baseUrl, "/buyairtime", apiKey, {
-            service_id: serviceId,
-            phone_number: req.recipient,
-            amount: req.amountKobo / 100,
-          })
-          return mapPurchaseResult(json)
+          return buyForm(
+            baseUrl,
+            "/buyairtime",
+            apiKey,
+            {
+              service_id: serviceId,
+              phone_number: req.recipient,
+              amount: req.amountKobo / 100,
+            },
+            mapPurchaseResult,
+          )
         }
 
         case "data": {
           if (!req.planCode) {
             return { success: false, message: "VTUGate data purchase requires a plan_code" }
           }
-          const json = await postForm(baseUrl, "/buydata", apiKey, {
-            service_id: serviceId,
-            phone_number: req.recipient,
-            amount: req.amountKobo / 100,
-            plan_code: req.planCode,
-          })
-          return mapPurchaseResult(json)
+          return buyForm(
+            baseUrl,
+            "/buydata",
+            apiKey,
+            {
+              service_id: serviceId,
+              phone_number: req.recipient,
+              amount: req.amountKobo / 100,
+              plan_code: req.planCode,
+            },
+            mapPurchaseResult,
+          )
         }
 
         case "cable": {
@@ -193,15 +302,20 @@ export const vtugateAdapter: IVtuProviderAdapter = {
               raw: verifyJson,
             }
           }
-          const json = await postForm(baseUrl, "/buycabletv", apiKey, {
-            service_id: serviceId,
-            phone: req.recipient,
-            smartcard_number: req.recipient,
-            amount: matchedPlan.price,
-            plan_code: matchedPlan.code,
-            plan_name: matchedPlan.name,
-          })
-          return mapPurchaseResult(json)
+          return buyForm(
+            baseUrl,
+            "/buycabletv",
+            apiKey,
+            {
+              service_id: serviceId,
+              phone: req.recipient,
+              smartcard_number: req.recipient,
+              amount: matchedPlan.price,
+              plan_code: matchedPlan.code,
+              plan_name: matchedPlan.name,
+            },
+            mapPurchaseResult,
+          )
         }
 
         case "electricity": {
@@ -231,24 +345,34 @@ export const vtugateAdapter: IVtuProviderAdapter = {
           // router already picked VTUGate for a good reason, and this
           // field is receipt-only, not a delivery target.
           const receiptPhone = req.contactPhone || req.recipientName || "08000000000"
-          const json = await postForm(baseUrl, "/buyelectricity", apiKey, {
-            service_id: serviceId,
-            meter_no: req.recipient,
-            disco: req.networkOrBiller,
-            amount: req.amountKobo / 100,
-            phone_number: receiptPhone,
-          })
-          return mapPurchaseResult(json, verifyJson)
+          return buyForm(
+            baseUrl,
+            "/buyelectricity",
+            apiKey,
+            {
+              service_id: serviceId,
+              meter_no: req.recipient,
+              disco: req.networkOrBiller,
+              amount: req.amountKobo / 100,
+              phone_number: receiptPhone,
+            },
+            (json) => mapPurchaseResult(json, verifyJson),
+          )
         }
 
         case "exam_pin": {
-          const json = await postForm(baseUrl, "/buyeducation", apiKey, {
-            service_id: serviceId,
-            phone: req.recipient,
-            quantity: req.quantity && req.quantity > 0 ? req.quantity : 1,
-            product_code: req.networkOrBiller,
-          })
-          return mapPurchaseResult(json)
+          return buyForm(
+            baseUrl,
+            "/buyeducation",
+            apiKey,
+            {
+              service_id: serviceId,
+              phone: req.recipient,
+              quantity: req.quantity && req.quantity > 0 ? req.quantity : 1,
+              product_code: req.networkOrBiller,
+            },
+            mapPurchaseResult,
+          )
         }
 
         default:
@@ -263,24 +387,7 @@ export const vtugateAdapter: IVtuProviderAdapter = {
   },
 
   async checkStatus(providerReference: string, credentials: VtuProviderCredentials): Promise<VtuStatusResult> {
-    const baseUrl = credentials.baseUrl || process.env.VTUGATE_BASE_URL || "https://api.vtugate.com/api/v1"
-    const apiKey = credentials.apiKey || process.env.VTUGATE_API_KEY
-
-    if (!apiKey) {
-      return { status: "failed", message: "VTUGate API key not configured" }
-    }
-
-    try {
-      const json = await postForm(baseUrl, "/transactionstatus", apiKey, {
-        external_reference: providerReference,
-        requery: true,
-      })
-      const raw = json?.data?.status
-      const status = raw === "success" ? "success" : raw === "pending" ? "pending" : "failed"
-      return { status, message: json?.data?.provider_message ?? json?.message ?? "", raw: json }
-    } catch (err) {
-      return { status: "failed", message: err instanceof Error ? err.message : "Status check failed" }
-    }
+    return checkStatusImpl(providerReference, credentials)
   },
 }
 

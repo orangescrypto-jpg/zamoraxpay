@@ -29,9 +29,10 @@ const config = {
         // (:root), dark overrides live in .dark. Hex fallbacks stay commented
         // for reference only.
         primary: {
-          DEFAULT: "hsl(var(--primary))",            // light: #0057FF (Electric Blue)
+          DEFAULT: "hsl(var(--primary))",            // light: #CC4B00 (ZamoraxPay Orange)
           foreground: "hsl(var(--primary-foreground))",
         },
+        "balance-card": "hsl(var(--balance-card))",
         secondary: {
           DEFAULT: "hsl(var(--secondary))",           // light: #0B1220 (near-black navy)
           foreground: "hsl(var(--secondary-foreground))",

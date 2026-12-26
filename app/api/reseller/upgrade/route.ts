@@ -3,9 +3,22 @@
 // fee from their wallet. BVN verification is optional and separate
 // (see /api/reseller/bvn-verify) — it unlocks higher wholesale limits
 // but is not required to become a reseller at the base tier.
+//
+// Concurrency-safe upgrade flow (D1 has no cross-statement transaction,
+// so ordering + guards do the work):
+//   1. A guarded `UPDATE ... WHERE tier = <pre-read tier> RETURNING id`
+//      flips the tier first. Under two simultaneous requests only the
+//      one whose guard still matches gets a row back; the other exits
+//      with a clean 400 instead of both proceeding to charge.
+//   2. The fee debit uses a DETERMINISTIC reference derived from the
+//      user id (not a random uuid). debitWallet's UNIQUE(reference)
+//      claim turns any duplicate attempt into an idempotent no-op, so
+//      a double charge is structurally impossible.
+//   3. If the debit cannot complete (insufficient funds, statement
+//      error), the tier flip is rolled back so nobody lands on the
+//      reseller tier without paying.
 
 import { NextRequest, NextResponse } from "next/server"
-import { randomUUID } from "crypto"
 import { requireAuth } from "@/lib/auth-server"
 import { d1Query } from "@/lib/db"
 import { debitWallet } from "@/src/services/wallet"
@@ -32,18 +45,47 @@ export async function POST(req: NextRequest) {
     // back to ₦3,000 only if the setting row is somehow missing.
     const upgradeFeeKobo = await getSettingNumber("reseller_upgrade_fee_kobo", 300_000)
 
-    const debit = await debitWallet({
-      userId: auth.uid,
-      amountKobo: upgradeFeeKobo,
-      type: "reseller_upgrade",
-      reference: `ZPRSU-${randomUUID()}`,
-    })
-
-    if (!debit.success) {
-      return NextResponse.json({ error: debit.message ?? "Insufficient wallet balance for upgrade fee" }, { status: 400 })
+    // Step 1: flip the tier under a guard that only one concurrent
+    // request can satisfy (zero rows back means someone else just did).
+    const tierFlip = await d1Query(
+      "UPDATE users SET tier = 'reseller', updated_at = datetime('now') WHERE id = ? AND tier = ? RETURNING id",
+      [auth.uid, user.tier],
+    )
+    if (!tierFlip.results?.length) {
+      return NextResponse.json(
+        { error: "Account is already on the reseller tier or an upgrade is in progress" },
+        { status: 400 },
+      )
     }
 
-    await d1Query("UPDATE users SET tier = 'reseller', updated_at = datetime('now') WHERE id = ?", [auth.uid])
+    // Step 2: charge the fee against a deterministic reference.
+    const revertTier = async () => {
+      await d1Query("UPDATE users SET tier = ?, updated_at = datetime('now') WHERE id = ?", [
+        user.tier,
+        auth.uid,
+      ])
+    }
+
+    let debit
+    try {
+      debit = await debitWallet({
+        userId: auth.uid,
+        amountKobo: upgradeFeeKobo,
+        type: "reseller_upgrade",
+        reference: `ZPRSU-${auth.uid}`,
+      })
+    } catch (err) {
+      // The debit statement itself failed: undo the tier flip so the
+      // account never shows reseller pricing it did not pay for.
+      await revertTier()
+      throw err
+    }
+
+    if (!debit.success) {
+      // Insufficient funds or a rejected guard: undo the tier flip.
+      await revertTier()
+      return NextResponse.json({ error: debit.message ?? "Insufficient wallet balance for upgrade fee" }, { status: 400 })
+    }
 
     return NextResponse.json({
       success: true,

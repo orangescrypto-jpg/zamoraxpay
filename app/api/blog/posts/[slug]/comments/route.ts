@@ -30,7 +30,10 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ slu
       return NextResponse.json({ error: "Comment is required" }, { status: 400 })
     }
 
-    const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? null
+    const ip =
+      req.headers.get("cf-connecting-ip")?.trim() ||
+      req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+      null
 
     await createComment({ postId: post.id, name, comment, ipAddress: ip ?? undefined })
 

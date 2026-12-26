@@ -1,7 +1,7 @@
 // app/(dashboard)/dashboard/services/data/page.tsx
 "use client"
 
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import Link from "next/link"
 import { useSearchParams } from "next/navigation"
 import { useAuth } from "@/hooks/useAuth"
@@ -13,10 +13,13 @@ import { formatNaira } from "@/lib/utils"
 import { ResultBanner } from "@/components/ui/result-banner"
 import { PinKeypad } from "@/components/ui/pin-keypad"
 import { normalizeNgPhone } from "@/lib/phoneNormalize"
-import { RecentPhoneChips } from "@/components/ui/recent-phone-chips"
 import { pushRecentPhone } from "@/lib/recentPhones"
 import { recordQuickBuy } from "@/lib/quickBuyStore"
-import { AmountChips } from "@/components/ui/amount-chips"
+import { savePurchaseDraft, loadPurchaseDraft, clearPurchaseDraft, type PurchaseDraft } from "@/lib/purchaseDraft"
+import { queueFailedPurchase } from "@/lib/purchaseQueue"
+import PurchaseRetryBanner, { notifyPurchaseQueueChanged } from "@/components/shared/PurchaseRetryBanner"
+import PurchaseDraftBanner from "@/components/shared/PurchaseDraftBanner"
+import { isNetworkFailure } from "@/lib/networkFailure" 
 import { detectNetwork, matchesSelectedNetwork, type NetworkName } from "@/lib/networkDetect"
 import { PurchaseReviewDialog } from "@/components/dashboard/PurchaseReviewDialog"
 import { NetworkPicker } from "@/components/dashboard/NetworkPicker"
@@ -198,6 +201,11 @@ function validityChipFromPlanCode(code: string): string | null {
   return days === 1 ? "1 day" : `${days} days`
 }
 
+function bucketOfGroupSafe(g: PlanGroup): ValidityBucket {
+  const codePart = g.groupKey.includes(":") ? g.groupKey.split(":").slice(1).join(":") : g.groupKey
+  return bucketFor(validityDaysFromPlanCode(codePart))
+}
+
 export default function DataPage() {
   const { user } = useAuth()
   // Deep-link support (retention feature): /dashboard/services/data?network=MTN&phone=0801...
@@ -215,13 +223,32 @@ export default function DataPage() {
   }, [user?.phone])
   // Deep-link params win over the own-number prefill: an explicit
   // ?phone= in the URL means the user tapped "Buy" FOR that number.
+  // Plan code that should be selected once the network's plan list
+  // loads: fed by queued-retry links (?plan=) and by draft resume.
+  // Applied in the effect AFTER the auto-select effect below, so it
+  // wins over the "first plan" default.
+  const pendingPlanRef = useRef<string | null>(null)
+
   useEffect(() => {
     const n = searchParams.get("network")
     if (n && (NETWORKS as string[]).includes(n)) setNetwork(n as NetworkName)
     const ph = searchParams.get("phone")
     if (ph) setPhone(normalizeNgPhone(ph))
+    const plan = searchParams.get("plan")
+    if (plan) pendingPlanRef.current = plan
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams])
+
+  // RETENTION FEATURE (draft/resume): offer to continue the last
+  // half-filled data form saved on this device (network, number, plan).
+  const [draftBanner, setDraftBanner] = useState<PurchaseDraft | null>(null)
+  useEffect(() => {
+    const hasDeepLink = searchParams.get("network") || searchParams.get("phone") || searchParams.get("plan")
+    if (hasDeepLink) return
+    const draft = loadPurchaseDraft("data")
+    if (draft && (draft.phone || draft.planCode)) setDraftBanner(draft)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
   // groups/plansLoading/plansError now come from useAuthCachedFetch above
   // (cache-first, per-network localStorage key) instead of local state.
   const [bucket, setBucket] = useState<ValidityBucket>("daily")
@@ -344,6 +371,40 @@ export default function DataPage() {
       )
     }
   }, [groups])
+
+  // RETENTION FEATURE: apply a pending plan (draft resume or ?plan=
+  // retry link) once the plan list for the restored network exists.
+  // Defined after the auto-select effect so it runs later and wins.
+  useEffect(() => {
+    const wanted = pendingPlanRef.current
+    if (!wanted || !groups.length) return
+    const g = groups.find((x) => x.variants.some((v) => v.planCode === wanted))
+    if (g) {
+      const variant = g.variants.find((v) => v.planCode === wanted)!
+      setGroupKey(g.groupKey)
+      setPlanCode(wanted)
+      setCategory(variant.category)
+      setBucket(bucketOfGroupSafe(g))
+    }
+    pendingPlanRef.current = null
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [groups])
+
+  // RETENTION FEATURE (draft/resume): persist the non-sensitive form
+  // (network, number, plan choice) as the user fills it. The PIN is
+  // NEVER saved. Cleared automatically on a successful purchase.
+  useEffect(() => {
+    if (!phone.trim() && !planCode) return
+    savePurchaseDraft({
+      serviceType: "data",
+      networkOrBiller: network,
+      phone: phone.trim(),
+      planCode: planCode || undefined,
+      planLabel: planCode ? labelFromPlanCode(planCode) : undefined,
+      category: category || undefined,
+      bucket,
+    })
+  }, [network, phone, planCode, category, bucket])
 
   // groupKey is shaped "<network>:<base-plan-code>" (see
   // listPlanGroups/splitPlanCodeForGrouping in pricing.ts) - validity
@@ -521,7 +582,14 @@ export default function DataPage() {
       setGiftShareText_(null)
     }
     pushRecentPhone(phone.trim())
-    recordQuickBuy({ serviceType: "data", networkOrBiller: network, recipient: phone.trim() })
+    recordQuickBuy({
+      serviceType: "data",
+      networkOrBiller: network,
+      recipient: phone.trim(),
+      amountKobo: chargedPriceKobo ?? selectedVariant?.priceKobo ?? undefined,
+    })
+    clearPurchaseDraft("data")
+    setDraftBanner(null)
     setPhone("")
     setPin("")
     setIsGift(false)
@@ -546,9 +614,29 @@ export default function DataPage() {
       })
       if (data.success) onDataSuccess(data.chargedAmountKobo ?? selectedVariant?.priceKobo ?? null)
     } catch (err) {
-      setResult({ success: false, message: err instanceof Error ? err.message : "Data purchase failed. Please try again." })
+      handlePurchaseError(err, planCode)
     } finally {
       setLoading(false)
+    }
+  }
+
+  // Shared failure handling for both submit paths: a connectivity
+  // failure (request never reached the server, nothing charged) saves
+  // the intent to the local retry queue; other errors surface as-is.
+  function handlePurchaseError(err: unknown, failedPlanCode: string) {
+    if (isNetworkFailure(err)) {
+      queueFailedPurchase({
+        serviceType: "data",
+        networkOrBiller: network,
+        recipient: phone.trim(),
+        planLabel: failedPlanCode ? labelFromPlanCode(failedPlanCode) : undefined,
+        amountKobo: selectedVariant?.priceKobo ?? undefined,
+        href: `/dashboard/services/data?network=${encodeURIComponent(network)}&phone=${encodeURIComponent(phone.trim())}${failedPlanCode ? `&plan=${encodeURIComponent(failedPlanCode)}` : ""}`,
+      })
+      notifyPurchaseQueueChanged()
+      setResult({ success: false, message: "Network problem. Your purchase details are saved below so you can retry when you're back online." })
+    } else {
+      setResult({ success: false, message: err instanceof Error ? err.message : "Data purchase failed. Please try again." })
     }
   }
 
@@ -573,7 +661,7 @@ export default function DataPage() {
       })
       if (data.success) onDataSuccess(data.chargedAmountKobo ?? pendingConfirmation.priceKobo)
     } catch (err) {
-      setResult({ success: false, message: err instanceof Error ? err.message : "Data purchase failed. Please try again." })
+      handlePurchaseError(err, pendingConfirmation.planCode)
     } finally {
       setLoading(false)
     }
@@ -582,6 +670,30 @@ export default function DataPage() {
   return (
     <div className="container max-w-md py-8">
       <h1 className="mb-6 text-2xl font-heading font-bold text-secondary-text">Buy Data</h1>
+
+      <PurchaseRetryBanner />
+
+      {draftBanner && (
+        <PurchaseDraftBanner
+          draft={draftBanner}
+          summary={[draftBanner.networkOrBiller, draftBanner.planLabel, draftBanner.phone].filter(Boolean).join(" · ")}
+          onApply={() => {
+            if (draftBanner.networkOrBiller && (NETWORKS as string[]).includes(draftBanner.networkOrBiller)) {
+              setNetwork(draftBanner.networkOrBiller as NetworkName)
+            }
+            if (draftBanner.phone) setPhone(draftBanner.phone)
+            if (draftBanner.bucket && BUCKET_ORDER.includes(draftBanner.bucket as ValidityBucket)) {
+              setBucket(draftBanner.bucket as ValidityBucket)
+            }
+            if (draftBanner.planCode) pendingPlanRef.current = draftBanner.planCode
+            setDraftBanner(null)
+          }}
+          onDiscard={() => {
+            clearPurchaseDraft("data")
+            setDraftBanner(null)
+          }}
+        />
+      )}
 
       {result && (
         <ResultBanner
@@ -773,7 +885,7 @@ export default function DataPage() {
                 // Phase 10 redesign: plan cards grid (big bold size, validity
                 // chip, price, computed "Best value" tag) replaces the plan
                 // dropdown. Same plan codes, same selection state.
-                <div role="radiogroup" aria-label="Data plan" className="grid max-h-72 grid-cols-2 gap-2 overflow-y-auto p-0.5">
+                <div role="radiogroup" aria-label="Data plan" className="grid grid-cols-2 gap-2 p-0.5">
                   {groupsForCategory.map((g) => {
                     const v = g.variants.find((x) => x.category === category)!
                     return (
@@ -878,7 +990,7 @@ export default function DataPage() {
           { label: "Displayed price", value: selectedVariant ? formatNaira(selectedVariant.priceKobo) : "Price unavailable" },
           // RETENTION FEATURES: promo + gift rows appear only when set.
           ...(promoValidated
-            ? [{ label: `Promo ${promoValidated.code}`, value: `${promoValidated.discountLabel} — you save ${formatNaira(promoValidated.discountKobo)}` }]
+            ? [{ label: `Promo ${promoValidated.code}`, value: `${promoValidated.discountLabel}, you save ${formatNaira(promoValidated.discountKobo)}` }]
             : []),
           ...(isGift && giftMessage.trim() ? [{ label: "Gift message", value: giftMessage.trim() }] : []),
         ]}

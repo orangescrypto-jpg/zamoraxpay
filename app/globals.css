@@ -35,6 +35,11 @@
     --border: 214 20% 90%;
     --input: 214 20% 90%;
     --ring: 22 100% 40%;
+    /* Dashboard wallet balance card. A deliberate deep-navy "money
+       surface" that stays navy in dark mode too (hence no .dark
+       override), replacing the hardcoded #0F1E4D that used to sit
+       inline in the dashboard page. */
+    --balance-card: 225 67% 18%;          /* #0F1E4D */
     --radius: 0.625rem;
   }
 

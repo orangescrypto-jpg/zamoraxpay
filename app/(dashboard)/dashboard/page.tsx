@@ -56,6 +56,7 @@ import { AmbassadorPromoCard } from "@/components/dashboard/AmbassadorPromoCard"
 import { Skeleton } from "@/components/ui/skeleton"
 import { PullToRefresh } from "@/components/shared/PullToRefresh"
 import { GuidedTour, type TourDef } from "@/components/shared/GuidedTour"
+import PurchaseRetryBanner from "@/components/shared/PurchaseRetryBanner"
 
 // First-time-user guided tour. Auto-shows on first dashboard visit,
 // never again after the user dismisses it. They can replay it from the
@@ -397,6 +398,11 @@ export default function DashboardPage() {
     <PullToRefresh onRefresh={async () => { setRetryCount((c) => c + 1) }}>
     <div className="mx-auto max-w-3xl px-4 py-8 sm:py-10">
       <GuidedTour tour={DASHBOARD_TOUR} />
+
+      {/* RETENTION FEATURE (localStorage): purchases that failed on a bad
+          connection, saved locally for a one-tap retry. */}
+      <PurchaseRetryBanner className="mt-4" />
+
       <div className="flex items-baseline justify-between gap-3">
         <div>
           <p className="text-sm font-medium text-secondary">{greeting}{firstName ? `, ${firstName}` : ""}</p>
@@ -407,7 +413,7 @@ export default function DashboardPage() {
       </div>
 
       {/* Balance card - the one bold move on this page */}
-      <div className="relative mt-5 overflow-hidden rounded-[20px] bg-[#0F1E4D] p-6 text-white shadow-[0_20px_40px_-16px_rgba(15,30,77,0.55)] sm:p-7">
+      <div className="relative mt-5 overflow-hidden rounded-[20px] bg-balance-card p-6 text-white shadow-[0_20px_40px_-16px_rgba(15,30,77,0.55)] sm:p-7">
         <svg
           aria-hidden
           className="pointer-events-none absolute -right-10 -top-14 h-56 w-56 opacity-[0.16]"

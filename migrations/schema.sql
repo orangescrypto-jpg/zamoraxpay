@@ -965,6 +965,7 @@ We share information only where necessary to operate the service:
 - **Payment processors** (Korapay, Paystack) to process wallet funding.
 - **VTU and billing aggregators** to fulfill airtime, data, cable, electricity, exam PIN, and betting wallet purchases.
 - **Email service providers** (Resend) to send transactional emails and receipts.
+- **Advertising partner** (Google AdSense) to show ads on our public pages, such as the blog and homepage. Google and its partners may use cookies or device identifiers to serve and measure ads, including personalized ads where you have consented. You can allow or refuse advertising cookies at any time through the cookie banner on our site, and you can also manage ad personalization through Google''s Ad Settings page. For details of which cookies this involves, see our Cookie Policy.
 - We do not sell your personal information to third parties.
 
 ## 4. Data Retention
@@ -1064,14 +1065,15 @@ Cookies are small text files stored on your device that help websites function a
 - **Essential cookies:** required for core functionality such as keeping you logged in and maintaining your session. These cannot be disabled.
 - **Preference cookies:** remember settings such as your cookie consent choice.
 - **Analytics cookies:** help us understand how the platform is used so we can improve it.
+- **Advertising cookies:** when you allow Advertising in the cookie banner, Google AdSense and its partners may set cookies on our public pages (for example the blog and homepage) to serve and measure ads, limit how many times you see an ad, and, where permitted, personalize the ads you see. If you reject Advertising cookies, ads may still be shown but they will not be personalized with ad cookies and no advertising cookies will be set by our ad partner through this site.
 
 ## 3. Your Choices
 
-When you first visit ZamoraxPay, you will be shown a cookie consent notice where you can accept all cookies, reject non-essential cookies, or customize your preferences. You can update your choice at any time via the cookie settings link in the footer.
+When you first visit ZamoraxPay, you will be shown a cookie consent notice where you can accept all cookies, reject non-essential cookies, or customize your preferences with separate toggles for Analytics and Advertising. Your choice is stored in a first-party cookie and our site checks it before loading any advertising script. You can update your choice at any time by clearing this site''s cookies in your browser and refreshing, which shows the banner again.
 
 ## 4. Third-Party Cookies
 
-Some cookies may be set by third-party services we use, such as payment processors, for fraud prevention and transaction processing purposes.
+Some cookies may be set by third-party services we use, such as payment processors, for fraud prevention and transaction processing purposes. On public pages where you have allowed Advertising cookies, our advertising partner Google may also set its own cookies; you can review and manage Google''s use of ads on partner sites through Google''s Ad Settings page, and you can read Google''s own description of how it uses advertising cookies in Google''s Privacy & Terms.
 
 ## 5. Changes to This Policy
 
@@ -1107,13 +1109,13 @@ We''re here to help with any questions about your account, a transaction, or our
 
 ## Support
 
-For transaction issues, wallet questions, or general support, please reach out through the support channel listed in your account dashboard, or email our support team.
+For transaction issues, wallet questions, or general support, email our support team at **support@zamoraxpay.com.ng** and we''ll get back to you. You can also chat with us on WhatsApp using the floating WhatsApp button on this site when it''s enabled.
+
+If you''re already signed in, the fastest way to reach us about a specific order is from your dashboard, where your transaction history helps us find your purchase immediately.
 
 ## Business Enquiries
 
-For partnership, reseller, or business enquiries, please use the contact details provided on this page once configured by our team.
-
-*[Admin: replace this section with your actual support email, phone number, and/or contact form.]*',
+For partnership, reseller, or business enquiries, email **support@zamoraxpay.com.ng** with "Business" in the subject line and our team will respond.',
   'Get in touch with the ZamoraxPay support team.'
 ),
 (

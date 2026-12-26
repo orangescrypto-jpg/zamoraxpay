@@ -82,34 +82,45 @@ export async function listPublishedPostsPaginated(
   page: number = 1,
   pageSize: number = 30,
   nativeDB?: any,
+  // Optional full-text-lite search: matches title, excerpt and meta
+  // description with a LIKE. Powers the SearchAction contract the root
+  // layout advertises (/blog?q=...), so a Google sitelinks search (or
+  // any visitor) gets real server-side results instead of an ignored
+  // query string. Fully parameterized; only the wildcard is derived.
+  searchQuery?: string,
 ): Promise<PaginatedPosts> {
   const safePage = Math.max(1, page)
   const offset = (safePage - 1) * pageSize
+  const term = searchQuery?.trim()
+  const like = term ? `%${term.replace(/[%_]/g, (m) => `\\${m}`)}%` : null
 
-  const countSql = category
-    ? "SELECT COUNT(*) as count FROM blog_posts WHERE status = 'published' AND category = ?"
-    : "SELECT COUNT(*) as count FROM blog_posts WHERE status = 'published'"
-  const countResult = await d1Query(countSql, category ? [category] : [], nativeDB)
+  const conditions = ["status = 'published'"]
+  const countParams: unknown[] = []
+  if (category) {
+    conditions.push("category = ?")
+    countParams.push(category)
+  }
+  if (like) {
+    conditions.push("(title LIKE ? ESCAPE '\\' OR excerpt LIKE ? ESCAPE '\\' OR meta_description LIKE ? ESCAPE '\\')")
+    countParams.push(like, like, like)
+  }
+  const whereClause = conditions.join(" AND ")
+
+  const countSql = `SELECT COUNT(*) as count FROM blog_posts WHERE ${whereClause}`
+  const countResult = await d1Query(countSql, countParams, nativeDB)
   const totalCount = Number(countResult.results?.[0]?.count ?? 0)
   const totalPages = Math.max(1, Math.ceil(totalCount / pageSize))
 
   // Public blog cards never need the full article body. Keep the BlogPost
   // shape for existing callers, but deliberately omit content_markdown and
   // the admin/push-only fields from the D1 read.
-  const sql = category
-    ? `SELECT id, slug, title, excerpt, cover_image_url, category, status,
+  const sql = `SELECT id, slug, title, excerpt, cover_image_url, category, status,
               author_name, author_id, meta_description, published_at,
               0 AS send_push, NULL AS push_sent_at, '' AS content_markdown
          FROM blog_posts
-        WHERE status = 'published' AND category = ?
+        WHERE ${whereClause}
         ORDER BY published_at DESC LIMIT ? OFFSET ?`
-    : `SELECT id, slug, title, excerpt, cover_image_url, category, status,
-              author_name, author_id, meta_description, published_at,
-              0 AS send_push, NULL AS push_sent_at, '' AS content_markdown
-         FROM blog_posts
-        WHERE status = 'published'
-        ORDER BY published_at DESC LIMIT ? OFFSET ?`
-  const params = category ? [category, pageSize, offset] : [pageSize, offset]
+  const params = [...countParams, pageSize, offset]
   const result = await d1Query(sql, params, nativeDB)
 
   return {

@@ -57,6 +57,12 @@
 
 import { fetchWithRetry } from "@/lib/fetch-with-retry"
 import { buildNombaAuthHeaders, NombaCredentialsMissingError } from "@/src/services/providers/nomba-auth"
+import {
+  isAmbiguousHttpStatus,
+  isPreSendNetworkError,
+  resolveSentOutcomeByRequery,
+  unconfirmedPurchaseResult,
+} from "@/src/services/providers/vtu/ambiguousSend"
 import type {
   IVtuProviderAdapter,
   VtuPurchaseRequest,
@@ -215,6 +221,84 @@ const V2_BILL_PATH: Record<string, string> = {
   betting: "betting",
 }
 
+// Shared requery used by checkStatus and purchase()'s ambiguous paths.
+// Nomba has no "fetch by merchantTxRef" bill endpoint; the
+// transaction-status lookup is GET /v1/transactions/accounts/single,
+// which filters by transactionRef (Nomba's own transaction id) OR
+// merchantTxRef (our reference). The reference passed here is either
+// Nomba's transaction id (stored in vtu_orders.provider_reference by
+// purchase()) or our own ZPORD-<id> reference (passed by
+// orphanedOrders.ts for orders whose process died before a provider
+// reference was stored), so both lookups are attempted. A 404 from both
+// means Nomba does not know the transaction (yet) - "pending", never
+// "failed": silence is not evidence the order failed (see
+// orphanedOrders.ts's header).
+async function checkStatusImpl(providerReference: string, credentials: VtuProviderCredentials): Promise<VtuStatusResult> {
+  let auth
+  try {
+    auth = await buildNombaAuthHeaders(credentials)
+  } catch (err) {
+    if (err instanceof NombaCredentialsMissingError) {
+      // Not configured means never answerable, not "the order failed" -
+      // "failed" here would make the reconcile cron refund an unverified
+      // order, so it stays pending for an admin to resolve.
+      return { status: "pending", message: err.message }
+    }
+    return { status: "pending", message: err instanceof Error ? err.message : "Nomba authentication failed; requery blocked" }
+  }
+
+  try {
+    const looksLikeOurRef = providerReference.startsWith("ZPORD-") || providerReference.startsWith("ZPREF-") || providerReference.startsWith("ZPWF-")
+    const attempts = looksLikeOurRef
+      ? [`merchantTxRef=${encodeURIComponent(providerReference)}`]
+      : [`transactionRef=${encodeURIComponent(providerReference)}`, `merchantTxRef=${encodeURIComponent(providerReference)}`]
+
+    let json: any = null
+    let notFound = false
+    for (const query of attempts) {
+      const res = await fetchWithRetry(
+        `${auth.baseUrl}/v1/transactions/accounts/single?${query}`,
+        { method: "GET", headers: auth.headers },
+        { retries: 2, timeoutMs: 10_000 },
+      )
+      json = (await res.json().catch(() => null)) as any
+      if (res.ok && json?.data) break
+      if (res.status === 404) notFound = true
+      json = null
+    }
+
+    if (!json?.data) {
+      return {
+        status: "pending",
+        message: notFound
+          ? "Nomba has no transaction for this reference yet"
+          : "Could not reach Nomba's transaction status endpoint",
+        raw: json,
+      }
+    }
+
+    const data = json.data
+    const mapped = mapNombaStatus(data.status)
+    // A requery can reveal a token that wasn't available at purchase
+    // time (electricity tokens in particular sometimes only resolve on
+    // requery with some aggregators) - extract it on every requery.
+    const deliveredData = extractElectricityDeliveredData(json)
+    return {
+      status: mapped,
+      message: data.gatewayMessage ?? json?.description ?? "",
+      deliveredData: mapped === "success" ? deliveredData : undefined,
+      raw: json,
+    }
+  } catch (err) {
+    // Timeout / connection error while requerying: UNKNOWN, not failed.
+    // Never interpret "could not ask" as "failed".
+    return {
+      status: "pending",
+      message: err instanceof Error ? `Nomba requery unreachable: ${err.message}` : "Nomba requery unreachable; will retry",
+    }
+  }
+}
+
 export const nombaAdapter: IVtuProviderAdapter = {
   key: "nomba",
   label: "Nomba",
@@ -328,22 +412,52 @@ export const nombaAdapter: IVtuProviderAdapter = {
           return { success: false, message: `Nomba does not support service type: ${req.serviceType}` }
       }
 
-      const res = await fetchWithRetry(
-        `${auth.baseUrl}/v2/bill/${V2_BILL_PATH[req.serviceType]}`,
-        {
-          method: "POST",
-          headers: auth.headers,
-          body: JSON.stringify(body),
-        },
-        { retries: 2, timeoutMs: 15_000, retryUnsafe: false },
-      )
+      // Nomba's requery (checkStatusImpl) accepts merchantTxRef - the
+      // idempotency key sent in EVERY v2 bill body - so every ambiguous
+      // path below requeries with req.internalReference before
+      // concluding anything.
+      let res: Response
+      try {
+        res = await fetchWithRetry(
+          `${auth.baseUrl}/v2/bill/${V2_BILL_PATH[req.serviceType]}`,
+          {
+            method: "POST",
+            headers: auth.headers,
+            body: JSON.stringify(body),
+          },
+          { retries: 2, timeoutMs: 15_000, retryUnsafe: false },
+        )
+      } catch (err) {
+        // Timeout / connection reset / unknown transport error: the
+        // request may still have been received and processed. NEVER
+        // success:false here - that is what caused double fulfillment.
+        if (!isPreSendNetworkError(err)) {
+          return unconfirmedPurchaseResult("Nomba", req.internalReference, err instanceof Error ? err.message : "transport error")
+        }
+        throw err // DNS / refused / TLS handshake: nothing was sent, safe to fail over
+      }
 
       const json = (await res.json().catch(() => null)) as any
       const data = json?.data
 
-      // Rejected outright: no debit happened (or it was refused before
-      // acceptance) - the router may safely try the next provider.
-      if (!res.ok || !data || data.status === undefined) {
+      // Ambiguous outcomes (unparseable body, 5xx/408, or a body missing
+      // Nomba's data.status envelope) requery first: reporting failure
+      // here let the router fall back to a second provider while Nomba
+      // ALSO delivered (the double-delivery bug).
+      const unparseable = json === null
+      const malformed = !unparseable && (!data || data.status === undefined)
+      if (unparseable || isAmbiguousHttpStatus(res) || malformed) {
+        return await resolveSentOutcomeByRequery(
+          "Nomba",
+          () => checkStatusImpl(req.internalReference, credentials),
+          req.internalReference,
+        )
+      }
+
+      // Rejected outright with a parseable Nomba error envelope on a 4xx:
+      // no debit happened (or it was refused before acceptance) - the
+      // router may safely try the next provider.
+      if (!res.ok) {
         return {
           success: false,
           message: json?.description ?? json?.message ?? `Nomba purchase failed (HTTP ${res.status})`,
@@ -380,73 +494,11 @@ export const nombaAdapter: IVtuProviderAdapter = {
   },
 
   /**
-   * Requery by reference. Nomba has no "fetch by merchantTxRef" bill
-   * endpoint; the transaction-status lookup is
-   * GET /v1/transactions/accounts/single, which filters by
-   * transactionRef (Nomba's own transaction id) OR merchantTxRef (our
-   * reference). The reference passed here is either Nomba's transaction
-   * id (stored in vtu_orders.provider_reference by purchase()) or our
-   * own ZPORD-<id> reference (passed by orphanedOrders.ts for orders
-   * whose process died before a provider reference was stored), so both
-   * lookups are attempted. A 404 from both means Nomba does not know
-   * the transaction (yet) - "pending", never "failed": silence is not
-   * evidence the order failed (see orphanedOrders.ts's header).
+   * Requery by reference - see checkStatusImpl above for the full
+   * lookup/retry logic and the "pending, never failed on uncertainty"
+   * contract.
    */
   async checkStatus(providerReference: string, credentials: VtuProviderCredentials): Promise<VtuStatusResult> {
-    let auth
-    try {
-      auth = await buildNombaAuthHeaders(credentials)
-    } catch (err) {
-      if (err instanceof NombaCredentialsMissingError) {
-        return { status: "failed", message: err.message }
-      }
-      return { status: "failed", message: err instanceof Error ? err.message : "Nomba authentication failed" }
-    }
-
-    try {
-      const looksLikeOurRef = providerReference.startsWith("ZPORD-") || providerReference.startsWith("ZPREF-") || providerReference.startsWith("ZPWF-")
-      const attempts = looksLikeOurRef
-        ? [`merchantTxRef=${encodeURIComponent(providerReference)}`]
-        : [`transactionRef=${encodeURIComponent(providerReference)}`, `merchantTxRef=${encodeURIComponent(providerReference)}`]
-
-      let json: any = null
-      let notFound = false
-      for (const query of attempts) {
-        const res = await fetchWithRetry(
-          `${auth.baseUrl}/v1/transactions/accounts/single?${query}`,
-          { method: "GET", headers: auth.headers },
-          { retries: 2, timeoutMs: 10_000 },
-        )
-        json = (await res.json().catch(() => null)) as any
-        if (res.ok && json?.data) break
-        if (res.status === 404) notFound = true
-        json = null
-      }
-
-      if (!json?.data) {
-        return {
-          status: "pending",
-          message: notFound
-            ? "Nomba has no transaction for this reference yet"
-            : "Could not reach Nomba's transaction status endpoint",
-          raw: json,
-        }
-      }
-
-      const data = json.data
-      const mapped = mapNombaStatus(data.status)
-      // A requery can reveal a token that wasn't available at purchase
-      // time (electricity tokens in particular sometimes only resolve on
-      // requery with some aggregators) - extract it on every requery.
-      const deliveredData = extractElectricityDeliveredData(json)
-      return {
-        status: mapped,
-        message: data.gatewayMessage ?? json?.description ?? "",
-        deliveredData: mapped === "success" ? deliveredData : undefined,
-        raw: json,
-      }
-    } catch (err) {
-      return { status: "failed", message: err instanceof Error ? err.message : "Status check failed" }
-    }
+    return checkStatusImpl(providerReference, credentials)
   },
 }

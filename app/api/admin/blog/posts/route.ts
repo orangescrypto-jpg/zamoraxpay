@@ -1,11 +1,11 @@
 // app/api/admin/blog/posts/route.ts
 import { NextRequest, NextResponse } from "next/server"
 import { revalidatePath } from "next/cache"
-import { requireStaff } from "@/lib/auth-server"
+import { requireAdmin } from "@/lib/auth-server"
 import { listAllPostsAdmin, createPost } from "@/src/services/blog"
 
 export async function GET(req: NextRequest) {
-  const auth = await requireStaff(req)
+  const auth = await requireAdmin(req)
   if (!auth.ok) return auth.error
 
   const posts = await listAllPostsAdmin()
@@ -13,7 +13,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const auth = await requireStaff(req)
+  const auth = await requireAdmin(req)
   if (!auth.ok) return auth.error
 
   try {

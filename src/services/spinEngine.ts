@@ -93,9 +93,22 @@ export function toSegment(p: SpinPrize): WheelSegment {
   return { id: p.id, label: p.label, type: p.prizeType, amountKobo: p.amountKobo, color: p.color, isJackpot: p.isJackpot }
 }
 
-/** One-way hash for the anti-farming checks - raw IPs / user agents are never stored. */
+/**
+ * One-way hash for the anti-farming checks - raw IPs / user agents are
+ * never stored. Salt order: SPIN_HASH_SALT, then CRON_SECRET, then a
+ * random per-boot salt (fixed for this isolate's lifetime, so hashes
+ * stay comparable within one deployment). A hardcoded fallback would
+ * make every hashed IP reversible by anyone who reads the schema, so
+ * the last resort is random instead of public. The random fallback
+ * only means bucket hashes differ across deploys/isolates, which is
+ * acceptable: they exist to rate-cap requests within a running
+ * deployment. Set SPIN_HASH_SALT (or rely on CRON_SECRET) for stable
+ * hashing across restarts.
+ */
+const ABUSE_HASH_FALLBACK_SALT = randomUUID()
+
 export function hashForAbuse(value: string): string {
-  const salt = process.env.SPIN_HASH_SALT || process.env.CRON_SECRET || "zamoraxpay-spin"
+  const salt = process.env.SPIN_HASH_SALT || process.env.CRON_SECRET || ABUSE_HASH_FALLBACK_SALT
   return createHash("sha256").update(`${salt}:${value}`).digest("hex").slice(0, 32)
 }
 

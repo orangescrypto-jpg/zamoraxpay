@@ -47,7 +47,9 @@ export type RetentionJobKey =
   | "vtu_orders_archive"
   | "vtu_orders_failed"
   | "pin_attempts"
-  | "blog_jobs_scholarships"
+  | "blog_posts"
+  | "abandoned_fundings"
+  | "fraud_flags"
   | "unbacked_pricing_rules"
   | "failed_order_logs"
   | "ambassador_rejected"
@@ -92,7 +94,20 @@ export const RETENTION_JOBS: RetentionJobDef[] = [
   { key: "vtu_orders_archive", label: "VTU orders: successful (archive)", settingKey: "retention_vtu_success_days", defaultDays: 180, minDays: 90, action: "archive_move", keeps: "Moved to an archive table, not deleted. Receipts, PIN/token lookup, referral checks and dashboard totals still read them; they only leave the Transactions list." },
   { key: "vtu_orders_failed", label: "VTU orders: failed", settingKey: "retention_vtu_failed_days", defaultDays: 30, minDays: 30, action: "delete", keeps: "Deleted for good, no archive. Failed orders were never charged or were already refunded. Successful, refunded and pending orders are never touched." },
   { key: "pin_attempts", label: "Idle PIN-attempt rows", settingKey: "retention_pin_attempts_days", defaultDays: 30, minDays: 1, action: "delete", keeps: "Rows with failed attempts or an active lock are kept." },
-  { key: "blog_jobs_scholarships", label: "Blog posts: Jobs, Scholarships, Grants, Internships & Upskilling", settingKey: "retention_blog_jobs_scholarships_days", defaultDays: 30, minDays: 1, action: "delete", keeps: "Only posts in the 'jobs', 'scholarships', 'grants', 'internships' or 'upskilling' categories are touched, published or draft. Every other blog category is never touched by this job. The post's cover image is deleted from R2 first, then the row." },
+  // Covers EVERY blog category - the WHERE clause filters on post age,
+  // not on a hardcoded category list, so categories added later via
+  // /admin/blog-categories are automatically included with no code
+  // change. Set the days low for ephemeral categories (jobs posts go
+  // stale fast) or 0 to turn the job off entirely.
+  { key: "blog_posts", label: "Blog posts: all categories (stale cleanup)", settingKey: "retention_blog_posts_days", defaultDays: 180, minDays: 30, action: "delete", keeps: "Posts in EVERY category (including ones added later) older than the limit are deleted, published or draft; the post's cover image is deleted from R2 first (unless another post still uses it), and the post's comments are cleaned up too. Set 0 days in /admin/retention to switch this off." },
+  // Funding reconciliation rows: 'abandoned' means the checkout was
+  // initialized and never completed or verified; after 180 days they
+  // are pure leftovers (the ledger never recorded anything for them).
+  { key: "abandoned_fundings", label: "Wallet funding attempts: abandoned", settingKey: "retention_abandoned_fundings_days", defaultDays: 180, minDays: 60, action: "delete", keeps: "Only rows already marked 'abandoned' are deleted (never 'pending', those are still being reconciled). 'resolved' rows are kept." },
+  // Fraud review queue: dismissed/reviewed flags older than a year have
+  // no operational value; 'open' and 'wallet_frozen' rows are never
+  // touched because they still gate account actions.
+  { key: "fraud_flags", label: "Fraud flags: closed reviews", settingKey: "retention_fraud_flags_days", defaultDays: 730, minDays: 365, action: "delete", keeps: "Only 'reviewed' or 'dismissed' flags older than the limit are deleted. 'open' and 'wallet_frozen' flags are never touched." },
   // Not age-based - this job deletes pricing_rules rows that are visible to
   // users (is_active = 1, plan_code IS NOT NULL) but have NO active provider
   // mapping backing them. Those plans can never be fulfilled: the user pays,
@@ -448,14 +463,17 @@ async function jobPinAttempts(ctx: RunContext, days: number): Promise<JobResult>
 }
 
 /**
- * BLOG POSTS - 'jobs', 'scholarships', 'grants', 'internships' and
- * 'upskilling' categories only.
+ * BLOG POSTS - EVERY category, including ones added in the future.
  *
  * Admin-set age limit (X days from created_at). Any post - draft or
- * published - in any of these categories that is older than X days is
- * deleted for good, cover image included. Every other blog category is
- * left alone: the WHERE clause below is the only thing that scopes this
- * job, so it must always filter on category IN ('jobs','scholarships','grants','internships','upskilling').
+ * published, whatever its category - older than X days is deleted for
+ * good, cover image included. There is deliberately NO category filter:
+ * the old version hardcoded ('jobs','scholarships','grants',
+ * 'internships','upskilling'), which meant every new category added
+ * later silently escaped retention. Filtering on age alone makes
+ * coverage automatic forever. Admins who want to keep a category's
+ * posts forever should turn this job off (0 days) rather than rely on
+ * the category name.
  *
  * cover_image_url is a full public URL (R2_PUBLIC_URL + "/" + key), so
  * the R2 key is recovered by stripping that prefix before calling
@@ -471,7 +489,7 @@ async function jobPinAttempts(ctx: RunContext, days: number): Promise<JobResult>
  * image that post B is still displaying. Only an orphaned image - one
  * no remaining post references - is removed from R2.
  */
-async function jobBlogJobsScholarships(ctx: RunContext, days: number): Promise<JobResult> {
+async function jobBlogPosts(ctx: RunContext, days: number): Promise<JobResult> {
   const cutoff = cutoffSql(days, ctx.now)
   let total = 0
 
@@ -493,7 +511,7 @@ async function jobBlogJobsScholarships(ctx: RunContext, days: number): Promise<J
       ctx.nativeDB,
     )
     const rows: any[] = sel.results ?? []
-    if (rows.length === 0) return result("blog_jobs_scholarships", total, true, "Stale job/scholarship posts deleted")
+    if (rows.length === 0) return result("blog_posts", total, true, "Stale blog posts deleted")
 
     for (const row of rows) {
       const url: string | null = row.cover_image_url
@@ -515,7 +533,7 @@ async function jobBlogJobsScholarships(ctx: RunContext, days: number): Promise<J
           await r2Delete(key, undefined)
         } catch (err) {
           // Don't let a missing/already-gone R2 object block the row delete.
-          console.error(`[retention] blog_jobs_scholarships: failed to delete R2 object "${key}" for post ${row.id}:`, err)
+          console.error(`[retention] blog_posts: failed to delete R2 object "${key}" for post ${row.id}:`, err)
         }
       }
     }
@@ -523,12 +541,42 @@ async function jobBlogJobsScholarships(ctx: RunContext, days: number): Promise<J
     for (let i = 0; i < rows.length; i += 90) {
       const chunk = rows.slice(i, i + 90)
       const marks = chunk.map(() => "?").join(",")
+      // Delete the posts' comments FIRST (blog_comments has no cascade
+      // and SQLite foreign keys are off by default in D1, so deleting
+      // only the post would leave orphaned comment rows behind).
+      await d1Query(
+        `DELETE FROM blog_comments WHERE post_id IN (${marks})`,
+        chunk.map((r) => r.id),
+        ctx.nativeDB,
+      )
       await d1Query(`DELETE FROM blog_posts WHERE id IN (${marks})`, chunk.map((r) => r.id), ctx.nativeDB)
       total += chunk.length
     }
-    if (rows.length < ctx.batchSize) return result("blog_jobs_scholarships", total, true, "Stale job/scholarship posts deleted")
+    if (rows.length < ctx.batchSize) return result("blog_posts", total, true, "Stale blog posts deleted")
   }
-  return result("blog_jobs_scholarships", total, false, "Stale job/scholarship posts deleted")
+  return result("blog_posts", total, false, "Stale blog posts deleted")
+}
+
+async function jobAbandonedFundings(ctx: RunContext, days: number): Promise<JobResult> {
+  const r = await deleteInBatches(
+    ctx,
+    "pending_wallet_fundings",
+    "reference",
+    "status = 'abandoned' AND created_at < ?",
+    [cutoffSql(days, ctx.now)],
+  )
+  return result("abandoned_fundings", r.deleted, r.finished, "Abandoned funding attempts deleted")
+}
+
+async function jobFraudFlags(ctx: RunContext, days: number): Promise<JobResult> {
+  const r = await deleteInBatches(
+    ctx,
+    "fraud_flags",
+    "id",
+    "status IN ('reviewed', 'dismissed') AND reviewed_at IS NOT NULL AND reviewed_at < ?",
+    [cutoffSql(days, ctx.now)],
+  )
+  return result("fraud_flags", r.deleted, r.finished, "Closed fraud flags deleted")
 }
 
 /**
@@ -999,7 +1047,9 @@ async function dispatch(job: RetentionJobDef, ctx: RunContext, days: number): Pr
     case "vtu_orders_archive": return jobVtuOrdersArchive(ctx, days)
     case "vtu_orders_failed": return jobVtuOrdersFailed(ctx, days)
     case "pin_attempts": return jobPinAttempts(ctx, days)
-    case "blog_jobs_scholarships": return jobBlogJobsScholarships(ctx, days)
+    case "blog_posts": return jobBlogPosts(ctx, days)
+    case "abandoned_fundings": return jobAbandonedFundings(ctx, days)
+    case "fraud_flags": return jobFraudFlags(ctx, days)
     case "unbacked_pricing_rules": return jobUnbackedPricingRules(ctx)
     case "failed_order_logs": return jobFailedOrderLogs(ctx)
     case "ambassador_rejected": return jobAmbassadorRejected(ctx, days)
@@ -1097,7 +1147,9 @@ const PREVIEW_SQL: Record<RetentionJobKey, { sql: string; table: string }> = {
   vtu_orders_archive: { table: "vtu_orders", sql: "SELECT COUNT(*) AS n FROM vtu_orders WHERE status = 'success' AND created_at < ?" },
   vtu_orders_failed: { table: "vtu_orders", sql: "SELECT COUNT(*) AS n FROM vtu_orders WHERE status = 'failed' AND created_at < ?" },
   pin_attempts: { table: "pin_attempts", sql: "SELECT COUNT(*) AS n FROM pin_attempts WHERE failed_attempts = 0 AND (locked_until IS NULL OR locked_until <= datetime('now')) AND updated_at < ?" },
-  blog_jobs_scholarships: { table: "blog_posts", sql: "SELECT COUNT(*) AS n FROM blog_posts WHERE category IN ('jobs', 'scholarships', 'grants', 'internships', 'upskilling') AND created_at < ?" },
+  blog_posts: { table: "blog_posts", sql: "SELECT COUNT(*) AS n FROM blog_posts WHERE created_at < ?" },
+  abandoned_fundings: { table: "pending_wallet_fundings", sql: "SELECT COUNT(*) AS n FROM pending_wallet_fundings WHERE status = 'abandoned' AND created_at < ?" },
+  fraud_flags: { table: "fraud_flags", sql: "SELECT COUNT(*) AS n FROM fraud_flags WHERE status IN ('reviewed', 'dismissed') AND reviewed_at IS NOT NULL AND reviewed_at < ?" },
   // No cutoff parameter - condition is structural (no active provider), not age-based.
   unbacked_pricing_rules: { table: "pricing_rules", sql: "SELECT COUNT(*) AS n FROM pricing_rules WHERE is_active = 1 AND plan_code IS NOT NULL AND NOT EXISTS (SELECT 1 FROM provider_plan_mappings pm JOIN vtu_provider_configs vpc ON vpc.provider_key = pm.provider_key WHERE pm.plan_code = pricing_rules.plan_code AND pm.is_active = 1 AND vpc.is_enabled = 1)" },
   // No cutoff parameter - every failed order is eligible regardless of age.

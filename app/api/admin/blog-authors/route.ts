@@ -1,12 +1,12 @@
 // app/api/admin/blog-authors/route.ts
 import { NextRequest, NextResponse } from "next/server"
-import { requireStaff } from "@/lib/auth-server"
+import { requireAdmin } from "@/lib/auth-server"
 import { listAuthors, createAuthor } from "@/src/services/blogAuthors"
 
 // Authors (byline library) — admin AND moderator can manage these,
 // unlike most other /admin/blog* config which is admin-only.
 export async function GET(req: NextRequest) {
-  const auth = await requireStaff(req)
+  const auth = await requireAdmin(req)
   if (!auth.ok) return auth.error
 
   const authors = await listAuthors()
@@ -14,7 +14,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const auth = await requireStaff(req)
+  const auth = await requireAdmin(req)
   if (!auth.ok) return auth.error
 
   try {

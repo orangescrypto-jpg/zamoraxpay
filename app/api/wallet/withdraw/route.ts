@@ -44,6 +44,12 @@ export async function POST(req: NextRequest) {
       )
     }
 
+    // Validate the kobo amount here so a malformed body gets a clean
+    // 400 instead of surfacing as a 500 from debitWallet's integer check.
+    if (!Number.isInteger(amountKobo) || amountKobo <= 0) {
+      return NextResponse.json({ error: "amountKobo must be a positive whole number of kobo" }, { status: 400 })
+    }
+
     const result = await requestWithdrawal({
       userId: auth.uid,
       amountKobo,

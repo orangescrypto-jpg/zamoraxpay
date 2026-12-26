@@ -4,6 +4,7 @@ import type { Metadata, Viewport } from "next"
 import { Inter, Space_Grotesk } from "next/font/google"
 import "./globals.css"
 import { SiteChrome } from "@/components/layout/SiteChrome"
+import ReferralCapture from "@/components/shared/ReferralCapture"
 import { AdSenseLoader } from "@/components/shared/AdSenseLoader"
 
 // IMPORTANT: previously this whole layout was `force-dynamic`, which
@@ -59,10 +60,13 @@ export const metadata: Metadata = {
     type: "website",
     images: [
       {
-        url: "/icon-512.png",
-        width: 512,
-        height: 512,
-        alt: "ZamoraxPay logo",
+        // 1200x630 default share card (public/og-default.png). The old
+        // 512px square logo rendered tiny and off-center in link
+        // previews; Open Graph wants a landscape image this size.
+        url: "/og-default.png",
+        width: 1200,
+        height: 630,
+        alt: "ZamoraxPay - airtime, data and bills, made easy",
       },
     ],
   },
@@ -71,7 +75,7 @@ export const metadata: Metadata = {
     title: "ZamoraxPay - Airtime, Data, Bills & More",
     description:
       "Buy airtime, data, cable TV, electricity, and exam PINs, all from one fast, reliable wallet.",
-    images: ["/icon-512.png"],
+    images: ["/og-default.png"],
   },
   appleWebApp: {
     capable: true,
@@ -91,7 +95,10 @@ export const metadata: Metadata = {
   authors: [{ name: "ZamoraxPay" }],
   creator: "ZamoraxPay",
   publisher: "ZamoraxPay",
-  alternates: { canonical: "/" },
+  alternates: {
+    canonical: "/",
+    types: { "application/rss+xml": "/feed.xml" },
+  },
 }
 
 const organizationJsonLd = {
@@ -162,12 +169,13 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         />
         <script
           dangerouslySetInnerHTML={{
-            __html: `(function(){try{var t=localStorage.getItem("zamoraxpay-theme");var d=window.matchMedia("(prefers-color-scheme: dark)").matches;var r=t==="dark"||(t!=="light"&&d)?"dark":"light";document.documentElement.classList.add(r);document.documentElement.setAttribute("data-theme",r)}catch(e){}})()`,
+            __html: `(function(){try{var t=localStorage.getItem("zamoraxpay:theme:v1")||localStorage.getItem("zamoraxpay-theme");var d=window.matchMedia("(prefers-color-scheme: dark)").matches;var r=t==="dark"||(t!=="light"&&d)?"dark":"light";document.documentElement.classList.add(r);document.documentElement.setAttribute("data-theme",r)}catch(e){}})()`,
           }}
         />
       </head>
       <body className={`${inter.variable} ${spaceGrotesk.variable} font-body`}>
         <SiteChrome>{children}</SiteChrome>
+      <ReferralCapture />
       </body>
     </html>
   )

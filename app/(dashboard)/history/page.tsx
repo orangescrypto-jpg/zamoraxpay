@@ -8,6 +8,7 @@ import { createClient } from "@/src/services/providers/supabase/client"
 import { formatNaira, formatDate } from "@/lib/utils"
 import { ReceiptButton } from "@/components/dashboard/ReceiptButton"
 import { PullToRefresh } from "@/components/shared/PullToRefresh"
+import MonthlySpendCard from "@/components/dashboard/MonthlySpendCard"
 
 interface DeliveredPin { pin: string; serialNumber?: string }
 interface OrderDeliveredData { pins?: DeliveredPin[]; token?: string; units?: string; deliveryNote?: string }
@@ -222,6 +223,10 @@ export default function HistoryPage() {
         <div><p className="text-xs font-semibold uppercase tracking-wider text-primary">Activity</p><h1 className="mt-1 text-2xl font-heading font-bold text-secondary">Transaction History</h1></div>
         <span className="rounded-full bg-muted px-2.5 py-1 text-xs font-medium text-muted-foreground">{filtered.length} shown of {items.length}</span>
       </div>
+
+      {/* RETENTION FEATURE (localStorage): monthly airtime/data spend with
+          an optional local budget and a gentle alert when it's exceeded. */}
+      <MonthlySpendCard className="mb-4" />
 
       <div className="sticky top-[4.5rem] z-10 mb-4 max-h-[calc(100vh-6rem)] overflow-y-auto overscroll-contain rounded-2xl border border-border bg-background/95 p-2 shadow-sm backdrop-blur">
         <div className="relative"><Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" /><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search transactions or recipient" className="h-10 w-full rounded-xl border border-border bg-card pl-9 pr-9 text-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/10" />{query && <button onClick={() => setQuery("")} aria-label="Clear search" className="absolute right-2 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-muted-foreground hover:bg-muted"><XCircle className="h-4 w-4" /></button>}</div>

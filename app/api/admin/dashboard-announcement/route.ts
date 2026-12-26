@@ -14,8 +14,8 @@
 // is no 'user' tier in this codebase).
 //
 // Image upload is a separate concern: the admin UI uploads to R2 via
-// the existing /api/admin/upload route first, then calls this route
-// with the resulting URL.
+// the existing /api/admin/upload-file route first, then calls this
+// route with the resulting URL.
 
 import { NextRequest, NextResponse } from "next/server"
 import { randomUUID } from "crypto"

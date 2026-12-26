@@ -13,6 +13,7 @@
 // hardcoded, and can be turned off instantly from the admin UI.
 
 import { headers } from "next/headers"
+import { cookies } from "next/headers"
 import { getSetting, getSettingBoolean } from "@/src/services/siteSettings"
 import { isPrivatePath } from "@/lib/privateRoutes"
 
@@ -26,6 +27,18 @@ export async function AdSenseLoader() {
   // showing a logged-in user's real account/transaction data — not a
   // page you want an ad script (or, later, an ad unit) anywhere near.
   if (isPrivatePath(pathname)) return null
+
+  // CONSENT GATE (AdSense policy + NDPR/GDPR): advertising cookies are
+  // non-essential, so the script must not load unless the visitor
+  // explicitly consented to advertising (see CookieConsentBanner).
+  // The cookie is first-party and set client-side by the banner, so
+  // every request can enforce it here before the script tag is ever
+  // rendered into the HTML.
+  const cookieStore = await cookies()
+  const consent = cookieStore.get("zamoraxpay_cookie_consent")?.value ?? null
+  const adsAllowed =
+    consent === "accepted_all" || (consent?.startsWith("custom:") && consent.includes(":ads=1"))
+  if (!adsAllowed) return null
 
   const [enabled, clientId] = await Promise.all([
     getSettingBoolean("adsense_enabled", false),

@@ -18,10 +18,14 @@ npm run dev
    wrangler d1 create zamoraxpay-db
    ```
 2. Copy the resulting `database_id` into `CF_D1_DATABASE_ID` in `.env.local`.
-3. Apply the schema (single file — tables + seed data):
+3. Apply the schema, then every other migration file in filename order (blog authors/comments, service pages, pending fundings, spin & win, ambassadors, pools, retention, CPU fixes, and so on — later features hard-depend on their tables):
    ```bash
    wrangler d1 execute zamoraxpay-db --file=migrations/schema.sql --remote
+   for f in migrations/2026-*.sql migrations/retention.sql migrations/spin_and_win.sql; do
+     wrangler d1 execute zamoraxpay-db --file="$f" --remote
+   done
    ```
+   Notes: the `CREATE TABLE`/`CREATE INDEX` statements are idempotent; the `ALTER TABLE ADD COLUMN` statements (blog authors, CPU fixes) are not — they fail loudly with "duplicate column name" when already applied, which just means that step is done. `migrations/schema.sql` covers the core tables + seed data only; it is not a complete substitute for the later migration files.
 
 ## Setting up Supabase
 

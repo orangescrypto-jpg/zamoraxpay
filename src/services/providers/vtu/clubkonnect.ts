@@ -55,6 +55,7 @@
 
 import { fetchWithRetry } from "@/lib/fetch-with-retry"
 import { readJsonOrThrow } from "@/src/services/providers/vtu/safeJson"
+import { isPreSendNetworkError, resolveSentOutcomeByRequery } from "@/src/services/providers/vtu/ambiguousSend"
 import type {
   IVtuProviderAdapter,
   VtuPurchaseRequest,
@@ -125,6 +126,64 @@ export function resolveClubkonnectBettingCode(
 function extractElectricityData(json: any): VtuDeliveredData | undefined {
   const token = json?.metertoken
   return token ? { token: String(token) } : undefined
+}
+
+// Shared status query for checkStatus and purchase()'s ambiguous paths.
+// ClubKonnect's APIQueryV1.asp accepts either OrderID (their orderid from
+// the submit response) or RequestID (the merchant reference we sent -
+// every buy endpoint above carries RequestID = our internal reference).
+async function queryStatusImpl(
+  credentials: VtuProviderCredentials,
+  params: { OrderID?: string; RequestID?: string },
+): Promise<VtuStatusResult> {
+  const baseUrl = credentials.baseUrl || process.env.CLUBKONNECT_BASE_URL || "https://www.nellobytesystems.com"
+  const userId = credentials.userId || process.env.CLUBKONNECT_USERID
+  const apiKey = credentials.apiKey || process.env.CLUBKONNECT_APIKEY
+  if (!userId || !apiKey) {
+    // Not configured means never answerable, not "the order failed" -
+    // "failed" here would make the reconcile cron refund an unverified
+    // order, so it stays pending for an admin to resolve.
+    return { status: "pending", message: "ClubKonnect UserID/APIKey not configured; requery blocked" }
+  }
+
+  try {
+    const url = buildUrl(baseUrl, "/APIQueryV1.asp", { UserID: userId, APIKey: apiKey, ...params })
+    let json: any
+    try {
+      json = await getJson(url)
+    } catch {
+      // Non-JSON answer: UNKNOWN, not failed - keep the order parked and
+      // let the cron retry, so we never refund an order that may actually
+      // have been delivered.
+      return { status: "pending", message: "ClubKonnect requery could not be read; will retry", raw: undefined }
+    }
+    const raw = json?.status
+    const rawText = raw == null ? "" : String(raw).toUpperCase()
+    const status =
+      rawText === "ORDER_COMPLETED" || json?.statuscode === "200" || json?.statuscode === 200
+        ? "success"
+        : rawText === "ORDER_CANCELLED" || rawText === "ORDER_ERROR"
+          ? "failed"
+          : "pending" // ORDER_RECEIVED / unknown / absent status: inconclusive, not failed
+
+    let deliveredData: VtuDeliveredData | undefined = extractElectricityData(json)
+    if (Array.isArray(json?.TXN_EPIN)) {
+      deliveredData = { pins: json.TXN_EPIN.map((e: any) => ({ pin: e.pin, serialNumber: e.sno })) }
+    } else if (Array.isArray(json?.TXN_EPIN_DATABUNDLE)) {
+      deliveredData = { pins: json.TXN_EPIN_DATABUNDLE.map((e: any) => ({ pin: e.pin, serialNumber: e.sno })) }
+    } else if (json?.carddetails) {
+      deliveredData = { pins: [{ pin: String(json.carddetails) }] }
+    }
+
+    return { status, message: json?.remark ?? json?.status ?? "", deliveredData, raw: json }
+  } catch (err) {
+    // Timeout / connection error while requerying: UNKNOWN, not failed.
+    // Never interpret "could not ask" as "failed".
+    return {
+      status: "pending",
+      message: err instanceof Error ? `ClubKonnect requery unreachable: ${err.message}` : "ClubKonnect requery unreachable; will retry",
+    }
+  }
 }
 
 export const clubkonnectAdapter: IVtuProviderAdapter = {
@@ -279,8 +338,61 @@ export const clubkonnectAdapter: IVtuProviderAdapter = {
           return { success: false, message: `ClubKonnect does not support service type: ${req.serviceType}` }
       }
 
-      const json = await getJson(url)
+      // Only the BUY call is money-moving; the Verify calls above
+      // (cable/electricity) create no order, so their failures keep the
+      // plain "fall back to the next provider" behavior via the outer
+      // catch. The buy call itself gets the sent-ambiguity guard: a
+      // timeout/reset or unreadable body after the request went out
+      // requeries by the RequestID we sent instead of reporting a clean
+      // failure (the double-delivery bug).
+      let json: any
+      try {
+        let res: Response
+        try {
+          res = await fetchWithRetry(url, { method: "GET" }, { retries: 2, timeoutMs: 15_000, retryUnsafe: false })
+        } catch (err) {
+          if (!isPreSendNetworkError(err)) {
+            return await resolveSentOutcomeByRequery(
+              "ClubKonnect",
+              () => queryStatusImpl(credentials, { RequestID: requestId }),
+              requestId,
+            )
+          }
+          throw err // DNS / refused / TLS handshake: nothing was sent, safe to fail over
+        }
+        try {
+          json = await readJsonOrThrow(res, "ClubKonnect")
+        } catch {
+          // Response unreadable: the order may exist. Requery by RequestID.
+          return await resolveSentOutcomeByRequery(
+            "ClubKonnect",
+            () => queryStatusImpl(credentials, { RequestID: requestId }),
+            requestId,
+          )
+        }
+      } catch (err) {
+        // Provably pre-send buy-call failure (DNS, refused, TLS): the
+        // provider never received it, safe for the router to fall back.
+        return { success: false, message: err instanceof Error ? err.message : "ClubKonnect request failed" }
+      }
+
+      // Parseable response. Explicit rejections are safe to fall back;
+      // an unrecognized statuscode may still complete, so requery by the
+      // RequestID we sent rather than reporting a clean failure.
+      const explicitFailure =
+        String(json?.status ?? "").toUpperCase() === "ORDER_CANCELLED" ||
+        String(json?.status ?? "").toUpperCase() === "ORDER_ERROR" ||
+        /(cancel|error|fail|not\s+eligible|ineligible|invalid|insufficient|incorrect|not\s+available)/i.test(
+          `${json?.status ?? ""} ${json?.remark ?? ""}`,
+        )
       if (!isReceived(json) && json?.statuscode !== "200" && json?.status !== "ORDER_COMPLETED") {
+        if (!explicitFailure) {
+          return await resolveSentOutcomeByRequery(
+            "ClubKonnect",
+            () => queryStatusImpl(credentials, { RequestID: requestId }),
+            requestId,
+          )
+        }
         return { success: false, message: json?.status ?? json?.remark ?? "ClubKonnect returned a failing status", raw: json }
       }
 
@@ -313,30 +425,16 @@ export const clubkonnectAdapter: IVtuProviderAdapter = {
   },
 
   async checkStatus(providerReference: string, credentials: VtuProviderCredentials): Promise<VtuStatusResult> {
-    const baseUrl = credentials.baseUrl || process.env.CLUBKONNECT_BASE_URL || "https://www.nellobytesystems.com"
-    const userId = credentials.userId || process.env.CLUBKONNECT_USERID
-    const apiKey = credentials.apiKey || process.env.CLUBKONNECT_APIKEY
-    if (!userId || !apiKey) return { status: "failed", message: "ClubKonnect UserID/APIKey not configured" }
-
-    try {
-      const url = buildUrl(baseUrl, "/APIQueryV1.asp", { UserID: userId, APIKey: apiKey, OrderID: providerReference })
-      const json = await getJson(url)
-      const raw = json?.status as string | undefined
-      const status =
-        raw === "ORDER_COMPLETED" ? "success" : raw === "ORDER_CANCELLED" || raw === "ORDER_ERROR" ? "failed" : "pending"
-
-      let deliveredData: VtuDeliveredData | undefined = extractElectricityData(json)
-      if (Array.isArray(json?.TXN_EPIN)) {
-        deliveredData = { pins: json.TXN_EPIN.map((e: any) => ({ pin: e.pin, serialNumber: e.sno })) }
-      } else if (Array.isArray(json?.TXN_EPIN_DATABUNDLE)) {
-        deliveredData = { pins: json.TXN_EPIN_DATABUNDLE.map((e: any) => ({ pin: e.pin, serialNumber: e.sno })) }
-      } else if (json?.carddetails) {
-        deliveredData = { pins: [{ pin: String(json.carddetails) }] }
-      }
-
-      return { status, message: json?.remark ?? json?.status ?? "", deliveredData, raw: json }
-    } catch (err) {
-      return { status: "failed", message: err instanceof Error ? err.message : "Status check failed" }
+    const first = await queryStatusImpl(credentials, { OrderID: providerReference })
+    if (first.status !== "pending") return first
+    // An inconclusive OrderID lookup with OUR merchant reference stored as
+    // provider_reference (no orderid was ever captured - the submit
+    // response was lost) gets one retry under the RequestID param. Only
+    // spent when the first query was inconclusive, so this can never turn
+    // a definitive answer into a different one.
+    if (/^ZPORD-/i.test(providerReference)) {
+      return queryStatusImpl(credentials, { RequestID: providerReference })
     }
+    return first
   },
 }

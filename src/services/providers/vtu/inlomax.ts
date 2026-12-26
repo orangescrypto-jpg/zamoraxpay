@@ -25,6 +25,12 @@
 // req.networkOrBiller for airtime/cable/electricity/exam_pin.
 
 import { fetchWithRetry } from "@/lib/fetch-with-retry"
+import {
+  isAmbiguousHttpStatus,
+  isPreSendNetworkError,
+  resolveSentOutcomeByRequery,
+  unconfirmedPurchaseResult,
+} from "@/src/services/providers/vtu/ambiguousSend"
 import type {
   IVtuProviderAdapter,
   VtuPurchaseRequest,
@@ -137,6 +143,73 @@ const PURCHASE_ENDPOINT: Record<string, string> = {
   exam_pin: "/education",
 }
 
+// Explicit provider-side failure values for requeries. Anything
+// unrecognized maps to "pending" (inconclusive), never "failed": the
+// reconcile cron refunds on "failed", and an unknown status string or an
+// unreachable requery is not evidence the customer's order failed.
+const INLOMAX_EXPLICIT_FAILURE = /(fail|revers|cancel|refund)/
+
+// Shared by checkStatus and the ambiguous paths inside purchase(): the
+// status lookup takes the *reference we sent* (request-id becomes their
+// reference, echoed back as data.reference) - see the file header.
+async function checkStatusImpl(providerReference: string, credentials: VtuProviderCredentials): Promise<VtuStatusResult> {
+  const testMode = credentials.testMode === "true" || credentials.testMode === "1"
+  const baseUrl =
+    credentials.baseUrl ||
+    process.env.INLOMAX_BASE_URL ||
+    (testMode ? "https://inlomax.com/sandbox" : "https://inlomax.com/api")
+  const apiKey = credentials.apiKey || process.env.INLOMAX_API_KEY
+
+  if (!apiKey) {
+    // Not configured means never answerable, not "the order failed" -
+    // "failed" here would make the reconcile cron refund an unverified
+    // order, so it stays pending for an admin to resolve.
+    return { status: "pending", message: "Inlomax API key not configured; requery blocked" }
+  }
+
+  try {
+    const res = await fetchWithRetry(
+      `${baseUrl}/transaction`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Token ${apiKey}`,
+        },
+        body: JSON.stringify({ reference: providerReference }),
+      },
+      { retries: 2, timeoutMs: 10_000 },
+    )
+    let json: any
+    try {
+      json = (await res.json()) as any
+    } catch {
+      // Non-JSON answer: UNKNOWN, not failed - keep the order parked and
+      // let the cron retry, so we never refund an order that may actually
+      // have been delivered.
+      return { status: "pending", message: "Inlomax requery could not be read; will retry", raw: undefined }
+    }
+    const raw = json?.data?.status ?? json?.status
+    const rawText = raw == null ? "" : String(raw).toLowerCase()
+    const status =
+      rawText === "success"
+        ? "success"
+        : rawText === "processing" || rawText === "pending"
+          ? "pending"
+          : INLOMAX_EXPLICIT_FAILURE.test(rawText)
+            ? "failed"
+            : "pending" // unrecognized status: inconclusive, not failed
+    return { status, message: json?.message ?? "", raw: json }
+  } catch (err) {
+    // Timeout / connection error while requerying: UNKNOWN, not failed.
+    // Never interpret "could not ask" as "failed".
+    return {
+      status: "pending",
+      message: err instanceof Error ? `Inlomax requery unreachable: ${err.message}` : "Inlomax requery unreachable; will retry",
+    }
+  }
+}
+
 export const inlomaxAdapter: IVtuProviderAdapter = {
   key: "inlomax",
   label: "Inlomax",
@@ -158,21 +231,46 @@ export const inlomaxAdapter: IVtuProviderAdapter = {
       return { success: false, message: `Inlomax does not support service type: ${req.serviceType}` }
     }
 
+    // Every endpoint sends our "request-id" (req.internalReference), and
+    // the status lookup POST /api/transaction takes that same reference
+    // back - so every ambiguous path below requeries with
+    // req.internalReference before concluding anything.
     try {
-      const res = await fetchWithRetry(
-        `${baseUrl}${endpoint}`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Token ${apiKey}`,
+      const body = JSON.stringify(buildPurchaseBody(req, credentials))
+      let res: Response
+      try {
+        res = await fetchWithRetry(
+          `${baseUrl}${endpoint}`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Token ${apiKey}`,
+            },
+            body,
           },
-          body: JSON.stringify(buildPurchaseBody(req, credentials)),
-        },
-        { retries: 2, timeoutMs: 15_000, retryUnsafe: false },
-      )
+          { retries: 2, timeoutMs: 15_000, retryUnsafe: false },
+        )
+      } catch (err) {
+        // Timeout / connection reset / unknown transport error: the
+        // request may still have been received and processed. NEVER
+        // success:false here - that is what caused double fulfillment.
+        if (!isPreSendNetworkError(err)) {
+          return unconfirmedPurchaseResult("Inlomax", req.internalReference, err instanceof Error ? err.message : "transport error")
+        }
+        throw err // DNS / refused / TLS handshake: nothing was sent, safe to fail over
+      }
 
-      const json = (await res.json()) as any
+      let json: any
+      try {
+        json = (await res.json()) as any
+      } catch (err) {
+        // The response arrived but is unreadable (HTML gateway page,
+        // truncated body): the provider may already have processed the
+        // purchase. NEVER success:false here either.
+        return unconfirmedPurchaseResult("Inlomax", req.internalReference, err instanceof Error ? err.message : "unreadable response")
+      }
+
       const data = json?.data
       const status = json?.status as string | undefined
       const ok = res.ok && status === "success"
@@ -196,12 +294,31 @@ export const inlomaxAdapter: IVtuProviderAdapter = {
         }
       }
 
+      // Not an explicit acceptance. An ambiguous outcome (5xx/408, or a
+      // body that reads accepted-but-processing rather than an explicit
+      // rejection) must NOT be reported as a clean failure: requery by
+      // the reference we sent, and park as pending when that is
+      // inconclusive. Parseable, explicit rejections (4xx / status
+      // "failed" with a message) still fall through to success:false so
+      // the router keeps falling back - including the not-eligible
+      // wording its classifier matches on.
+      const reference = data?.reference ?? req.internalReference
+      if (isAmbiguousHttpStatus(res) || /(processing|pending)/i.test(String(json?.message ?? ""))) {
+        return await resolveSentOutcomeByRequery(
+          "Inlomax",
+          () => checkStatusImpl(String(reference), credentials),
+          String(reference),
+        )
+      }
+
       return {
         success: false,
         message: json?.message ?? "Inlomax returned a failing status",
         raw: json,
       }
     } catch (err) {
+      // Only failures thrown BEFORE the request was sent reach here
+      // (config/build errors, DNS, connection refused, TLS handshake).
       return {
         success: false,
         message: err instanceof Error ? err.message : "Inlomax request failed",
@@ -210,36 +327,6 @@ export const inlomaxAdapter: IVtuProviderAdapter = {
   },
 
   async checkStatus(providerReference: string, credentials: VtuProviderCredentials): Promise<VtuStatusResult> {
-    const testMode = credentials.testMode === "true" || credentials.testMode === "1"
-    const baseUrl =
-      credentials.baseUrl ||
-      process.env.INLOMAX_BASE_URL ||
-      (testMode ? "https://inlomax.com/sandbox" : "https://inlomax.com/api")
-    const apiKey = credentials.apiKey || process.env.INLOMAX_API_KEY
-
-    if (!apiKey) {
-      return { status: "failed", message: "Inlomax API key not configured" }
-    }
-
-    try {
-      const res = await fetchWithRetry(
-        `${baseUrl}/transaction`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Token ${apiKey}`,
-          },
-          body: JSON.stringify({ reference: providerReference }),
-        },
-        { retries: 2, timeoutMs: 10_000 },
-      )
-      const json = (await res.json()) as any
-      const raw = json?.data?.status ?? json?.status
-      const status = raw === "success" ? "success" : raw === "processing" ? "pending" : "failed"
-      return { status, message: json?.message ?? "", raw: json }
-    } catch (err) {
-      return { status: "failed", message: err instanceof Error ? err.message : "Status check failed" }
-    }
+    return checkStatusImpl(providerReference, credentials)
   },
 }

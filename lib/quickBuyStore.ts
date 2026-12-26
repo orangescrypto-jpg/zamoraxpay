@@ -20,6 +20,8 @@ export interface QuickBuyEntry {
   networkOrBiller: string
   recipient: string
   createdAt: string
+  /** Charged amount in kobo (retention feature: monthly spend tracker). */
+  amountKobo?: number
 }
 
 export interface QuickBuyRecipient {
@@ -53,12 +55,31 @@ function writeLog(entries: QuickBuyEntry[]) {
 }
 
 /** Call right after a purchase succeeds (service_type "airtime" or "data"). */
-export function recordQuickBuy(entry: { serviceType: string; networkOrBiller: string; recipient: string }) {
+export function recordQuickBuy(entry: {
+  serviceType: string
+  networkOrBiller: string
+  recipient: string
+  amountKobo?: number
+}) {
   if (typeof window === "undefined") return
   const recipient = entry.recipient.trim()
   if (!recipient) return
-  const next: QuickBuyEntry = { ...entry, recipient, createdAt: new Date().toISOString() }
+  const next: QuickBuyEntry = {
+    ...entry,
+    recipient,
+    // Only keep a sane positive amount; older log entries simply have
+    // no amount and the spend tracker skips them.
+    amountKobo: entry.amountKobo != null && Number.isFinite(entry.amountKobo) && entry.amountKobo > 0
+      ? Math.round(entry.amountKobo)
+      : undefined,
+    createdAt: new Date().toISOString(),
+  }
   writeLog([next, ...readLog()])
+}
+
+/** Raw log entries, newest first (used by the monthly spend tracker). */
+export function getQuickBuyEntries(): QuickBuyEntry[] {
+  return readLog()
 }
 
 /** Derives the grouped, sorted Quick Buy cards from the local log. */

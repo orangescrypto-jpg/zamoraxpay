@@ -12,7 +12,12 @@ interface ThemeContextValue {
 }
 
 const ThemeContext = React.createContext<ThemeContextValue | undefined>(undefined)
-const STORAGE_KEY = "zamoraxpay-theme"
+// Canonical versioned key (migrateLegacyKeys moves the old
+// "zamoraxpay-theme" value here before this read). The provider must
+// read/write the canonical key, not the legacy one, or the migration
+// would delete the value this provider is about to load and the saved
+// theme would silently reset to "system" on every full page load.
+const STORAGE_KEY = "zamoraxpay:theme:v1"
 
 function getSystemTheme(): "light" | "dark" {
   if (typeof window === "undefined") return "light"
@@ -29,7 +34,7 @@ function applyTheme(resolved: "light" | "dark") {
   // cover the initial paint; this keeps it in sync if the user toggles
   // at runtime.
   const meta = document.querySelector('meta[name="theme-color"]')
-  if (meta) meta.setAttribute("content", resolved === "dark" ? "#0B1220" : "#0057FF")
+  if (meta) meta.setAttribute("content", resolved === "dark" ? "#0B1220" : "#CC4B00")
 }
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {

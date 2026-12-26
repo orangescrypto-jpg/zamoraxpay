@@ -29,7 +29,13 @@ export async function POST(req: NextRequest) {
   const body = await req.json().catch(() => ({}))
   const ticketId = typeof body?.ticketId === "string" ? body.ticketId : undefined
 
-  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || req.headers.get("x-real-ip") || ""
+  // cf-connecting-ip is set by Cloudflare at the edge and cannot be
+  // spoofed by the client (x-forwarded-for is fully client-controlled).
+  const ip =
+    req.headers.get("cf-connecting-ip")?.trim() ||
+    req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+    req.headers.get("x-real-ip") ||
+    ""
   const ua = req.headers.get("user-agent") || ""
   const ipHash = ip ? hashForAbuse(`ip:${ip}`) : undefined
   // "Device" = IP + user agent. Coarse on purpose (no fingerprinting), enough to catch one device farming many accounts.

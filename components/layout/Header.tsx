@@ -1,7 +1,7 @@
 // components/layout/Header.tsx
 "use client"
 
-import React, { useEffect, useState, useCallback, useRef } from "react"
+import React, { useEffect, useState, useCallback, useMemo, useRef } from "react"
 import Link from "next/link"
 import Image from "next/image"
 import { usePathname, useRouter } from "next/navigation"
@@ -51,12 +51,21 @@ function BannerSlider() {
     [banners.length],
   )
 
-  // Auto-slide
+  // Auto-slide, with courtesy pauses: no autoplay at all for visitors
+  // with prefers-reduced-motion, and a pause while the user is hovering
+  // or keyboard-focusing the banner (so they can actually read it or
+  // reach its dots/links before it slides away).
+  const [paused, setPaused] = useState(false)
+  const reducedMotion = useMemo(() => {
+    if (typeof window === "undefined") return false
+    return window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  }, [])
+
   useEffect(() => {
-    if (banners.length <= 1) return
+    if (banners.length <= 1 || reducedMotion || paused) return
     const timer = setInterval(() => { if (document.visibilityState === "visible") goTo(activeIndex + 1) }, AUTO_SLIDE_INTERVAL_MS)
     return () => clearInterval(timer)
-  }, [activeIndex, banners.length, goTo])
+  }, [activeIndex, banners.length, goTo, reducedMotion, paused])
 
   if (banners.length === 0) return null
 
@@ -79,7 +88,13 @@ function BannerSlider() {
   )
 
   return (
-    <div className="relative">
+    <div
+      className="relative"
+      onMouseEnter={() => setPaused(true)}
+      onMouseLeave={() => setPaused(false)}
+      onFocusCapture={() => setPaused(true)}
+      onBlurCapture={() => setPaused(false)}
+    >
       {current.linkUrl ? <Link href={current.linkUrl}>{SlideContent}</Link> : SlideContent}
 
       {/* Manual controls */}

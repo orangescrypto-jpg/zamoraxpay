@@ -1,10 +1,10 @@
 // app/api/admin/blog-authors/[id]/route.ts
 import { NextRequest, NextResponse } from "next/server"
-import { requireStaff } from "@/lib/auth-server"
+import { requireAdmin } from "@/lib/auth-server"
 import { updateAuthor, deleteAuthor } from "@/src/services/blogAuthors"
 
 export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  const auth = await requireStaff(req)
+  const auth = await requireAdmin(req)
   if (!auth.ok) return auth.error
 
   const { id } = await params
@@ -22,7 +22,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
 }
 
 export async function DELETE(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  const auth = await requireStaff(req)
+  const auth = await requireAdmin(req)
   if (!auth.ok) return auth.error
 
   const { id } = await params

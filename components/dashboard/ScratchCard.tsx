@@ -17,7 +17,7 @@ const DPR = typeof window !== "undefined" ? Math.min(window.devicePixelRatio || 
 // Brand tokens (ZamoraxPay) — kept as literals so the canvas painter doesn't
 // depend on Tailwind/CSS var resolution.
 const BRAND = {
-  primary: "#0057FF", // Electric Blue
+  primary: "#CC4B00", // ZamoraxPay Orange (matches --primary in globals.css)
   navy: "#0B1220", // near-black navy
   success: "#00D67A", // win state — matches app-wide cashback/success color
 }

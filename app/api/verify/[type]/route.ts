@@ -5,7 +5,7 @@
 //   POST /api/verify/smartcard   { biller, smartcardNumber }
 //   POST /api/verify/meter       { biller, meterNumber, meterType }
 //   POST /api/verify/betting     { biller, customerId }
-// When mySubwallet is not the active provider for that service the response
+// When no enabled provider for that service can verify, the response
 // is { available: false } - the pages hide the banner and carry on exactly
 // as before.
 import { NextRequest, NextResponse } from "next/server"

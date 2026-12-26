@@ -9,6 +9,7 @@ import { ResultBanner } from "@/components/ui/result-banner"
 import { PinKeypad } from "@/components/ui/pin-keypad"
 import { PurchaseReviewDialog } from "@/components/dashboard/PurchaseReviewDialog"
 import { BillerPicker } from "@/components/dashboard/BillerPicker"
+import { PromoCodeField, type ValidatedPromo } from "@/components/dashboard/PromoCodeField"
 
 const EXAM_BODIES = ["WAEC", "NECO", "JAMB", "NABTEB"]
 
@@ -78,6 +79,10 @@ export default function ExamPinPage() {
   const [reviewOpen, setReviewOpen] = useState(false)
   const [result, setResult] = useState<{ success: boolean; message: string } | null>(null)
   const [deliveredData, setDeliveredData] = useState<DeliveredData | null>(null)
+  // RETENTION FEATURE: checkout promo code (validated read-only here;
+  // the server re-validates inside purchaseFlow).
+  const [promoCode, setPromoCode] = useState("")
+  const [promoValidated, setPromoValidated] = useState<ValidatedPromo | null>(null)
   // PERF FIX: plan/price loading goes through useAuthCachedFetch now
   // (cache-first from localStorage, TTL 60s matching the API's private
   // max-age) instead of a fresh fetch on every mount/exam-body change.
@@ -132,13 +137,15 @@ export default function ExamPinPage() {
       const res = await fetch("/api/vtu/exam-pin", {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.access_token}` },
-        body: JSON.stringify({ examBody, pinType, quantity: parsedQuantity, transactionPin: pin }),
+        body: JSON.stringify({ examBody, pinType, quantity: parsedQuantity, transactionPin: pin, promoCode: promoValidated ? promoValidated.code : undefined }),
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(data.message ?? data.error ?? "Exam PIN purchase failed.")
       setResult({ success: Boolean(data.success), message: data.message ?? data.error ?? "The purchase could not be completed." })
       if (data.success) {
         setPin("")
+        setPromoValidated(null)
+        setPromoCode("")
         if (data.deliveredData) setDeliveredData(data.deliveredData)
       }
     } catch (err) {
@@ -247,6 +254,16 @@ export default function ExamPinPage() {
           ) : null}
         </div>
 
+        {/* RETENTION FEATURE: admin promo/coupon codes. */}
+        <PromoCodeField
+          serviceType="exam_pin"
+          amountKobo={totalPriceKobo}
+          code={promoCode}
+          onCodeChange={setPromoCode}
+          onValidated={setPromoValidated}
+          disabled={loading}
+        />
+
         <div>
           <label className="mb-2 block text-sm font-medium text-secondary-text dark:text-foreground">Transaction PIN</label>
           <PinKeypad value={pin} onChange={setPin} disabled={loading} />
@@ -267,6 +284,10 @@ export default function ExamPinPage() {
           { label: "Quantity", value: String(parsedQuantity) },
           { label: "Unit price", value: unitPriceKobo != null ? formatNaira(unitPriceKobo) : "Price unavailable" },
           { label: "Estimated total", value: totalPriceKobo != null ? formatNaira(totalPriceKobo) : "Price unavailable" },
+          // RETENTION FEATURE: promo row appears only when validated.
+          ...(promoValidated
+            ? [{ label: `Promo ${promoValidated.code}`, value: `${promoValidated.discountLabel}, you save ${formatNaira(promoValidated.discountKobo)}` }]
+            : []),
         ]}
         confirmLabel="Confirm purchase"
         loading={loading}

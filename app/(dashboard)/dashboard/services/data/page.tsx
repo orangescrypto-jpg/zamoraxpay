@@ -673,6 +673,14 @@ export default function DataPage() {
 
       <PurchaseRetryBanner />
 
+      <div className="mb-4 rounded-md border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900 dark:border-blue-900/60 dark:bg-blue-950/40 dark:text-blue-100">
+        <p className="font-medium">Before you buy</p>
+        <p className="mt-1">
+          If a purchase fails, it usually means the plan is not currently available, or that your number is
+          not eligible for it. Please try another plan, or check back later.
+        </p>
+      </div>
+
       {draftBanner && (
         <PurchaseDraftBanner
           draft={draftBanner}

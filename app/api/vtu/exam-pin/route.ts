@@ -8,7 +8,7 @@ export async function POST(req: NextRequest) {
   if (!auth.ok) return auth.error
 
   try {
-    const { examBody, pinType, quantity, transactionPin } = await req.json()
+    const { examBody, pinType, quantity, transactionPin, promoCode } = await req.json()
     if (!examBody || !pinType || !quantity || !transactionPin) {
       return NextResponse.json(
         { error: "examBody, pinType, quantity, and transactionPin are required" },
@@ -48,6 +48,8 @@ export async function POST(req: NextRequest) {
       planCode: pinType, // "registration" | "result_checker" — real plan code now, drives pricing + provider plan mapping
       quantity,
       transactionPin,
+      // RETENTION FEATURE: promo code, re-validated server-side in purchaseFlow.
+      promoCode: typeof promoCode === "string" ? promoCode.trim().toUpperCase().slice(0, 24) : undefined,
     })
 
     return NextResponse.json(result, { status: result.success ? 200 : 400 })

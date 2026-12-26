@@ -18,6 +18,17 @@
 // verified-name banner, exactly the behavior those pages had before this
 // existed. Only failures from an ACTIVE mySubwallet (wrong smartcard, bad
 // meter, unknown betting ID) surface as verification errors.
+//
+// IMPORTANT: "active" here means mySubwallet is the TOP-PRIORITY provider
+// for this service (isPrimary below), not merely one of several enabled
+// providers. The purchase itself is routed by vtuRouter.ts in priority
+// order, so if a lower-priority provider (e.g. ClubKonnect) is the one
+// that will actually process the purchase, running mySubwallet's
+// verification first would wrongly block a valid purchase: mySubwallet
+// may not have that biller mapped yet, or its own verify call can fail
+// for reasons unrelated to whether the account is real. When mySubwallet
+// is not primary, verification is skipped entirely (available: false)
+// rather than surfaced as a false "could not be verified" error.
 
 import { getActiveVtuProviders, getVtuProviderCredentials } from "@/src/services/config"
 import {
@@ -41,8 +52,13 @@ async function activeCredentials(serviceType: "cable" | "electricity" | "betting
   const active = await getActiveVtuProviders(serviceType, nativeDB)
   const mySubwallet = active.find((p) => p.providerKey === "mysubwallet")
   if (!mySubwallet) return null
+  // Only verify against mySubwallet when it is actually the provider that
+  // will process this purchase. Otherwise a lower-priority provider (e.g.
+  // ClubKonnect) will be the one billed, and mySubwallet's own verify
+  // result - whichever way it goes - has no bearing on that purchase.
+  if (active[0]?.providerKey !== "mysubwallet") return null
   const credentials = await getVtuProviderCredentials("mysubwallet", nativeDB)
-  return { credentials, isPrimary: active[0]?.providerKey === "mysubwallet" }
+  return { credentials, isPrimary: true }
 }
 
 function failure(message: string): VerificationOutcome {

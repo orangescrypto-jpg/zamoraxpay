@@ -4,11 +4,11 @@
 // auto-retries. On an unknown outcome the order goes to needs_review; the
 // user is told NOT to retry.
 import { NextRequest, NextResponse } from "next/server"
-import { requireAuth } from "@/lib/auth-server"
+import { requirePurchaser } from "@/lib/auth-server"
 import { buyEsim } from "@/src/services/esimService"
 
 export async function POST(req: NextRequest) {
-  const auth = await requireAuth(req)
+  const auth = await requirePurchaser(req)
   if (!auth.ok) return auth.error
 
   try {

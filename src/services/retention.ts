@@ -64,6 +64,8 @@ export type RetentionJobKey =
   | "gifts_redeemed"
   | "gift_redemptions"
   | "wallet_transfers_closed"
+  | "promo_codes_expire"
+  | "promo_codes_closed"
 
 export interface RetentionJobDef {
   key: RetentionJobKey
@@ -154,6 +156,23 @@ export const RETENTION_JOBS: RetentionJobDef[] = [
   { key: "gift_redemptions", label: "Shared gift redemption records", settingKey: "retention_gift_redemptions_days", defaultDays: 60, minDays: 7, action: "delete", keeps: "Only rows whose gift is fully redeemed, expired, cancelled or already deleted are removed. Rows still 'claiming' and rows of an active shared code are never touched, because they are what stops one account redeeming twice." },
   // ── Wallet-to-wallet transfers (migrations/2026-13-wallet-transfers.sql) ──
   { key: "wallet_transfers_closed", label: "Wallet transfers: closed out", settingKey: "retention_wallet_transfers_days", defaultDays: 180, minDays: 90, action: "delete", keeps: "Completed or reversed transfer records past the window are deleted. They are audit copies only: both ledger legs live in wallet_transactions (and its retention rollups), and the reversal path re-reads this table before acting, so a deleted row can never be re-reversed or re-paid. A transfer younger than the window is never touched." },
+
+  // ── Admin Promo Codes (tables live in migrations/2026-12-features.sql) ──
+  // Expiry is already enforced at checkout time (validatePromoCode and the
+  // atomic EXISTS subquery inside redeemPromoCode both re-check expires_at),
+  // so a past-expiry code can never actually be redeemed. This job is pure
+  // housekeeping: it flips is_enabled off so the admin list (and the
+  // /admin/promo-codes "Active" badge) reflects reality instead of showing
+  // a stale code as still enabled.
+  { key: "promo_codes_expire", label: "Promo codes: auto-disable past expiry", settingKey: "retention_promo_codes_expire_days", defaultDays: 1, minDays: 1, action: "expire", keeps: "Nothing is deleted. Only codes with an expires_at in the past AND is_enabled = 1 are flipped to disabled. Codes with no expires_at (never expires) are never touched. This is an on/off gate, not an age window - 0 disables the job, any value >= 1 runs it (it always compares against 'now', not against the number of days)." },
+  // Disabled + past-expiry codes, once stale for a while, plus their
+  // redemption rows. Checkout only reads is_enabled = 1 rows, so a disabled
+  // code is already dead weight - deleting it after the window loses only
+  // the admin's own history of having created it. An enabled code (even one
+  // that expired only moments ago, before the job above ran) is never
+  // touched here, matching the gift/withdrawal jobs' rule of only ever
+  // deleting already-closed state.
+  { key: "promo_codes_closed", label: "Promo codes: disabled/expired (stale)", settingKey: "retention_promo_codes_closed_days", defaultDays: 365, minDays: 90, action: "delete", keeps: "Only codes that are is_enabled = 0 AND past their expires_at (or never had one but were manually disabled) past the window are deleted, together with their redemption rows. Enabled, not-yet-expired codes are NEVER touched, whatever their age. Redemption history for a deleted code is removed with it; purchaseFlow's discount math reads nothing after the order completes, so this cannot affect any past or future charge." },
 ]
 
 export function getJobDef(key: string): RetentionJobDef | undefined {
@@ -443,6 +462,43 @@ async function jobWalletTransfersClosed(ctx: RunContext, days: number): Promise<
     [cutoffSql(days, ctx.now)],
   )
   return result("wallet_transfers_closed", r.deleted, r.finished, "Closed wallet transfer records deleted")
+}
+
+// ── Admin Promo Codes jobs (tables in migrations/2026-12-features.sql) ──────
+
+// Auto-disables codes whose expires_at is in the past but are still
+// is_enabled = 1. UPDATE only - nothing is deleted, and re-enabling a code
+// (admin action, not this job) simply clears it to run again. Idempotent:
+// `is_enabled = 1` in the WHERE means an already-disabled row is never
+// re-selected, so this can run as often as you like.
+async function jobPromoCodesExpire(ctx: RunContext): Promise<JobResult> {
+  const r = await updateInBatches(
+    ctx,
+    "promo_codes",
+    "id",
+    "is_enabled = 0, updated_at = datetime('now')",
+    "is_enabled = 1 AND expires_at IS NOT NULL AND expires_at <= datetime('now')",
+    [],
+  )
+  return result("promo_codes_expire", r.updated, r.finished, "Past-expiry promo codes disabled")
+}
+
+// Deletes promo codes that are already disabled (whether auto-expired by
+// the job above or turned off by hand) and have been for a while, together
+// with their redemption rows. An enabled code is never touched, whatever
+// its age or expires_at - only closed-out state is removed, matching every
+// other "_closed" job in this file.
+async function jobPromoCodesClosed(ctx: RunContext, days: number): Promise<JobResult> {
+  const cutoff = cutoffSql(days, ctx.now)
+  const r = await deleteInBatches(ctx, "promo_codes", "id", "is_enabled = 0 AND updated_at < ?", [cutoff])
+  const r2 = await deleteInBatches(
+    ctx,
+    "promo_code_redemptions",
+    "id",
+    "NOT EXISTS (SELECT 1 FROM promo_codes pc WHERE pc.id = promo_code_redemptions.promo_code_id)",
+    [],
+  )
+  return result("promo_codes_closed", r.deleted + r2.deleted, r.finished && r2.finished, "Disabled/expired promo codes and their redemption rows deleted")
 }
 
 async function jobDeleteWebhook(ctx: RunContext, key: RetentionJobKey, table: "payment_webhook_events" | "vtu_webhook_events", days: number): Promise<JobResult> {
@@ -1172,6 +1228,8 @@ async function dispatch(job: RetentionJobDef, ctx: RunContext, days: number): Pr
     case "gifts_redeemed": return jobGiftsRedeemed(ctx, days)
     case "gift_redemptions": return jobGiftRedemptions(ctx, days)
     case "wallet_transfers_closed": return jobWalletTransfersClosed(ctx, days)
+    case "promo_codes_expire": return jobPromoCodesExpire(ctx)
+    case "promo_codes_closed": return jobPromoCodesClosed(ctx, days)
   }
 }
 
@@ -1297,6 +1355,9 @@ const PREVIEW_SQL: Record<RetentionJobKey, { sql: string; table: string }> = {
     sql: "SELECT COUNT(*) AS n FROM gift_redemptions WHERE status = 'done' AND updated_at < ? AND (NOT EXISTS (SELECT 1 FROM gifts g WHERE g.id = gift_redemptions.gift_id) OR EXISTS (SELECT 1 FROM gifts g WHERE g.id = gift_redemptions.gift_id AND g.status IN ('redeemed', 'expired', 'cancelled')))",
   },
   wallet_transfers_closed: { table: "wallet_transfers", sql: "SELECT COUNT(*) AS n FROM wallet_transfers WHERE status IN ('completed', 'reversed') AND COALESCE(reversed_at, created_at) < ?" },
+  // No cutoff parameter - condition compares expires_at to 'now', not to the days setting.
+  promo_codes_expire: { table: "promo_codes", sql: "SELECT COUNT(*) AS n FROM promo_codes WHERE is_enabled = 1 AND expires_at IS NOT NULL AND expires_at <= datetime('now')" },
+  promo_codes_closed: { table: "promo_codes", sql: "SELECT COUNT(*) AS n FROM promo_codes WHERE is_enabled = 0 AND updated_at < ?" },
 }
 
 export interface JobStatus {
@@ -1324,7 +1385,9 @@ export async function getRetentionOverview(nativeDB?: any): Promise<{ jobs: JobS
           // parameter - their SQL is self-contained. All other jobs need a
           // date cutoff as the first bind.
           const params =
-            job.key === "unbacked_pricing_rules" || job.key === "failed_order_logs" ? [] : [cutoffSql(days, now)]
+            job.key === "unbacked_pricing_rules" || job.key === "failed_order_logs" || job.key === "promo_codes_expire"
+              ? []
+              : [cutoffSql(days, now)]
           const r = await d1Query(PREVIEW_SQL[job.key].sql, params, nativeDB)
           eligible = Number(r.results?.[0]?.n ?? 0)
         } catch {

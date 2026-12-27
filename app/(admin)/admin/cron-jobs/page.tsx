@@ -12,7 +12,7 @@
 import { useState } from "react"
 import { createClient } from "@/src/services/providers/supabase/client"
 
-type JobKey = "re-engagement" | "reconcile-pending-orders" | "auto-reload"
+type JobKey = "re-engagement" | "reconcile-pending-orders" | "auto-reload" | "expire-gifts"
 
 const JOBS: { key: JobKey; label: string; description: string; runLabel: string }[] = [
   {
@@ -36,6 +36,13 @@ const JOBS: { key: JobKey; label: string; description: string; runLabel: string 
       "Runs every auto-reload rule whose scheduled time has passed. Each rule debits the user's wallet, attempts the purchase, and refunds on failure. Rules for the same user always run in order; different users run concurrently.",
     runLabel: "Run due rules now",
   },
+  {
+    key: "expire-gifts",
+    label: "Expire Gifts",
+    description:
+      "Expires every gift code past its expiry date and refunds the creator. A shared code refunds only the slots nobody redeemed. Also recovers redemptions stuck mid-delivery. Normally runs hourly. Safe to click more than once: every refund has a unique reference and can only be paid once.",
+    runLabel: "Run gift expiry now",
+  },
 ]
 
 interface RunResult {
@@ -50,6 +57,7 @@ export default function AdminCronJobsPage() {
     "re-engagement": null,
     "reconcile-pending-orders": null,
     "auto-reload": null,
+    "expire-gifts": null,
   })
 
   const active = JOBS.find((j) => j.key === job)!
@@ -163,6 +171,21 @@ function JobResultSummary({ job, result }: { job: JobKey; result: RunResult }) {
             <span>{count}</span>
           </div>
         ))}
+      </div>
+    )
+  }
+
+  if (job === "expire-gifts") {
+    return (
+      <div className="space-y-2">
+        <div className="flex items-center justify-between rounded-md bg-accent/10 p-3 text-sm text-accent">
+          <span>Gifts expired and refunded</span>
+          <span>{String(result.expired ?? 0)}</span>
+        </div>
+        <div className="flex items-center justify-between rounded-md bg-muted p-3 text-sm text-secondary-text">
+          <span>Stuck redemptions recovered</span>
+          <span>{String(result.recovered ?? 0)}</span>
+        </div>
       </div>
     )
   }

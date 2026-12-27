@@ -33,6 +33,9 @@ interface CheckResult {
   quantity?: number
   sharedMessage?: string | null
   expiresAt?: string
+  isShared?: boolean
+  slotsLeft?: number | null
+  maxRedemptions?: number | null
 }
 
 interface VerifyResult {
@@ -298,6 +301,9 @@ function RedeemInner() {
             <div className="mt-4 rounded-xl border border-border p-4">
               <div className="rounded-md bg-muted/40 p-3 text-sm">
                 <p className="font-semibold text-secondary-text">{check.typeLabel ?? "Gift"}</p>
+                {check.isShared && check.slotsLeft != null && check.maxRedemptions != null && (
+                  <p className="mt-0.5 text-xs font-medium text-primary">Shared gift: {check.slotsLeft} of {check.maxRedemptions} left. One per person.</p>
+                )}
                 <p className="mt-0.5 text-muted-foreground">
                   {check.planLabel ? `${check.planLabel} · ` : ""}
                   {check.networkOrBiller ? `${check.networkOrBiller} · ` : ""}

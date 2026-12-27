@@ -21,6 +21,8 @@ interface GiftRow {
   quantity: number
   batchId: string | null
   redeemerUserId: string | null
+  sharedMax: number | null
+  sharedUsed: number | null
   redeemedAt: string | null
   expiresAt: string
   createdAt: string
@@ -208,7 +210,15 @@ export default function GiftsPage() {
                 <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium capitalize ${STATUS_BADGES[g.status] ?? ""}`}>{g.status}</span>
               </div>
 
-              <p className="mt-2 font-semibold">{g.amountLabel}</p>
+              <p className="mt-2 font-semibold">{g.amountLabel}{g.sharedMax ? " each" : ""}</p>
+              {g.sharedMax ? (
+                <div className="mt-2">
+                  <p className="text-xs text-muted-foreground">{g.sharedUsed ?? 0} of {g.sharedMax} people have redeemed this code</p>
+                  <div className="mt-1 h-1.5 w-full rounded-full bg-muted">
+                    <div className="h-1.5 rounded-full bg-primary" style={{ width: `${Math.min(100, ((g.sharedUsed ?? 0) / g.sharedMax) * 100)}%` }} />
+                  </div>
+                </div>
+              ) : null}
 
               {g.status === "active" && (
                 <div className="mt-3 space-y-2">
@@ -239,7 +249,7 @@ export default function GiftsPage() {
                       disabled={cancelling === g.id}
                       className="rounded-md border border-destructive/40 px-3 py-1.5 text-xs font-medium text-destructive disabled:opacity-50"
                     >
-                      {cancelling === g.id ? "Cancelling..." : "Cancel and refund"}
+                      {cancelling === g.id ? "Cancelling..." : g.sharedMax ? "Cancel and refund unused" : "Cancel and refund"}
                     </button>
                   </div>
                 </div>

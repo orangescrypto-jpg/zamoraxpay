@@ -34,6 +34,7 @@ const NAV_ITEMS: { href: string; label: string; minRole: "moderator" | "admin" |
   { href: "/admin/spin", label: "Spin & Win", minRole: "admin" },
   { href: "/admin/push-notifications", label: "Push Notifications", minRole: "admin" },
   { href: "/admin/users", label: "Users", minRole: "moderator" },
+  { href: "/admin/blocked-numbers", label: "Blocked Numbers", minRole: "moderator" },
   { href: "/admin/transactions", label: "Transactions", minRole: "moderator" },
   { href: "/admin/withdrawals", label: "Withdrawals", minRole: "admin" },
   { href: "/admin/ambassadors", label: "Ambassadors", minRole: "admin" },

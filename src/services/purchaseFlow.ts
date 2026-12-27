@@ -5,6 +5,7 @@
 // debit → route → refund-on-failure → email logic lives in exactly
 // one place instead of being copy-pasted seven times.
 
+import { isNumberBlocked } from "@/src/services/blockedNumbers"
 import { randomUUID } from "crypto"
 import { lookupPrice, listPlanGroups } from "@/src/services/pricing"
 import { createPendingOrder, finalizeOrder } from "@/src/services/vtuOrders"
@@ -120,11 +121,13 @@ export async function runPurchaseFlow(params: PurchaseFlowParams): Promise<Purch
   }
 
   // 2. Verify transaction PIN.
-  const userResult = await d1Query("SELECT transaction_pin_hash, tier, email, full_name, phone FROM users WHERE id = ?", [
-    params.userId,
-  ])
+  const userResult = await d1Query("SELECT * FROM users WHERE id = ?", [params.userId])
   const user = userResult.results?.[0]
   if (!user) return { success: false, message: "User not found" }
+  // Admin blocked-numbers list — also covers bulk runs and any non-HTTP caller.
+  if (await isNumberBlocked(user.phone)) {
+    return { success: false, message: "Purchases are disabled on this account. Please contact support." }
+  }
   if (!user.transaction_pin_hash) {
     return { success: false, message: "Please set a transaction PIN before making purchases" }
   }

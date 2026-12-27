@@ -18,6 +18,7 @@
 // created. This is the actual bot/multi-signup-bonus defense; the
 // IP/device/pattern checks further down are soft fraud *flags* only.
 
+import { isNumberBlocked } from "@/src/services/blockedNumbers"
 import { NextRequest, NextResponse } from "next/server"
 import { randomUUID } from "crypto"
 
@@ -161,6 +162,11 @@ export async function POST(req: NextRequest) {
     const existingEmail = await d1Query("SELECT id FROM users WHERE email = ?", [email])
     if (existingEmail.results?.length) {
       return NextResponse.json({ error: "This email is already registered. Try logging in instead." }, { status: 409 })
+    }
+
+    // Admin-blocked numbers cannot register (spin/abuse bans).
+    if (await isNumberBlocked(phone)) {
+      return NextResponse.json({ error: "This phone number cannot be used to register. Contact support." }, { status: 403 })
     }
 
     // Check phone uniqueness before creating the Supabase auth user, so

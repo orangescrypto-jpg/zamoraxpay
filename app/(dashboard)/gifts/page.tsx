@@ -141,12 +141,19 @@ export default function GiftsPage() {
           href="/gifts/create"
           className="rounded-2xl bg-gradient-to-br from-pink-500 to-rose-600 p-4 text-white shadow-sm active:scale-[0.98] transition"
         >
-          <p className="text-lg font-heading font-semibold">Create a Gift</p>
-          <p className="mt-1 text-xs text-white/80">Pay from your wallet, get a code to share.</p>
+          <p className="text-lg font-heading font-semibold">Shared code</p>
+          <p className="mt-1 text-xs text-white/80">One code that several people can redeem.</p>
+        </Link>
+        <Link
+          href="/gifts/bulk"
+          className="rounded-2xl bg-gradient-to-br from-amber-500 to-orange-600 p-4 text-white shadow-sm active:scale-[0.98] transition"
+        >
+          <p className="text-lg font-heading font-semibold">Bulk codes</p>
+          <p className="mt-1 text-xs text-white/80">Many separate codes, one for each person.</p>
         </Link>
         <Link
           href="/gift/redeem"
-          className="rounded-2xl bg-gradient-to-br from-violet-500 to-purple-600 p-4 text-white shadow-sm active:scale-[0.98] transition"
+          className="col-span-2 rounded-2xl bg-gradient-to-br from-violet-500 to-purple-600 p-4 text-white shadow-sm active:scale-[0.98] transition"
         >
           <p className="text-lg font-heading font-semibold">Redeem a Gift</p>
           <p className="mt-1 text-xs text-white/80">Got a code? Enter it and claim your gift.</p>
@@ -161,9 +168,6 @@ export default function GiftsPage() {
           <li>They open Redeem, sign in, and the gift is delivered to them.</li>
           <li>Unredeemed gifts expire after a while and the money returns to your wallet automatically.</li>
         </ol>
-        <Link href="/gifts/bulk" className="mt-3 inline-block text-xs font-semibold text-primary underline">
-          Giving to many people? Create a bulk giveaway
-        </Link>
       </div>
 
       <div className="mb-3 flex items-center justify-between">

@@ -175,6 +175,10 @@ export default function BulkGiftsPage() {
 
   return (
     <div className="container max-w-md py-8">
+      <div className="mb-4 grid grid-cols-2 gap-1 rounded-lg bg-muted p-1 text-sm font-medium">
+        <Link href="/gifts/create" className="rounded-md py-2 text-center text-muted-foreground">Shared code</Link>
+        <span className="rounded-md bg-white py-2 text-center text-secondary-text shadow-sm dark:bg-card">Bulk codes</span>
+      </div>
       <button type="button" onClick={() => (mode === "create" ? setMode("list") : router.back())} className="mb-2 text-sm font-medium text-primary underline">
         {mode === "create" ? "Back to my batches" : "Back"}
       </button>

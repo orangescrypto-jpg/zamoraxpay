@@ -11,8 +11,8 @@ import { NextRequest, NextResponse } from "next/server"
 import { requirePurchaser } from "@/lib/auth-server"
 import { d1Query } from "@/lib/d1"
 import {
-  claimGiftForRedemption,
-  releaseGiftClaim,
+  claimGift,
+  releaseClaimForGift,
   isRedeemRateLimited,
   isNewAccountRedeemLimited,
   flagSelfGiftPattern,
@@ -59,10 +59,19 @@ export async function POST(req: NextRequest) {
     }
 
     // Atomic claim. Zero rows changed means somebody else got there first.
-    const claim = await claimGiftForRedemption(code, auth.uid)
+    const claim = await claimGift(code, auth.uid)
     if (claim.outcome === "not_found") {
       await logGiftAttempt({ userId: auth.uid, ip, deviceHash, action: "redeem_fail", success: false, detail: "invalid_code" })
       return NextResponse.json({ error: "This code is not valid. Check the code and try again." }, { status: 400 })
+    }
+    if (claim.outcome === "already_redeemed_by_you") {
+      return NextResponse.json({ error: "You have already redeemed this gift." }, { status: 400 })
+    }
+    if (claim.outcome === "fully_redeemed") {
+      return NextResponse.json({ error: "This gift has been fully redeemed." }, { status: 400 })
+    }
+    if (claim.outcome === "own_gift") {
+      return NextResponse.json({ error: "You created this gift, so you cannot redeem it yourself." }, { status: 400 })
     }
     if (claim.outcome === "already_redeemed") {
       return NextResponse.json({ error: "This gift has already been redeemed." }, { status: 400 })
@@ -92,7 +101,7 @@ export async function POST(req: NextRequest) {
       // creation - the redeemer cannot change it, but confirm the prepaid
       // shape matches what was locked.
       if (gift.plan_code === "postpaid" && meterType !== "postpaid") {
-        await releaseGiftClaim(gift.id as string, "meter type mismatch")
+        await releaseClaimForGift(gift.id as string, auth.uid, "meter type mismatch")
         return NextResponse.json({ error: "This gift is for a postpaid meter. Please confirm the meter type and try again." }, { status: 400 })
       }
     }
@@ -105,7 +114,7 @@ export async function POST(req: NextRequest) {
 
     const needsTarget = giftType === "airtime" || giftType === "data" || giftType === "cable" || giftType === "electricity"
     if (needsTarget && !deliveryTarget) {
-      await releaseGiftClaim(gift.id as string, "missing delivery details")
+      await releaseClaimForGift(gift.id as string, auth.uid, "missing delivery details")
       return NextResponse.json({ error: "Enter the delivery details to continue." }, { status: 400 })
     }
 

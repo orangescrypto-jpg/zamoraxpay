@@ -26,6 +26,8 @@ interface GiftRow {
   creator_phone: string | null
   redeemer_name: string | null
   redeemer_phone: string | null
+  shared_max: number | null
+  shared_used: number | null
   redeemed_at: string | null
   expires_at: string
   created_at: string
@@ -212,8 +214,8 @@ export default function AdminGiftsPage() {
                       <p className="text-muted-foreground">{g.creator_phone ?? ""}</p>
                     </td>
                     <td className="px-4 py-3 text-xs">
-                      <p>{g.redeemer_name ?? "-"}</p>
-                      <p className="text-muted-foreground">{g.redeemer_phone ?? ""}</p>
+                      {g.shared_max ? <p>{g.shared_used ?? 0} of {g.shared_max} redeemed</p> : <p>{g.redeemer_name ?? "-"}</p>}
+                      <p className="text-muted-foreground">{g.shared_max ? "" : g.redeemer_phone ?? ""}</p>
                     </td>
                     <td className="px-4 py-3"><span className={statusBadge(g.status)}>{g.status}</span></td>
                     <td className="whitespace-nowrap px-4 py-3 text-xs text-muted-foreground">{formatDate(g.expires_at)}</td>
@@ -264,7 +266,7 @@ export default function AdminGiftsPage() {
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
                     <p className="font-medium capitalize">{g.type.replace("_", " ")} {g.plan_label ? `- ${g.plan_label}` : ""}</p>
-                    <p className="mt-0.5 text-xs text-muted-foreground">{g.creator_name} to {g.redeemer_name ?? "nobody yet"}</p>
+                    <p className="mt-0.5 text-xs text-muted-foreground">{g.creator_name} to {g.shared_max ? `${g.shared_used ?? 0} of ${g.shared_max} people` : g.redeemer_name ?? "nobody yet"}</p>
                   </div>
                   <span className={statusBadge(g.status)}>{g.status}</span>
                 </div>

@@ -327,6 +327,7 @@ export interface CreateGiftParams {
   recipientPhone?: string | null
   sharedMessage?: string | null
   expectedPriceKobo?: number
+  recipients?: number // shared code: how many accounts can redeem (1 = normal gift)
   ip?: string | null
   deviceHash?: string | null
 }
@@ -431,6 +432,28 @@ export async function createGift(params: CreateGiftParams, nativeDB?: any): Prom
   }
   if (!Number.isInteger(chargeAmountKobo) || chargeAmountKobo <= 0) {
     return { success: false, message: "Enter a valid gift amount." }
+  }
+
+  // Shared code: one code for several people. Total charge = unit x people.
+  const recipients = Math.floor(Number(params.recipients ?? 1)) || 1
+  const unitChargeKobo = chargeAmountKobo
+  if (recipients < 1) return { success: false, message: "Enter how many people can redeem this gift." }
+  if (recipients > 1) {
+    if (!SHARED_TYPES.includes(params.type)) {
+      return { success: false, message: "This kind of gift cannot be shared with several people. Use bulk codes instead." }
+    }
+    if (!(await isFeatureEnabled("service_gift_shared", nativeDB))) {
+      return { success: false, message: "Shared gift codes are currently unavailable. Please try again later." }
+    }
+    const maxRecipients = await getSettingNumber(
+      params.creatorTier === "reseller" ? "gift_shared_max_recipients_reseller" : "gift_shared_max_recipients_retail",
+      params.creatorTier === "reseller" ? 100 : 20,
+      nativeDB,
+    )
+    if (recipients > maxRecipients) {
+      return { success: false, message: `One shared code can be redeemed by at most ${maxRecipients} people.` }
+    }
+    chargeAmountKobo = unitChargeKobo * recipients
   }
 
   // expectedPriceKobo confirmation: the price the create page showed.
@@ -565,6 +588,19 @@ export async function createGift(params: CreateGiftParams, nativeDB?: any): Prom
     throw err
   }
 
+  if (recipients > 1) {
+    try {
+      await d1Query(
+        `INSERT INTO gift_shared (gift_id, max_redemptions, unit_charge_kobo) VALUES (?, ?, ?)`,
+        [giftId, recipients, unitChargeKobo],
+        nativeDB,
+      )
+    } catch (err) {
+      await d1Query("DELETE FROM gifts WHERE id = ? AND status = 'pending_payment'", [giftId], nativeDB).catch(() => {})
+      throw err
+    }
+  }
+
   // STEP 2 - debit the creator. The UNIQUE reference ZPGIFT-<giftId> makes
   // any retry an idempotent no-op, so double taps never double charge.
   const debit = await debitWallet(
@@ -573,7 +609,7 @@ export async function createGift(params: CreateGiftParams, nativeDB?: any): Prom
       amountKobo: chargeAmountKobo,
       type: "gift_create",
       reference: `ZPGIFT-${giftId}`,
-      metadata: { kind: "gift_create", giftId, giftType: params.type },
+      metadata: { kind: "gift_create", giftId, giftType: params.type, recipients },
     },
     nativeDB,
   )
@@ -581,6 +617,7 @@ export async function createGift(params: CreateGiftParams, nativeDB?: any): Prom
   if (!debit.success) {
     // STEP 2 FAILED (insufficient balance): delete the claim. No code was
     // ever issued, nothing is owed to anyone.
+    await d1Query("DELETE FROM gift_shared WHERE gift_id = ?", [giftId], nativeDB).catch(() => {})
     await d1Query("DELETE FROM gifts WHERE id = ? AND status = 'pending_payment'", [giftId], nativeDB).catch((cleanupErr) =>
       console.error("[gifts] failed to release pending gift claim:", giftId, cleanupErr),
     )
@@ -611,6 +648,188 @@ export async function createGift(params: CreateGiftParams, nativeDB?: any): Prom
   }
 }
 
+// ── Shared codes (one code, several people) ────────────────────────────────
+// Gift types that can be shared. Electricity targets one meter and exam PINs
+// carry their own quantity rule, so both stay single-recipient.
+export const SHARED_TYPES: GiftType[] = ["airtime", "data", "wallet_fund", "cable"]
+
+export async function getSharedMeta(giftId: string, nativeDB?: any): Promise<{ max: number; unitKobo: number } | null> {
+  const row = (await d1Query("SELECT max_redemptions, unit_charge_kobo FROM gift_shared WHERE gift_id = ?", [giftId], nativeDB)).results?.[0]
+  if (!row) return null
+  return { max: Number(row.max_redemptions), unitKobo: Number(row.unit_charge_kobo) }
+}
+
+/** Slots taken (in progress or delivered). Always derived from the rows. */
+export async function sharedUsedCount(giftId: string, nativeDB?: any): Promise<number> {
+  const row = (
+    await d1Query("SELECT COUNT(*) AS n FROM gift_redemptions WHERE gift_id = ? AND status IN ('claiming', 'done')", [giftId], nativeDB)
+  ).results?.[0]
+  return Number(row?.n ?? 0)
+}
+
+async function sharedDoneCount(giftId: string, nativeDB?: any): Promise<number> {
+  const row = (await d1Query("SELECT COUNT(*) AS n FROM gift_redemptions WHERE gift_id = ? AND status = 'done'", [giftId], nativeDB)).results?.[0]
+  return Number(row?.n ?? 0)
+}
+
+/**
+ * Takes one slot of a shared gift for this account. ONE guarded INSERT ...
+ * SELECT decides: the row is only inserted when a slot is free and the gift is
+ * active and unexpired, and UNIQUE(gift_id, redeemer_user_id) stops a second
+ * redemption by the same account. The outcome is verified by re-reading.
+ */
+async function claimSharedSlot(
+  gift: { id: string; creator_user_id: string; status: string; expires_at: string },
+  redeemerUserId: string,
+  nativeDB?: any,
+): Promise<{ outcome: GiftClaimOutcome; gift?: any }> {
+  if (String(gift.creator_user_id) === String(redeemerUserId)) return { outcome: "own_gift" }
+  if (gift.status === "redeemed") return { outcome: "fully_redeemed" }
+  if (gift.status === "cancelled") return { outcome: "not_active" }
+  if (gift.status === "expired" || String(gift.expires_at) <= new Date().toISOString().slice(0, 19).replace("T", " ")) {
+    return { outcome: "expired" }
+  }
+  if (gift.status !== "active") return { outcome: "not_active" }
+
+  const mine = (
+    await d1Query("SELECT id FROM gift_redemptions WHERE gift_id = ? AND redeemer_user_id = ?", [gift.id, redeemerUserId], nativeDB)
+  ).results?.[0]
+  if (mine) return { outcome: "already_redeemed_by_you" }
+
+  const redemptionId = randomUUID()
+  try {
+    await d1Query(
+      `INSERT INTO gift_redemptions (id, gift_id, redeemer_user_id, status)
+       SELECT ?, ?, ?, 'claiming'
+        WHERE (SELECT COUNT(*) FROM gift_redemptions WHERE gift_id = ? AND status IN ('claiming', 'done'))
+              < (SELECT max_redemptions FROM gift_shared WHERE gift_id = ?)
+          AND EXISTS (SELECT 1 FROM gifts WHERE id = ? AND status = 'active' AND expires_at > datetime('now'))`,
+      [redemptionId, gift.id, redeemerUserId, gift.id, gift.id, gift.id],
+      nativeDB,
+    )
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    if (/unique|constraint/i.test(msg)) return { outcome: "already_redeemed_by_you" }
+    throw err
+  }
+
+  const landed = (await d1Query("SELECT id FROM gift_redemptions WHERE id = ?", [redemptionId], nativeDB)).results?.[0]
+  if (!landed) {
+    const after = (await d1Query("SELECT status, expires_at FROM gifts WHERE id = ?", [gift.id], nativeDB)).results?.[0]
+    if (!after) return { outcome: "not_found" }
+    if (after.status === "expired") return { outcome: "expired" }
+    if (after.status !== "active") return { outcome: "not_active" }
+    return { outcome: "fully_redeemed" }
+  }
+
+  const full = (await d1Query("SELECT * FROM gifts WHERE id = ?", [gift.id], nativeDB)).results?.[0]
+  return { outcome: "claimed", gift: { ...full, redemption_id: redemptionId, shared: true } }
+}
+
+/** Frees this account's slot (delivery failed). Refunds the creator if the gift already ended. */
+async function releaseSharedSlot(giftId: string, redeemerUserId: string, detail: string, nativeDB?: any): Promise<void> {
+  const row = (
+    await d1Query(
+      `SELECT r.id, g.status AS gift_status, g.creator_user_id, s.unit_charge_kobo
+         FROM gift_redemptions r
+         JOIN gifts g ON g.id = r.gift_id
+         JOIN gift_shared s ON s.gift_id = r.gift_id
+        WHERE r.gift_id = ? AND r.redeemer_user_id = ? AND r.status = 'claiming'`,
+      [giftId, redeemerUserId],
+      nativeDB,
+    )
+  ).results?.[0]
+  if (!row) return
+  await d1Query("DELETE FROM gift_redemptions WHERE id = ? AND status = 'claiming'", [row.id], nativeDB)
+  await logGiftAttempt({ giftId, userId: redeemerUserId, action: "redeem_fail", success: false, detail: `slot released: ${detail}`.slice(0, 200) }, nativeDB).catch(() => {})
+  await refundFreedSlotIfEnded(row, nativeDB)
+}
+
+async function refundFreedSlotIfEnded(
+  row: { id: unknown; gift_status: unknown; creator_user_id: unknown; unit_charge_kobo: unknown },
+  nativeDB?: any,
+): Promise<void> {
+  if (row.gift_status !== "expired" && row.gift_status !== "cancelled") return
+  await creditWallet(
+    {
+      userId: row.creator_user_id as string,
+      amountKobo: Number(row.unit_charge_kobo),
+      type: "gift_refund",
+      reference: `ZPGIFTREFSLOT-${row.id}`,
+      metadata: { kind: "gift_refund", reason: "slot_freed_after_end", redemptionId: row.id },
+    },
+    nativeDB,
+  ).catch((err) => console.error("[gifts] freed slot refund failed:", row.id, err))
+}
+
+/** Marks one shared redemption delivered; the gift flips to 'redeemed' once every slot is done. */
+export async function completeSharedRedemption(giftId: string, redeemerUserId: string, orderId: string | null, nativeDB?: any): Promise<void> {
+  await d1Query(
+    `UPDATE gift_redemptions SET status = 'done', order_id = ?, updated_at = datetime('now')
+      WHERE gift_id = ? AND redeemer_user_id = ? AND status IN ('claiming', 'done')`,
+    [orderId, giftId, redeemerUserId],
+    nativeDB,
+  )
+  await d1Query(
+    `UPDATE gifts
+        SET status = 'redeemed', redeemed_at = datetime('now'), updated_at = datetime('now')
+      WHERE id = ? AND status = 'active'
+        AND (SELECT COUNT(*) FROM gift_redemptions WHERE gift_id = gifts.id AND status = 'done')
+            >= (SELECT max_redemptions FROM gift_shared WHERE gift_id = gifts.id)`,
+    [giftId],
+    nativeDB,
+  )
+}
+
+/** Release a claim for either kind of gift. */
+export async function releaseClaimForGift(giftId: string, redeemerUserId: string, detail: string, nativeDB?: any): Promise<void> {
+  if (await getSharedMeta(giftId, nativeDB)) return releaseSharedSlot(giftId, redeemerUserId, detail, nativeDB)
+  return releaseGiftClaim(giftId, detail, nativeDB)
+}
+
+/** Finish a redemption for either kind of gift. */
+export async function finishGiftRedemption(giftId: string, redeemerUserId: string, orderId: string | null, nativeDB?: any): Promise<void> {
+  if (await getSharedMeta(giftId, nativeDB)) return completeSharedRedemption(giftId, redeemerUserId, orderId, nativeDB)
+  return markGiftRedeemed(giftId, orderId, nativeDB)
+}
+
+/** Records the fulfillment order against the claim before the provider is called. */
+export async function linkGiftOrder(giftId: string, redeemerUserId: string, orderId: string, nativeDB?: any): Promise<void> {
+  if (await getSharedMeta(giftId, nativeDB)) {
+    await d1Query(
+      `UPDATE gift_redemptions SET order_id = ?, updated_at = datetime('now') WHERE gift_id = ? AND redeemer_user_id = ? AND status = 'claiming'`,
+      [orderId, giftId, redeemerUserId],
+      nativeDB,
+    )
+    return
+  }
+  await d1Query(`UPDATE gifts SET last_order_id = ?, updated_at = datetime('now') WHERE id = ? AND status = 'redeeming'`, [orderId, giftId], nativeDB)
+}
+
+/** True when this account currently holds the claim on the gift. */
+export async function holdsGiftClaim(gift: { id: unknown; status: unknown; redeemer_user_id: unknown }, redeemerUserId: string, nativeDB?: any): Promise<boolean> {
+  if (await getSharedMeta(String(gift.id), nativeDB)) {
+    const row = (
+      await d1Query(`SELECT id FROM gift_redemptions WHERE gift_id = ? AND redeemer_user_id = ? AND status = 'claiming'`, [gift.id, redeemerUserId], nativeDB)
+    ).results?.[0]
+    return Boolean(row)
+  }
+  return gift.status === "redeeming" && gift.redeemer_user_id === redeemerUserId
+}
+
+/** Claim entry point used by the redeem route: shared slot or single claim. */
+export async function claimGift(rawCode: string, redeemerUserId: string, nativeDB?: any): Promise<{ outcome: GiftClaimOutcome; gift?: any }> {
+  const codeHash = await sha256Hex(normalizeGiftCode(rawCode))
+  const row = (
+    await d1Query("SELECT id, creator_user_id, status, expires_at FROM gifts WHERE code_hash = ?", [codeHash], nativeDB)
+  ).results?.[0]
+  if (!row) return { outcome: "not_found" }
+  if (await getSharedMeta(row.id as string, nativeDB)) {
+    return claimSharedSlot(row as any, redeemerUserId, nativeDB)
+  }
+  return claimGiftForRedemption(rawCode, redeemerUserId, nativeDB)
+}
+
 // ── Check (step 1 of redeem) ────────────────────────────────────────────────
 export interface GiftCheckResult {
   found: boolean
@@ -624,6 +843,11 @@ export interface GiftCheckResult {
   sharedMessage?: string | null
   expiresAt?: string
   code?: string // normalized code echoed back on failure so the UI can show what was typed
+  isShared?: boolean
+  maxRedemptions?: number
+  slotsLeft?: number
+  alreadyRedeemedByYou?: boolean
+  isCreator?: boolean
 }
 
 // Per-status wording for the check endpoint lives in
@@ -680,6 +904,22 @@ export async function checkGift(
   const valueKobo = Number(gift.base_amount_kobo) > 0 ? Number(gift.base_amount_kobo) : Number(gift.amount_kobo)
   shared.amountLabel = `₦${(valueKobo / 100).toLocaleString()}${shared.type === "exam_pin" && (shared.quantity ?? 1) > 1 ? ` x ${shared.quantity}` : ""}`
 
+  const sharedMeta = await getSharedMeta(gift.id as string, nativeDB)
+  if (sharedMeta) {
+    const used = await sharedUsedCount(gift.id as string, nativeDB)
+    shared.isShared = true
+    shared.maxRedemptions = sharedMeta.max
+    shared.slotsLeft = Math.max(0, sharedMeta.max - used)
+    if (checkerUserId) {
+      shared.isCreator = String(gift.creator_user_id) === String(checkerUserId)
+      const mine = (
+        await d1Query("SELECT id FROM gift_redemptions WHERE gift_id = ? AND redeemer_user_id = ?", [gift.id, checkerUserId], nativeDB)
+      ).results?.[0]
+      shared.alreadyRedeemedByYou = Boolean(mine)
+    }
+    if (status === "active" && shared.slotsLeft <= 0) return { ...shared, status: "redeemed" }
+  }
+
   if (status === "active" && String(gift.expires_at) <= new Date().toISOString().slice(0, 19).replace("T", " ")) {
     return { ...shared, status: "expired" }
   }
@@ -693,7 +933,7 @@ export async function checkGift(
 }
 
 // ── Claim (atomic) ───────────────────────────────────────────────────────────
-export type GiftClaimOutcome = "claimed" | "not_found" | "not_active" | "expired" | "already_redeemed"
+export type GiftClaimOutcome = "claimed" | "not_found" | "not_active" | "expired" | "already_redeemed" | "fully_redeemed" | "already_redeemed_by_you" | "own_gift"
 
 /**
  * Atomically flips an active, unexpired gift to 'redeeming'. Zero rows
@@ -783,12 +1023,14 @@ export async function creditWalletFundGift(
   amountKobo: number,
   nativeDB?: any,
 ): Promise<void> {
+  const sharedGift = await getSharedMeta(giftId, nativeDB)
   await creditWallet(
     {
       userId: redeemerUserId,
       amountKobo,
       type: "gift_redeem",
-      reference: `ZPGIFTRD-${giftId}`,
+      // Shared codes pay once per redeemer, so the reference carries the account.
+      reference: sharedGift ? `ZPGIFTRD-${giftId}-${redeemerUserId}` : `ZPGIFTRD-${giftId}`,
       metadata: { kind: "gift_redeem", giftId },
     },
     nativeDB,
@@ -811,6 +1053,7 @@ export async function cancelGiftByCreator(
   if (!gift) return { success: false, message: "Gift not found." }
   if (gift.status === "pending_payment") return { success: false, message: "This gift is still being processed. Please try again in a moment." }
   if (gift.status === "redeemed" || gift.status === "redeeming") return { success: false, message: "This gift has already been redeemed, so it can no longer be cancelled." }
+  const sharedMeta = await getSharedMeta(giftId, nativeDB)
   if (gift.status === "cancelled") return { success: false, message: "This gift was already cancelled." }
   if (gift.status === "expired") return { success: false, message: "This gift already expired and the refund is on its way to your wallet." }
 
@@ -828,10 +1071,18 @@ export async function cancelGiftByCreator(
     return { success: false, message: "This gift can no longer be cancelled." }
   }
 
-  await creditWallet(
+  // Shared code: only the slots nobody took are refunded. The status flip
+  // above already stops new claims, so the count is final here.
+  let refundKobo = after.amount_kobo as number
+  if (sharedMeta) {
+    const used = await sharedUsedCount(giftId, nativeDB)
+    refundKobo = sharedMeta.unitKobo * Math.max(0, sharedMeta.max - used)
+  }
+
+  if (refundKobo > 0) await creditWallet(
     {
       userId: creatorUserId,
-      amountKobo: after.amount_kobo as number,
+      amountKobo: refundKobo,
       type: "gift_refund",
       reference: `ZPGIFTREF-${giftId}`,
       metadata: { kind: "gift_refund", giftId, reason: "cancelled" },
@@ -858,7 +1109,9 @@ export async function cancelGiftByCreator(
 
   return {
     success: true,
-    message: `Gift cancelled. ₦${((after.amount_kobo as number) / 100).toLocaleString()} has been returned to your wallet.`,
+    message: refundKobo > 0
+      ? `Gift cancelled. ₦${(refundKobo / 100).toLocaleString()} has been returned to your wallet.`
+      : "Gift cancelled. Every slot was already taken, so there is nothing to refund.",
   }
 }
 
@@ -898,6 +1151,27 @@ export async function runGiftExpiry(nativeDB?: any): Promise<{ expired: number; 
     // order_status 'pending' or NULL-with-order: reconciliation still owns it.
   }
 
+  // 1b. Recover shared redemptions stranded in 'claiming'.
+  const strandedShared = await d1Query(
+    `SELECT r.gift_id, r.redeemer_user_id, r.order_id, o.status AS order_status
+       FROM gift_redemptions r LEFT JOIN vtu_orders o ON o.id = r.order_id
+      WHERE r.status = 'claiming' AND datetime(r.updated_at) <= datetime('now', '-30 minutes')
+      LIMIT 50`,
+    [],
+    nativeDB,
+  )
+  for (const row of strandedShared.results ?? []) {
+    const gid = row.gift_id as string
+    const uid = row.redeemer_user_id as string
+    if (row.order_status === "failed" || !row.order_id) {
+      await releaseSharedSlot(gid, uid, "fulfillment failed or never started (recovered by expiry sweep)", nativeDB)
+      recovered++
+    } else if (row.order_status === "success" || row.order_status === "refunded") {
+      await completeSharedRedemption(gid, uid, row.order_id as string, nativeDB)
+      recovered++
+    }
+  }
+
   // 2. Expire + refund, one gift at a time. The refund reference is UNIQUE,
   //    so a rerun after a partial batch can never pay anyone twice.
   const due = await d1Query(
@@ -911,6 +1185,21 @@ export async function runGiftExpiry(nativeDB?: any): Promise<{ expired: number; 
   let expired = 0
   for (const gift of due.results ?? []) {
     const giftId = gift.id as string
+    const dueShared = await getSharedMeta(giftId, nativeDB)
+    if (dueShared) {
+      const used = await sharedUsedCount(giftId, nativeDB)
+      if (used >= dueShared.max) {
+        // Every slot is taken: nothing to refund. Close it once all are delivered.
+        if ((await sharedDoneCount(giftId, nativeDB)) >= dueShared.max) {
+          await d1Query(
+            `UPDATE gifts SET status = 'redeemed', redeemed_at = COALESCE(redeemed_at, datetime('now')), updated_at = datetime('now') WHERE id = ? AND status = 'active'`,
+            [giftId],
+            nativeDB,
+          )
+        }
+        continue
+      }
+    }
     await d1Query(
       `UPDATE gifts
           SET status = 'expired', refund_reference = ?, cancel_reason = 'Expired: not redeemed in time', updated_at = datetime('now')
@@ -921,11 +1210,15 @@ export async function runGiftExpiry(nativeDB?: any): Promise<{ expired: number; 
     // Verify the flip landed before paying (native path returns no meta).
     const after = (await d1Query("SELECT status, amount_kobo FROM gifts WHERE id = ? AND status = 'expired'", [giftId], nativeDB)).results?.[0]
     if (!after) continue
+    let expiryRefundKobo = after.amount_kobo as number
+    if (dueShared) {
+      expiryRefundKobo = dueShared.unitKobo * Math.max(0, dueShared.max - (await sharedUsedCount(giftId, nativeDB)))
+    }
     try {
-      await creditWallet(
+      if (expiryRefundKobo > 0) await creditWallet(
         {
           userId: gift.creator_user_id as string,
-          amountKobo: after.amount_kobo as number,
+          amountKobo: expiryRefundKobo,
           type: "gift_refund",
           reference: `ZPGIFTREF-${giftId}`,
           metadata: { kind: "gift_refund", giftId, reason: "expired" },
@@ -965,7 +1258,9 @@ export async function listMyGifts(userId: string, statusFilter: string | null, l
   const rows = (
     await d1Query(
       `SELECT id, type, status, amount_kobo, base_amount_kobo, network_or_biller, plan_label, quantity,
-              batch_id, redeemer_user_id, redeemed_at, expires_at, code_encrypted, created_at
+              batch_id, redeemer_user_id, redeemed_at, expires_at, code_encrypted, created_at,
+              (SELECT max_redemptions FROM gift_shared s WHERE s.gift_id = gifts.id) AS shared_max,
+              (SELECT COUNT(*) FROM gift_redemptions r WHERE r.gift_id = gifts.id AND r.status IN ('claiming', 'done')) AS shared_used
          FROM gifts WHERE ${whereSql}
         ORDER BY created_at DESC LIMIT ? OFFSET ?`,
       params,
@@ -986,6 +1281,8 @@ export async function listMyGifts(userId: string, statusFilter: string | null, l
       quantity: g.quantity,
       batchId: g.batch_id,
       redeemerUserId: g.redeemer_user_id,
+      sharedMax: g.shared_max != null ? Number(g.shared_max) : null,
+      sharedUsed: g.shared_max != null ? Number(g.shared_used ?? 0) : null,
       redeemedAt: g.redeemed_at,
       expiresAt: g.expires_at,
       createdAt: g.created_at,
@@ -1318,6 +1615,30 @@ export async function cancelMyBatch(userId: string, batchId: string, nativeDB?: 
  * Returns true when the order was a gift and was reopened.
  */
 export async function reopenGiftForFailedOrder(orderId: string, reason: string, nativeDB?: any): Promise<boolean> {
+  // Shared code: free that one redemption slot, leave everyone else alone.
+  const sharedRow = (
+    await d1Query(
+      `SELECT r.id, r.gift_id, g.status AS gift_status, g.creator_user_id, s.unit_charge_kobo
+         FROM gift_redemptions r
+         JOIN gifts g ON g.id = r.gift_id
+         JOIN gift_shared s ON s.gift_id = r.gift_id
+        WHERE r.order_id = ? LIMIT 1`,
+      [orderId],
+      nativeDB,
+    )
+  ).results?.[0]
+  if (sharedRow) {
+    await d1Query("DELETE FROM gift_redemptions WHERE id = ?", [sharedRow.id], nativeDB)
+    if (sharedRow.gift_status === "redeemed") {
+      await d1Query(
+        `UPDATE gifts SET status = 'active', redeemed_at = NULL, cancel_reason = ?, updated_at = datetime('now') WHERE id = ? AND status = 'redeemed'`,
+        [`Reopened: order failed (${String(reason).slice(0, 150)})`.slice(0, 200), sharedRow.gift_id],
+        nativeDB,
+      )
+    }
+    await refundFreedSlotIfEnded(sharedRow, nativeDB)
+    return true
+  }
   const gift = (
     await d1Query(
       `SELECT id, status FROM gifts WHERE last_order_id = ? AND status IN ('redeeming', 'redeemed') LIMIT 1`,
@@ -1341,7 +1662,9 @@ export async function reopenGiftForFailedOrder(orderId: string, reason: string, 
 /** True when an order was created by gift redemption (skip cashback/rewards). */
 export async function isGiftOrder(orderId: string, nativeDB?: any): Promise<boolean> {
   const r = await d1Query(`SELECT 1 AS hit FROM gifts WHERE last_order_id = ? LIMIT 1`, [orderId], nativeDB)
-  return (r.results?.length ?? 0) > 0
+  if ((r.results?.length ?? 0) > 0) return true
+  const shared = await d1Query(`SELECT 1 AS hit FROM gift_redemptions WHERE order_id = ? LIMIT 1`, [orderId], nativeDB)
+  return (shared.results?.length ?? 0) > 0
 }
 
 // ── Admin ────────────────────────────────────────────────────────────────────
@@ -1378,7 +1701,9 @@ export async function adminSearchGifts(opts: {
   const rows = (
     await d1Query(
       `SELECT g.*, cu.full_name AS creator_name, cu.phone AS creator_phone,
-              ru.full_name AS redeemer_name, ru.phone AS redeemer_phone
+              ru.full_name AS redeemer_name, ru.phone AS redeemer_phone,
+              (SELECT max_redemptions FROM gift_shared s WHERE s.gift_id = g.id) AS shared_max,
+              (SELECT COUNT(*) FROM gift_redemptions r WHERE r.gift_id = g.id AND r.status IN ('claiming', 'done')) AS shared_used
          FROM gifts g
          JOIN users cu ON cu.id = g.creator_user_id
          LEFT JOIN users ru ON ru.id = g.redeemer_user_id
@@ -1395,7 +1720,10 @@ export async function adminSearchGifts(opts: {
 export async function adminGiftTotals(nativeDB?: any) {
   const r = await d1Query(
     `SELECT
-        COALESCE(SUM(CASE WHEN status IN ('active', 'redeeming') THEN amount_kobo ELSE 0 END), 0) AS held_kobo,
+        COALESCE(SUM(CASE WHEN status IN ('active', 'redeeming') THEN
+          COALESCE((SELECT s.unit_charge_kobo * MAX(s.max_redemptions - (SELECT COUNT(*) FROM gift_redemptions r WHERE r.gift_id = gifts.id AND r.status IN ('claiming', 'done')), 0)
+                      FROM gift_shared s WHERE s.gift_id = gifts.id), amount_kobo)
+        ELSE 0 END), 0) AS held_kobo,
         COUNT(CASE WHEN status = 'active' THEN 1 END) AS active_count,
         COUNT(CASE WHEN status = 'redeemed' THEN 1 END) AS redeemed_count,
         COUNT(CASE WHEN status = 'expired' THEN 1 END) AS expired_count,
@@ -1460,7 +1788,13 @@ export async function adminExtendGiftExpiry(giftId: string, adminUserId: string,
 }
 
 // ── Public config for the create UI ─────────────────────────────────────────
-export async function getGiftConfig(nativeDB?: any) {
+export async function getGiftConfig(nativeDB?: any, tier: "retail" | "reseller" = "retail") {
+  const sharedMaxRecipients = await getSettingNumber(
+    tier === "reseller" ? "gift_shared_max_recipients_reseller" : "gift_shared_max_recipients_retail",
+    tier === "reseller" ? 100 : 20,
+    nativeDB,
+  )
+  const sharedEnabled = await isFeatureEnabled("service_gift_shared", nativeDB)
   const [airtimeMin, airtimeMax, expiryDays] = await Promise.all([
     getSettingNumber("gift_airtime_min_kobo", 50000, nativeDB),
     getSettingNumber("gift_airtime_max_kobo", 50000000, nativeDB),
@@ -1472,6 +1806,8 @@ export async function getGiftConfig(nativeDB?: any) {
     airtimeMinKobo: airtimeMin,
     airtimeMaxKobo: airtimeMax,
     expiryDays,
+    sharedEnabled,
+    sharedMaxRecipients,
     enabled,
     masterEnabled: enabled.airtime || enabled.data || enabled.wallet_fund || enabled.cable || enabled.electricity || enabled.exam_pin,
   }

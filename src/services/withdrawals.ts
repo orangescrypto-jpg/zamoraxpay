@@ -209,6 +209,26 @@ export const FUNDED_WITHDRAWAL_REFERENCE_PREFIX = "ZPWD-"
 // Keys the funded-pool exclusion and the ambassador-pool exclusion.
 const FOREIGN_POOL_DEBIT_TYPES: WalletTransactionType[] = ["ambassador_payout", "a2c_credit", "rewards_withdrawal"]
 
+// NON-FUNDED CREDIT TYPES - ledger credits that must never count toward the
+// funded-deposit pool. deriveFundedPool() counts ONLY 'funding' credits, so
+// everything not in that single allowed type is excluded by construction;
+// this list documents the deliberate exclusions that matter for money
+// entering the wallet from other users or products:
+//   - 'wallet_transfer_in' : money RECEIVED from another user's
+//     wallet-to-wallet transfer (see src/services/walletTransfer.ts).
+//     Spend-only: it can pay for any service, but it is never withdrawable
+//     and never re-sendable (sending is gated on the funded pool, so
+//     received money cannot loop back out as a transfer or a withdrawal).
+//   - 'gift_redeem'        : value received by redeeming a gift code (see
+//     src/services/gifts.ts). Spend-only for the same anti-laundering
+//     reason: gifts must never become a withdrawal laundering route.
+// The funded pool's debits DO include 'wallet_transfer_out' and
+// 'gift_create' (they are not foreign-pool debits) - sending a transfer or
+// creating a gift spends real funded money first, which is exactly what
+// keeps both features inside the funded pool.
+const NON_FUNDED_CREDIT_TYPES: WalletTransactionType[] = ["wallet_transfer_in", "gift_redeem"]
+export { NON_FUNDED_CREDIT_TYPES }
+
 export interface PoolLedgerTotals {
   balanceKobo: number
   /** Completed credits grouped by ledger type (live rows only). */

@@ -55,6 +55,10 @@ import { sendPurchaseReceiptEmail } from "@/src/services/email"
 import { d1Query } from "@/lib/d1"
 import { verifyCronAuth } from "@/src/services/cronAuth"
 import { runInChunks } from "@/lib/concurrency"
+// GIFT ORDERS: redemption orders are PREPAID by the gift's creator. When one
+// fails, the redeemer's wallet must NOT be refunded (they never paid) - the
+// gift reopens instead, and no rewards are paid on it (gifts earn none).
+import { isGiftOrder, reopenGiftForFailedOrder } from "@/src/services/gifts"
 
 // Side-effect chain is the expensive half (~6-10 subrequests/order):
 // 4 orders ≈ ≤40 subrequests, inside the Free plan cap.
@@ -101,13 +105,23 @@ async function resolvePhase(): Promise<NextResponse> {
     const orderId = row.order_id as string
     const status = row.status as "success" | "failed"
     try {
+      // GIFT CHECK FIRST: a gift redemption order is prepaid by the
+      // creator. A failed one reopens the gift (somebody can claim it
+      // again, or the creator can cancel for a refund of their own money)
+      // and the redeemer's wallet is never touched - they paid nothing.
+      const giftOrder = await isGiftOrder(orderId)
+      if (giftOrder && status === "failed") {
+        await reopenGiftForFailedOrder(orderId, row.message ?? "provider reported failure")
+      }
+
       // REFUND FIRST, THEN FLIP STATUS - same contract as the old
       // single-pass version. The refund is idempotent (ZPREF-<orderId>
       // is unique in the wallet ledger), the status flip is not
       // retryable: once an order leaves 'pending' this phase never
       // sees it again, so a failed refund before the flip is the only
-      // safe order.
-      if (status === "failed") {
+      // safe order. Gift orders skip the refund entirely: the prepaid
+      // money belongs to the creator, not the redeemer in user_id.
+      if (status === "failed" && !giftOrder) {
         await refundWallet({
           userId: row.user_id as string,
           amountKobo: row.amount_kobo as number,
@@ -146,18 +160,23 @@ async function resolvePhase(): Promise<NextResponse> {
       if (status !== "failed") {
         // Genuinely confirmed successful - award cashback/referral,
         // same as the synchronous path in purchaseFlow.ts does for an
-        // immediately-successful order.
-        await awardCashbackForOrder({
-          userId: row.user_id as string,
-          orderId,
-          purchaseAmountKobo: row.amount_kobo as number,
-        })
-        await maybeAwardReferralBonus(row.user_id as string).catch((err) =>
-          console.error("[reconcile-pending-orders] Referral bonus award failed:", err),
-        )
-        await maybeAwardAmbassadorCommission(row.user_id as string, orderId, row.amount_kobo as number).catch((err) =>
-          console.error("[reconcile-pending-orders] Ambassador commission award failed:", err),
-        )
+        // immediately-successful order. Gift orders are skipped: gifts
+        // never earn cashback, referral or ambassador rewards (the
+        // creation counted as the purchase, and a redemption must not
+        // pay a second round of rewards on the same value).
+        if (!giftOrder) {
+          await awardCashbackForOrder({
+            userId: row.user_id as string,
+            orderId,
+            purchaseAmountKobo: row.amount_kobo as number,
+          })
+          await maybeAwardReferralBonus(row.user_id as string).catch((err) =>
+            console.error("[reconcile-pending-orders] Referral bonus award failed:", err),
+          )
+          await maybeAwardAmbassadorCommission(row.user_id as string, orderId, row.amount_kobo as number).catch((err) =>
+            console.error("[reconcile-pending-orders] Ambassador commission award failed:", err),
+          )
+        }
       }
 
       const userResult = await d1Query("SELECT email FROM users WHERE id = ?", [row.user_id])

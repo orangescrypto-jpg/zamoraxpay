@@ -28,6 +28,10 @@ const WALLET_TYPE_LABELS: Record<string, string> = {
   a2c_credit: "Airtime-to-Cash", rewards_withdrawal: "Rewards Withdrawal",
   // Savings Vault (retention feature): moving money between the main wallet and a vault.
   savings_lock: "Vault Deposit", savings_unlock: "Vault Withdrawal",
+  // Wallet-to-wallet transfers: sending and receiving money between accounts.
+  wallet_transfer_out: "Transfer Sent", wallet_transfer_in: "Transfer Received",
+  // Gift Services: creating, refunding and receiving gift value.
+  gift_create: "Gift Created", gift_refund: "Gift Refund", gift_redeem: "Gift Received",
 }
 
 const REPEAT_PATHS: Record<string, string> = {

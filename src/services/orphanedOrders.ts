@@ -50,6 +50,10 @@ import { refundWallet } from "@/src/services/wallet"
 import { awardCashbackForOrder } from "@/src/services/cashback"
 import { maybeAwardReferralBonus } from "@/src/services/referral"
 import { maybeAwardAmbassadorCommission } from "@/src/services/ambassador"
+// GIFT ORDERS: redemption orders are prepaid by the gift's creator. A failed
+// orphan reopens the gift (redeemer never paid, so never refunded) and gift
+// orders never earn cashback/referral/ambassador rewards.
+import { isGiftOrder, reopenGiftForFailedOrder } from "@/src/services/gifts"
 
 // An order younger than this may simply still be mid-flight in a live
 // request. Never touch it — that would race the purchase that owns it.
@@ -191,17 +195,20 @@ export async function recoverOrphanedOrder(order: any, nativeDB?: any): Promise<
           nativeDB,
         )
         await resolvePendingOrder(order.id, { status: "success", deliveredData: status.deliveredData }, nativeDB)
-        await awardCashbackForOrder({
-          userId: order.user_id,
-          orderId: order.id,
-          purchaseAmountKobo: order.amount_kobo,
-        }).catch((err) => console.error("[orphanedOrders] cashback failed:", order.id, err))
-        await maybeAwardReferralBonus(order.user_id).catch((err) =>
-          console.error("[orphanedOrders] referral failed:", order.id, err),
-        )
-        await maybeAwardAmbassadorCommission(order.user_id, order.id, order.amount_kobo).catch((err) =>
-          console.error("[orphanedOrders] ambassador commission failed:", order.id, err),
-        )
+        // Gift orders never earn cashback/referral/ambassador rewards.
+        if (!(await isGiftOrder(order.id, nativeDB))) {
+          await awardCashbackForOrder({
+            userId: order.user_id,
+            orderId: order.id,
+            purchaseAmountKobo: order.amount_kobo,
+          }).catch((err) => console.error("[orphanedOrders] cashback failed:", order.id, err))
+          await maybeAwardReferralBonus(order.user_id).catch((err) =>
+            console.error("[orphanedOrders] referral failed:", order.id, err),
+          )
+          await maybeAwardAmbassadorCommission(order.user_id, order.id, order.amount_kobo).catch((err) =>
+            console.error("[orphanedOrders] ambassador commission failed:", order.id, err),
+          )
+        }
         return {
           orderId: order.id,
           outcome: "resolved_success",
@@ -223,6 +230,20 @@ export async function recoverOrphanedOrder(order: any, nativeDB?: any): Promise<
     // unanimous "failed" from the ones we could ask is not proof — those
     // orders always go to an admin instead of being auto-refunded.
     if (anyAnswered && sawDefiniteFailureFromEvery && !logWasEmpty) {
+      // GIFT ORDERS: prepaid by the creator - reopen the gift instead of
+      // refunding the redeemer's wallet (they never paid anything).
+      if (await reopenGiftForFailedOrder(order.id, "provider confirmed failure (orphan recovery)", nativeDB)) {
+        await resolvePendingOrder(
+          order.id,
+          { status: "failed", failureReason: "Provider confirmed this order was not delivered. The gift has been reopened and can be redeemed again." },
+          nativeDB,
+        )
+        return {
+          orderId: order.id,
+          outcome: "resolved_failed_refunded",
+          detail: "Every attempted provider confirmed failure; gift reopened (no wallet refund - prepaid gift).",
+        }
+      }
       // Refund first, then flip status (see the note above).
       await refundOrphan(order, nativeDB)
       await resolvePendingOrder(

@@ -78,6 +78,29 @@ const GROUPS: { title: string; keys: string[] }[] = [
     title: "Daily Streak",
     keys: ["daily_streak_enabled", "daily_streak_grace_days_per_week"],
   },
+  {
+    title: "Gift Services",
+    keys: [
+      "gift_airtime_min_kobo",
+      "gift_airtime_max_kobo",
+      "gift_expiry_days",
+      "gift_daily_create_limit_retail",
+      "gift_daily_create_limit_reseller",
+      "gift_new_account_daily_redeem_limit",
+      "gift_bulk_max_quantity_retail",
+      "gift_bulk_max_quantity_reseller",
+    ],
+  },
+  {
+    title: "Wallet Transfers",
+    keys: [
+      "transfer_min_amount_kobo",
+      "transfer_max_amount_kobo",
+      "transfer_daily_limit_kobo",
+      "transfer_fee_kobo",
+      "transfer_new_account_cooldown_hours",
+    ],
+  },
 ]
 
 interface StreakTier {
@@ -430,7 +453,7 @@ function StreakTiersSection() {
                   <div className="text-sm text-secondary-text">
                     <span className="font-medium">
                       Day {tier.dayFrom}
-                      {tier.dayTo === null ? "+" : `–${tier.dayTo}`}
+                      {tier.dayTo === null ? "+" : ` to ${tier.dayTo}`}
                     </span>
                     <span className="ml-2 text-muted-foreground">
                       ₦{(tier.baseAmountKobo / 100).toFixed(2)} base

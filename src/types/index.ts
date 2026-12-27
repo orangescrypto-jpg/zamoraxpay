@@ -69,6 +69,23 @@ export type WalletTransactionType =
   // REWARDS_POOL_CREDIT_TYPES - see src/services/savingsVault.ts).
   | "savings_lock"
   | "savings_unlock"
+  // WALLET-TO-WALLET TRANSFERS (see src/services/walletTransfer.ts). Two
+  // distinct types (not one + a direction field) so the funded-pool sum in
+  // withdrawals.ts can unambiguously exclude 'wallet_transfer_in' credits the
+  // same way ambassador/a2c/rewards debits are excluded: received transfer
+  // money is spend-only, never withdrawable. 'wallet_transfer_out' is an
+  // ordinary funded-pool debit - only funded money can be sent.
+  | "wallet_transfer_out"
+  | "wallet_transfer_in"
+  // GIFT SERVICES (see src/services/gifts.ts). 'gift_create' is the creator's
+  // upfront debit (an ordinary funded-pool debit). 'gift_refund' credits the
+  // creator back on cancel/expiry and 'gift_redeem' credits a wallet-fund
+  // gift to the redeemer - both are SPEND-ONLY: neither is a 'funding'
+  // credit, so cancelling or receiving gifts can never mint withdrawable
+  // balance (anti-laundering, documented in withdrawals.ts).
+  | "gift_create"
+  | "gift_refund"
+  | "gift_redeem"
 
 export interface WalletTransaction {
   id: string

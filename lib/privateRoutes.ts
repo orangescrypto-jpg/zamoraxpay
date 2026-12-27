@@ -24,6 +24,10 @@ export const PROTECTED_PREFIXES = [
   "/ambassador",
   "/daily-streak",
   "/cashback",
+  // GIFT SERVICES hub and creation (logged-in only). /gift/redeem is
+  // deliberately NOT here: the redeem page itself handles the logged-out
+  // state with a Log in / Sign up prompt that keeps the code.
+  "/gifts",
 ]
 
 export const ADMIN_PREFIX = "/admin"

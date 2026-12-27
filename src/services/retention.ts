@@ -59,6 +59,9 @@ export type RetentionJobKey =
   | "ambassador_payouts_closed"
   | "withdrawals_closed"
   | "signup_fraud_signals"
+  | "gift_attempts"
+  | "gifts_closed"
+  | "wallet_transfers_closed"
 
 export interface RetentionJobDef {
   key: RetentionJobKey
@@ -133,6 +136,16 @@ export const RETENTION_JOBS: RetentionJobDef[] = [
   { key: "ambassador_payouts_closed", label: "Ambassador: cancelled/rejected cash-out requests", settingKey: "retention_ambassador_payouts_closed_days", defaultDays: 180, minDays: 30, action: "delete", keeps: "Only withdrawals rows that are an ambassador payout (ZPAMBWD- ledger tag) AND already closed out (status 'cancelled' or 'rejected') are deleted. Pending, approved and paid rows are never touched. The money was already credited back to the wallet when it cancelled or was rejected - this only clears the old request row itself; nothing here touches the wallet ledger or the commission/tier totals the dashboard reads." },
   { key: "withdrawals_closed", label: "Withdrawal requests: closed out (every pool)", settingKey: "retention_withdrawals_days", defaultDays: 180, minDays: 90, action: "delete", keeps: "Withdrawals rows of EVERY pool (funded refunds, ambassador payouts, A2C and rewards withdrawals) whose status is terminal ('paid', 'rejected', 'failed' or 'cancelled') and past the window are deleted; these are financial audit records, so the window defaults long and never goes below 90 days. Pending and approved rows are NEVER touched, whatever their age - they are unresolved money. No rollup is needed first: after the 2026-12 pool consolidation every pool balance is computed from the wallet ledger (wallet_transactions + its rollups), and nothing reads the withdrawals table for money math, so deleting old request rows cannot move a balance." },
   { key: "signup_fraud_signals", label: "Signup IP / device fingerprint", settingKey: "retention_signup_fraud_signals_days", defaultDays: 90, minDays: 30, action: "blank", keeps: "Only the signup_ip and signup_device_hash columns are cleared - the user account, wallet, and everything else about them stays untouched. This is a duplicate-signup-bonus signal (see app/api/auth/signup/route.ts), not an audit trail, so it does not need to be kept long." },
+  // ── Gift Services (tables live in migrations/2026-12-gifts.sql) ──
+  // Rate-limit + audit rows only: nothing computes money from them, so the
+  // window can be short. The code-check lockout reads the last 10 minutes.
+  { key: "gift_attempts", label: "Gift check / redeem attempt logs", settingKey: "retention_gift_attempts_days", defaultDays: 60, minDays: 7, action: "delete", keeps: "Pure rate-limit and audit rows - wallet balances and gift statuses never read this table, so deleting old rows cannot move money or unlock a code." },
+  // Cancelled/expired gifts whose money has already been refunded, plus
+  // their empty batch shells. Redeemed gifts are a customer's history and
+  // active/pending_payment/redeeming gifts are live money - never touched.
+  { key: "gifts_closed", label: "Gift codes: cancelled/expired (already refunded)", settingKey: "retention_gifts_closed_days", defaultDays: 365, minDays: 90, action: "delete", keeps: "Only gifts whose status is 'cancelled' or 'expired' past the window are deleted - their creator was already refunded in full. Active, redeeming, redeemed and pending gifts are NEVER touched. A batch shell is deleted only when it has no remaining gift rows. All money math lives in the wallet ledger, so nothing here can move a balance." },
+  // ── Wallet-to-wallet transfers (migrations/2026-13-wallet-transfers.sql) ──
+  { key: "wallet_transfers_closed", label: "Wallet transfers: closed out", settingKey: "retention_wallet_transfers_days", defaultDays: 180, minDays: 90, action: "delete", keeps: "Completed or reversed transfer records past the window are deleted. They are audit copies only: both ledger legs live in wallet_transactions (and its retention rollups), and the reversal path re-reads this table before acting, so a deleted row can never be re-reversed or re-paid. A transfer younger than the window is never touched." },
 ]
 
 export function getJobDef(key: string): RetentionJobDef | undefined {
@@ -335,6 +348,57 @@ async function jobSignupFraudSignals(ctx: RunContext, days: number): Promise<Job
     [cutoffSql(days, ctx.now)],
   )
   return result("signup_fraud_signals", r.updated, r.finished, "Signup IP / device fingerprint cleared")
+}
+
+// ── Gift Services jobs (tables in migrations/2026-12-gifts.sql) ─────────────
+
+// Gift check/redeem attempt logs: pure rate-limit/audit rows. Deleting old
+// ones cannot move money or change a gift's status - the expiry sweep and
+// the code-check lockout only read very recent rows.
+async function jobGiftAttempts(ctx: RunContext, days: number): Promise<JobResult> {
+  const r = await deleteInBatches(ctx, "gift_attempts", "id", "created_at < ?", [cutoffSql(days, ctx.now)])
+  return result("gift_attempts", r.deleted, r.finished, "Old gift attempt logs deleted")
+}
+
+// Cancelled/expired gifts whose creator was already refunded, plus batch
+// shells with no rows left. Live money (active/redeeming/pending_payment)
+// and the customer history (redeemed) are never touched, and all money
+// math lives in the wallet ledger - deleting these rows cannot move a
+// balance or make a code redeemable again (the code_hash goes with it).
+async function jobGiftsClosed(ctx: RunContext, days: number): Promise<JobResult> {
+  const r = await deleteInBatches(
+    ctx,
+    "gifts",
+    "id",
+    "status IN ('cancelled', 'expired') AND COALESCE(refunded_at, cancelled_at, updated_at, created_at) < ?",
+    [cutoffSql(days, ctx.now)],
+  )
+  // Batch shells whose last gift row is gone (gift_batches has no FK ON
+  // DELETE, so shells would otherwise pile up forever).
+  const r2 = await deleteInBatches(
+    ctx,
+    "gift_batches",
+    "id",
+    "created_at < ? AND NOT EXISTS (SELECT 1 FROM gifts g WHERE g.batch_id = gift_batches.id)",
+    [cutoffSql(days, ctx.now)],
+  )
+  return result("gifts_closed", r.deleted + r2.deleted, r.finished && r2.finished, "Refunded/expired gift codes and empty batch shells deleted")
+}
+
+// Closed wallet transfers: audit copies only. Both ledger legs live in
+// wallet_transactions (with their retention rollups), the reversal path
+// 404s on a missing row rather than half-applying, and its ledger
+// references are UNIQUE and replay-safe - so an old row can never be
+// re-reversed into a second refund.
+async function jobWalletTransfersClosed(ctx: RunContext, days: number): Promise<JobResult> {
+  const r = await deleteInBatches(
+    ctx,
+    "wallet_transfers",
+    "id",
+    "status IN ('completed', 'reversed') AND COALESCE(reversed_at, created_at) < ?",
+    [cutoffSql(days, ctx.now)],
+  )
+  return result("wallet_transfers_closed", r.deleted, r.finished, "Closed wallet transfer records deleted")
 }
 
 async function jobDeleteWebhook(ctx: RunContext, key: RetentionJobKey, table: "payment_webhook_events" | "vtu_webhook_events", days: number): Promise<JobResult> {
@@ -1059,6 +1123,9 @@ async function dispatch(job: RetentionJobDef, ctx: RunContext, days: number): Pr
     case "ambassador_payouts_closed": return jobAmbassadorPayoutsClosed(ctx, days)
     case "withdrawals_closed": return jobWithdrawalsClosed(ctx, days)
     case "signup_fraud_signals": return jobSignupFraudSignals(ctx, days)
+    case "gift_attempts": return jobGiftAttempts(ctx, days)
+    case "gifts_closed": return jobGiftsClosed(ctx, days)
+    case "wallet_transfers_closed": return jobWalletTransfersClosed(ctx, days)
   }
 }
 
@@ -1176,6 +1243,9 @@ const PREVIEW_SQL: Record<RetentionJobKey, { sql: string; table: string }> = {
     table: "users",
     sql: "SELECT COUNT(*) AS n FROM users WHERE created_at < ? AND (signup_ip IS NOT NULL OR signup_device_hash IS NOT NULL)",
   },
+  gift_attempts: { table: "gift_attempts", sql: "SELECT COUNT(*) AS n FROM gift_attempts WHERE created_at < ?" },
+  gifts_closed: { table: "gifts", sql: "SELECT COUNT(*) AS n FROM gifts WHERE status IN ('cancelled', 'expired') AND COALESCE(refunded_at, cancelled_at, updated_at, created_at) < ?" },
+  wallet_transfers_closed: { table: "wallet_transfers", sql: "SELECT COUNT(*) AS n FROM wallet_transfers WHERE status IN ('completed', 'reversed') AND COALESCE(reversed_at, created_at) < ?" },
 }
 
 export interface JobStatus {

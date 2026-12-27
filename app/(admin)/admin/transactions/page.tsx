@@ -52,6 +52,14 @@ function walletBadge(status: string) {
 export default function AdminTransactionsPage() {
   const [tab, setTab] = useState<"orders" | "wallet">("orders")
   const [statusFilter, setStatusFilter] = useState<string>("")
+  // Wallet Ledger tab additions: ledger TYPE filter, search-by-user and
+  // real pagination (this tab used to only filter by status and stop at a
+  // hardcoded 100 rows, which is why it felt broken).
+  const [txTypeFilter, setTxTypeFilter] = useState<string>("")
+  const [search, setSearch] = useState<string>("")
+  const [offset, setOffset] = useState(0)
+  const [hasMore, setHasMore] = useState(false)
+  const PAGE_SIZE = 50
   const [sortBy, setSortBy] = useState<"date" | "amount" | "status">("date")
   const [sortDirection, setSortDirection] = useState<"desc" | "asc">("desc")
   const [sortPreferencesReady, setSortPreferencesReady] = useState(false)
@@ -59,6 +67,13 @@ export default function AdminTransactionsPage() {
   const [loading, setLoading] = useState(true)
   const [expandedId, setExpandedId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+
+  const TX_TYPES = [
+    "", "funding", "purchase", "refund", "cashback", "referral_bonus", "reseller_upgrade", "admin_adjustment",
+    "signup_bonus", "weekend_bonus", "daily_streak", "deposit_bonus", "spin_reward", "korapay_charge",
+    "ambassador_commission", "ambassador_tier_bonus", "ambassador_payout", "a2c_credit", "rewards_withdrawal",
+    "savings_lock", "savings_unlock", "wallet_transfer_out", "wallet_transfer_in", "gift_create", "gift_refund", "gift_redeem",
+  ]
 
   useEffect(() => {
     try {
@@ -80,16 +95,20 @@ export default function AdminTransactionsPage() {
     return { Authorization: `Bearer ${session?.access_token}` }
   }
 
-  async function load() {
+  async function load(nextOffset = 0) {
     setLoading(true)
     setError(null)
     try {
       const headers = await getAuthHeader()
-      const params = new URLSearchParams({ type: tab })
+      const params = new URLSearchParams({ type: tab, limit: String(PAGE_SIZE), offset: String(nextOffset) })
       if (statusFilter) params.set("status", statusFilter)
+      if (tab === "wallet" && txTypeFilter) params.set("txType", txTypeFilter)
+      if (search.trim()) params.set("search", search.trim())
       const res = await fetch(`/api/admin/transactions?${params}`, { headers })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(data.error ?? data.message ?? "Could not load transactions.")
+      setHasMore(Boolean(data.hasMore))
+      setOffset(nextOffset)
       setRows(tab === "orders" ? data.orders ?? [] : data.transactions ?? [])
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not load transactions.")
@@ -100,9 +119,9 @@ export default function AdminTransactionsPage() {
   }
 
   useEffect(() => {
-    load()
+    load(0)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab, statusFilter])
+  }, [tab, statusFilter, txTypeFilter, search])
 
   const sortedRows = [...rows].sort((a, b) => {
     let comparison = 0
@@ -120,18 +139,37 @@ export default function AdminTransactionsPage() {
       <div className="mb-4 flex flex-wrap items-center gap-3">
         <div className="flex gap-1 rounded-lg bg-muted p-1">
           <button
-            onClick={() => { setTab("orders"); setStatusFilter(""); setExpandedId(null) }}
+            onClick={() => { setTab("orders"); setStatusFilter(""); setTxTypeFilter(""); setSearch(""); setOffset(0); setExpandedId(null) }}
             className={cn("whitespace-nowrap rounded-md px-3 py-1.5 text-sm font-medium", tab === "orders" ? "bg-white shadow-sm" : "text-muted-foreground")}
           >
             VTU Orders
           </button>
           <button
-            onClick={() => { setTab("wallet"); setStatusFilter(""); setExpandedId(null) }}
+            onClick={() => { setTab("wallet"); setStatusFilter(""); setTxTypeFilter(""); setSearch(""); setOffset(0); setExpandedId(null) }}
             className={cn("whitespace-nowrap rounded-md px-3 py-1.5 text-sm font-medium", tab === "wallet" ? "bg-white shadow-sm" : "text-muted-foreground")}
           >
             Wallet Ledger
           </button>
         </div>
+
+        <input
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="Search by phone, user id or recipient"
+          className="min-w-[200px] flex-1 rounded-md border border-border bg-white px-3 py-1.5 text-sm"
+        />
+
+        {tab === "wallet" && (
+          <select
+            value={txTypeFilter}
+            onChange={(e) => setTxTypeFilter(e.target.value)}
+            className="rounded-md border border-border bg-white px-3 py-1.5 text-sm"
+          >
+            {TX_TYPES.map((t) => (
+              <option key={t} value={t}>{t ? t.replace(/_/g, " ") : "All types"}</option>
+            ))}
+          </select>
+        )}
 
         <select
           value={statusFilter}
@@ -165,7 +203,7 @@ export default function AdminTransactionsPage() {
         <button type="button" onClick={() => setSortDirection((direction) => direction === "desc" ? "asc" : "desc")} aria-label={`Sort ${sortDirection === "desc" ? "ascending" : "descending"}`} className="rounded-md border border-border bg-white px-3 py-1.5 text-sm font-medium text-secondary hover:border-primary hover:text-primary">{sortDirection === "desc" ? "Newest / highest" : "Oldest / lowest"}</button>
       </div>
 
-      {error && <div role="alert" className="mb-4 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{error} <button type="button" onClick={load} className="ml-2 font-semibold underline">Try again</button></div>}
+      {error && <div role="alert" className="mb-4 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{error} <button type="button" onClick={() => load(offset)} className="ml-2 font-semibold underline">Try again</button></div>}
 
       {loading ? (
         <div className="space-y-3" aria-label="Loading transactions">{[1, 2, 3].map((item) => <div key={item} className="h-16 animate-pulse rounded-lg bg-muted" />)}</div>
@@ -343,6 +381,21 @@ export default function AdminTransactionsPage() {
             </table>
           </div>
         </>
+      )}
+
+      {(hasMore || offset > 0) && !loading && (
+        <div className="mt-4 flex justify-center gap-2">
+          {offset > 0 && (
+            <button type="button" onClick={() => load(Math.max(0, offset - PAGE_SIZE))} className="rounded-md border border-border px-3 py-1.5 text-sm font-medium">
+              Newer
+            </button>
+          )}
+          {hasMore && (
+            <button type="button" onClick={() => load(offset + PAGE_SIZE)} className="rounded-md border border-border px-3 py-1.5 text-sm font-medium">
+              Older
+            </button>
+          )}
+        </div>
       )}
     </div>
   )

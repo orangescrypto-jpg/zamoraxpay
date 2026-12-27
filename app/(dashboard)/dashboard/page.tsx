@@ -30,6 +30,7 @@ import {
   ArrowUp,
   ArrowDown,
   PiggyBank,
+  HeartHandshake,
   type LucideIcon,
   Eye,
   EyeOff,
@@ -153,6 +154,10 @@ const QUICK_LINKS: {
   // RETENTION FEATURE — savings vault quick action. Remove this entry,
   // /savings and src/services/savingsVault.ts to remove the feature.
   { href: "/savings", label: "Vault", icon: PiggyBank, category: "money", tileClass: "from-teal-500 to-emerald-700 text-white" },
+  // GIFT SERVICES - the hub at /gifts (create, redeem, my gifts).
+  { href: "/gifts", label: "Gift Services", icon: HeartHandshake, category: "money", tileClass: "from-rose-500 to-pink-700 text-white" },
+  // WALLET-TO-WALLET TRANSFERS - send money by phone number.
+  { href: "/dashboard/transfer", label: "Send Money", icon: Banknote, category: "money", tileClass: "from-sky-500 to-indigo-700 text-white" },
   { href: "/play", label: "Play & Earn", icon: PartyPopper, category: "money", tileClass: "from-fuchsia-500 to-pink-700 text-white" },
   { href: "/dashboard/services/airtime", label: "Airtime", icon: Smartphone, category: "spend", tileClass: "from-blue-100 to-blue-200 text-blue-700 dark:from-blue-950/60 dark:to-blue-900/60 dark:text-blue-300" },
   { href: "/dashboard/services/data", label: "Data", icon: Wifi, category: "spend", tileClass: "from-violet-100 to-violet-200 text-violet-700 dark:from-violet-950/60 dark:to-violet-900/60 dark:text-violet-300" },
@@ -201,6 +206,13 @@ const WALLET_LABELS: Record<string, string> = {
   // RETENTION FEATURE — savings vault ledger labels.
   savings_lock: "Vault deposit",
   savings_unlock: "Vault withdrawal",
+  // WALLET-TO-WALLET TRANSFERS ledger labels.
+  wallet_transfer_out: "Transfer sent",
+  wallet_transfer_in: "Transfer received",
+  // GIFT SERVICES ledger labels.
+  gift_create: "Gift created",
+  gift_refund: "Gift refund",
+  gift_redeem: "Gift received",
 }
 
 export default function DashboardPage() {

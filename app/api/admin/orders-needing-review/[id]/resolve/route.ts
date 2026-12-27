@@ -15,6 +15,10 @@ import { refundWallet } from "@/src/services/wallet"
 import { awardCashbackForOrder } from "@/src/services/cashback"
 import { maybeAwardReferralBonus } from "@/src/services/referral"
 import { maybeAwardAmbassadorCommission } from "@/src/services/ambassador"
+// GIFT ORDERS: redemption orders are prepaid by the gift's creator. The
+// failed_refund outcome reopens the gift instead of refunding the redeemer,
+// and gift orders never earn rewards.
+import { isGiftOrder, reopenGiftForFailedOrder } from "@/src/services/gifts"
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const auth = await requireAdmin(req)
@@ -42,26 +46,40 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     if (outcome === "delivered") {
       // Admin confirmed on the provider's dashboard that this was
       // actually delivered — mark success, no refund, award the
-      // rewards the customer would have gotten normally.
+      // rewards the customer would have gotten normally (gift orders
+      // never earn rewards).
       await resolvePendingOrder(id, {
         status: "success",
         failureReason: `Manually confirmed delivered by admin${note ? `: ${note}` : ""}`,
       })
-      await awardCashbackForOrder({
-        userId: order.user_id,
-        orderId: id,
-        purchaseAmountKobo: order.amount_kobo,
-      }).catch((err) => console.error("[orders-needing-review] cashback failed:", id, err))
-      await maybeAwardReferralBonus(order.user_id).catch((err) =>
-        console.error("[orders-needing-review] referral failed:", id, err),
-      )
-      await maybeAwardAmbassadorCommission(order.user_id, id, order.amount_kobo).catch((err) =>
-        console.error("[orders-needing-review] ambassador commission failed:", id, err),
-      )
+      if (!(await isGiftOrder(id))) {
+        await awardCashbackForOrder({
+          userId: order.user_id,
+          orderId: id,
+          purchaseAmountKobo: order.amount_kobo,
+        }).catch((err) => console.error("[orders-needing-review] cashback failed:", id, err))
+        await maybeAwardReferralBonus(order.user_id).catch((err) =>
+          console.error("[orders-needing-review] referral failed:", id, err),
+        )
+        await maybeAwardAmbassadorCommission(order.user_id, id, order.amount_kobo).catch((err) =>
+          console.error("[orders-needing-review] ambassador commission failed:", id, err),
+        )
+      }
       return NextResponse.json({ success: true, message: "Order marked delivered. No refund issued." })
     }
 
     if (outcome === "failed_refund") {
+      // GIFT ORDERS: prepaid by the creator. Reopen the gift so someone can
+      // redeem it again (or the creator can cancel for a refund of their
+      // own money). The redeemer's wallet is never refunded - they paid
+      // nothing for this order.
+      if (await reopenGiftForFailedOrder(id, `admin review: failed${note ? `: ${note}` : ""}`)) {
+        await resolvePendingOrder(id, {
+          status: "failed",
+          failureReason: `Manually confirmed not delivered by admin. Gift reopened, no wallet refund (prepaid gift)${note ? `: ${note}` : ""}`,
+        })
+        return NextResponse.json({ success: true, message: "Order marked failed. The gift has been reopened (no refund needed: the redeemer never paid)." })
+      }
       // Same reference format the automated recovery path uses
       // (ZPREF-<orderId>) — creditWallet's unique-reference guard makes
       // a double refund a no-op if this order was somehow already

@@ -149,7 +149,12 @@ export default function SignupPage() {
         // in. There is nothing else for this app to do here.
         setConfirmationNotice(true)
       } else {
-        router.push("/dashboard")
+        // Same redirect contract as the login page (e.g. a gift share link
+        // that asked the visitor to sign up first). Only app-relative paths
+        // are honored - never an off-site or protocol-relative target.
+        const requested = searchParams.get("redirect")
+        router.refresh()
+        router.push(requested && requested.startsWith("/") && !requested.startsWith("//") ? requested : "/dashboard")
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Signup failed")

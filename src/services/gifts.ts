@@ -105,12 +105,18 @@ async function sha256Hex(value: string): Promise<string> {
 
 // ── Encryption (creator-only code recovery) ─────────────────────────────────
 // AES-256-GCM via Web Crypto (works on Workers and Node 18+). Key material:
-// GIFT_CODE_KEY env var, falling back to SUPABASE_JWT_SECRET. Stored as
-// "iv.ciphertext" hex pairs. If no key material exists at all the encrypted
-// copy is simply NULL - lookup by hash still works, the creator just cannot
-// re-display that code from history.
+// GIFT_CODE_KEY env var if set (recommended - add it to .env.local, see
+// .env.local.example). SUPABASE_JWT_SECRET is NOT an env var this app
+// declares anywhere (only SUPABASE_SERVICE_ROLE_KEY and the public URL/anon
+// key are), so that fallback was dead on arrival for anyone who only set up
+// the documented vars - it's kept only in case an operator has set it
+// separately, and SUPABASE_SERVICE_ROLE_KEY is tried next since this app
+// always has it. Stored as "iv.ciphertext" hex pairs. If no key material
+// exists at all the encrypted copy is simply NULL - lookup by hash still
+// works, the creator just cannot re-display that code from history (this is
+// what "The code could not be recovered" means on the gifts page).
 function giftCodeKeyMaterial(): string | null {
-  const key = process.env.GIFT_CODE_KEY || process.env.SUPABASE_JWT_SECRET
+  const key = process.env.GIFT_CODE_KEY || process.env.SUPABASE_JWT_SECRET || process.env.SUPABASE_SERVICE_ROLE_KEY
   return key && key.length > 0 ? key : null
 }
 

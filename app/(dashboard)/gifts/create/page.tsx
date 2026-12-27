@@ -68,7 +68,8 @@ export default function CreateGiftPage() {
 
   const [step, setStep] = useState(1)
   const [type, setType] = useState<GiftType | null>(null)
-  const [config, setConfig] = useState<{ enabled: Record<string, boolean>; airtimeMinKobo: number; airtimeMaxKobo: number; expiryDays: number } | null>(null)
+  const [config, setConfig] = useState<{ enabled: Record<string, boolean>; airtimeMinKobo: number; airtimeMaxKobo: number; expiryDays: number; sharedEnabled?: boolean; sharedMaxRecipients?: number } | null>(null)
+  const [recipients, setRecipients] = useState(1)
   const [notice, setNotice] = useState<string | null>(null)
 
   // Details.
@@ -189,8 +190,14 @@ export default function CreateGiftPage() {
 
   const examUnitPrice = useMemo(() => examPlans.find((p) => p.planCode === pinType)?.priceKobo ?? null, [examPlans, pinType])
 
-  // The exact amount the wallet will be debited for this gift.
-  const chargeKobo = useMemo((): number | null => {
+  // Shared code: one code for several people. Electricity and exam PINs stay single.
+  const canShare = type === "airtime" || type === "data" || type === "wallet_fund" || type === "cable"
+  const sharedAllowed = canShare && config?.sharedEnabled !== false
+  const maxRecipients = config?.sharedMaxRecipients ?? 20
+  const peopleCount = sharedAllowed ? Math.max(1, Math.min(maxRecipients, recipients)) : 1
+
+  // The exact amount the wallet will be debited for ONE person.
+  const unitChargeKobo = useMemo((): number | null => {
     const amountKobo = Math.round(parseFloat(amount) * 100)
     switch (type) {
       case "airtime":
@@ -208,6 +215,9 @@ export default function CreateGiftPage() {
         return null
     }
   }, [type, amount, quote, plan, cablePlans, cablePlanCode, examUnitPrice, quantity])
+
+  // Total debited = per-person price x people.
+  const chargeKobo = unitChargeKobo != null ? unitChargeKobo * peopleCount : null
 
   const detailsValid = useMemo(() => {
     const amountKobo = Math.round(parseFloat(amount) * 100)
@@ -267,6 +277,7 @@ export default function CreateGiftPage() {
             null,
           quantity: type === "exam_pin" ? quantity : undefined,
           sharedMessage: sharedMessage.trim() || null,
+          recipients: peopleCount > 1 ? peopleCount : undefined,
         }),
       })
       const data = await res.json().catch(() => ({}))
@@ -318,6 +329,7 @@ export default function CreateGiftPage() {
     setCablePlanCode("")
     setPinType("result_checker")
     setQuantity(1)
+    setRecipients(1)
     setSharedMessage("")
     setPin("")
     setResult(null)
@@ -336,7 +348,7 @@ export default function CreateGiftPage() {
           <p className="text-3xl">🎁</p>
           <h1 className="mt-2 text-xl font-heading font-bold text-secondary-text">Gift created</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            {formatNaira(result.amountKobo)} was deducted from your wallet. The code expires on {String(result.expiresAt).slice(0, 10)} and unredeemed gifts refund to you automatically.
+            {formatNaira(result.amountKobo)} was deducted from your wallet. {peopleCount > 1 ? `This one code can be redeemed by ${peopleCount} people, once each. ` : ""}The code expires on {String(result.expiresAt).slice(0, 10)} and anything unredeemed refunds to you automatically.
           </p>
           <div className="mt-4 flex items-center justify-between gap-2 rounded-lg bg-white px-4 py-3 dark:bg-card">
             <span className="font-mono text-lg tracking-widest">{result.code}</span>
@@ -385,6 +397,12 @@ export default function CreateGiftPage() {
           ←
         </button>
         <h1 className="text-xl font-heading font-bold text-secondary-text">Create a Gift</h1>
+      </div>
+
+      {/* Two ways to give: one shared code (this page) or many separate codes (bulk). */}
+      <div className="mb-4 grid grid-cols-2 gap-1 rounded-lg bg-muted p-1 text-sm font-medium">
+        <span className="rounded-md bg-white py-2 text-center text-secondary-text shadow-sm dark:bg-card">Shared code</span>
+        <Link href="/gifts/bulk" className="rounded-md py-2 text-center text-muted-foreground">Bulk codes</Link>
       </div>
 
       {/* Progress: "Step 2 of 4" with a bar */}
@@ -547,6 +565,26 @@ export default function CreateGiftPage() {
             </>
           )}
 
+          {sharedAllowed && (
+            <div>
+              <label className="mb-1 block text-sm font-medium text-secondary-text">How many people can redeem this code?</label>
+              <div className="flex items-center gap-3">
+                <button type="button" onClick={() => setRecipients(Math.max(1, peopleCount - 1))} className="h-10 w-10 rounded-md border border-border text-lg">-</button>
+                <input
+                  inputMode="numeric"
+                  value={peopleCount}
+                  onChange={(e) => setRecipients(Math.max(1, Math.min(maxRecipients, parseInt(e.target.value.replace(/\D/g, ""), 10) || 1)))}
+                  className="w-20 rounded-md border border-border px-3 py-2 text-center text-sm"
+                />
+                <button type="button" onClick={() => setRecipients(Math.min(maxRecipients, peopleCount + 1))} className="h-10 w-10 rounded-md border border-border text-lg">+</button>
+              </div>
+              <p className="mt-1 text-xs text-muted-foreground">
+                One code, {peopleCount} {peopleCount === 1 ? "person" : "people"}, each can redeem once (up to {maxRecipients}).
+                {unitChargeKobo != null && peopleCount > 1 ? ` ${formatNaira(unitChargeKobo)} x ${peopleCount} = ${formatNaira(unitChargeKobo * peopleCount)}.` : ""}
+              </p>
+            </div>
+          )}
+
           <div>
             <label className="mb-1 block text-sm font-medium text-secondary-text">Message (optional)</label>
             <input
@@ -583,6 +621,12 @@ export default function CreateGiftPage() {
                     type === "airtime" ? "Airtime" : "Wallet credit"}
                 </dd>
               </div>
+              {peopleCount > 1 && unitChargeKobo != null && (
+                <div className="flex justify-between">
+                  <dt className="text-muted-foreground">People x price each</dt>
+                  <dd className="font-medium">{peopleCount} x {formatNaira(unitChargeKobo)}</dd>
+                </div>
+              )}
               {(type === "airtime" || type === "electricity") && quote && (
                 <div className="flex justify-between">
                   <dt className="text-muted-foreground">Service fee</dt>
@@ -598,7 +642,7 @@ export default function CreateGiftPage() {
                 <dd className="font-medium">{balanceLoading ? "..." : formatNaira(balanceKobo)}</dd>
               </div>
               {config && chargeKobo != null && (
-                <p className="text-xs text-muted-foreground">If nobody redeems it within {config.expiryDays} days, the full {formatNaira(chargeKobo)} returns to your wallet automatically.</p>
+                <p className="text-xs text-muted-foreground">If it is not fully redeemed within {config.expiryDays} days, the unused part of the {formatNaira(chargeKobo)} returns to your wallet automatically.</p>
               )}
             </dl>
             {chargeKobo != null && balanceKobo > 0 && chargeKobo > balanceKobo && (

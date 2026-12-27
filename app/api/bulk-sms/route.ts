@@ -1,6 +1,6 @@
 // app/api/bulk-sms/route.ts
 import { NextRequest, NextResponse } from "next/server"
-import { requireAuth } from "@/lib/auth-server"
+import { requireAuth, requirePurchaser } from "@/lib/auth-server"
 import { sendBulkSms, listBulkSmsOrders, parseSmsRecipients, estimateUnits, segmentMessage } from "@/src/services/bulkSmsService"
 import { getContactBatch } from "@/src/services/contactBatches"
 import { getSettingNumber } from "@/src/services/siteSettings"
@@ -18,7 +18,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const auth = await requireAuth(req)
+  const auth = await requirePurchaser(req)
   if (!auth.ok) return auth.error
 
   try {

@@ -28,6 +28,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { createServerClient } from "@supabase/ssr"
 import { d1Query } from "@/lib/d1"
+import { isNumberBlocked } from "@/src/services/blockedNumbers"
 
 function buildSupabaseFromRequest(req: NextRequest) {
   return createServerClient(
@@ -261,6 +262,38 @@ export async function requireAuth(req: NextRequest, nativeDB?: unknown): Promise
   }
 
   return { ok: true, uid: user.id, role: null, error: null }
+}
+
+/**
+ * requireAuth + blocked-number gate. Use on every route that spends money
+ * or plays the spin. If the account's phone number is on the admin blocklist
+ * (/admin/blocked-numbers) the request is refused. Reads D1 fresh (no cache)
+ * so a block or unblock takes effect on the very next request. Fails open if
+ * the blocked_numbers table does not exist yet.
+ */
+export async function requirePurchaser(req: NextRequest, nativeDB?: unknown): Promise<AuthResult> {
+  const auth = await requireAuth(req, nativeDB)
+  if (!auth.ok) return auth
+
+  try {
+    const result = await d1Query("SELECT phone FROM users WHERE id = ? LIMIT 1", [auth.uid], nativeDB)
+    const phone = ((result as any)?.results ?? [])[0]?.phone
+    if (await isNumberBlocked(phone, nativeDB)) {
+      return {
+        ok: false,
+        uid: null,
+        role: null,
+        error: NextResponse.json(
+          { error: "Purchases are disabled on this account. Please contact support.", code: "number_blocked" },
+          { status: 403 },
+        ),
+      }
+    }
+  } catch {
+    // transient D1 error — fail open
+  }
+
+  return auth
 }
 
 /**

@@ -89,6 +89,8 @@ const GROUPS: { title: string; keys: string[] }[] = [
       "gift_new_account_daily_redeem_limit",
       "gift_bulk_max_quantity_retail",
       "gift_bulk_max_quantity_reseller",
+      "gift_shared_max_recipients_retail",
+      "gift_shared_max_recipients_reseller",
     ],
   },
   {

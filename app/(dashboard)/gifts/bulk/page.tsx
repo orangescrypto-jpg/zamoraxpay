@@ -176,7 +176,8 @@ export default function BulkGiftsPage() {
 
   const totalKobo = unitKobo != null ? unitKobo * quantity : null
   const maxQuantity = kind === "shared" ? sharedMax : 100
-  const detailsValid = unitKobo != null && quantity >= 2 && quantity <= maxQuantity
+  const minQuantity = kind === "shared" ? 1 : 2
+  const detailsValid = unitKobo != null && quantity >= minQuantity && quantity <= maxQuantity
 
   async function createShared(expectedTotalKobo?: number) {
     if (!detailsValid || creating) return
@@ -306,7 +307,7 @@ export default function BulkGiftsPage() {
           <p className="text-3xl">🎁</p>
           <h2 className="mt-2 text-xl font-heading font-bold text-secondary-text">Shared code created</h2>
           <p className="mt-1 text-sm text-muted-foreground">
-            {formatNaira(sharedResult.amountKobo)} was deducted. This one code can be redeemed by {quantity} people, once each. Anything unused refunds to you after {String(sharedResult.expiresAt).slice(0, 10)}.
+            {formatNaira(sharedResult.amountKobo)} was deducted. This one code can be redeemed by {quantity} {quantity === 1 ? "person" : "people"}, once each. Anything unused refunds to you after {String(sharedResult.expiresAt).slice(0, 10)}.
           </p>
           <div className="mt-4 flex items-center justify-between gap-2 rounded-lg bg-white px-4 py-3 dark:bg-card">
             <span className="font-mono text-lg tracking-widest">{sharedResult.code}</span>
@@ -418,12 +419,12 @@ export default function BulkGiftsPage() {
 
           <div>
             <label className="mb-1 block text-sm font-medium text-secondary-text">{kind === "shared" ? "How many people can redeem this code?" : "How many codes?"}</label>
-            <input type="number" min={2} max={maxQuantity} value={quantity}
-              onChange={(e) => setQuantity(Math.max(2, Math.min(maxQuantity, parseInt(e.target.value, 10) || 2)))}
+            <input type="number" min={minQuantity} max={maxQuantity} value={quantity}
+              onChange={(e) => setQuantity(Math.max(minQuantity, Math.min(maxQuantity, parseInt(e.target.value, 10) || minQuantity)))}
               className="w-full rounded-md border border-border px-3 py-2 text-sm" />
             <p className="mt-1 text-xs text-muted-foreground">
               {kind === "shared"
-                ? `Between 2 and ${maxQuantity}. You get one code. Each person can redeem it once.`
+                ? `Between 1 and ${maxQuantity}. You get one code. Each person can redeem it once.`
                 : "Between 2 and 100. The exact cap depends on your account tier."}
             </p>
           </div>

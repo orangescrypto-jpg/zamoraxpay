@@ -2,11 +2,11 @@
 // Top up an eSIM the user already owns. Same non-idempotency contract as
 // buy: one provider call, never retried, unknown outcome goes to needs_review.
 import { NextRequest, NextResponse } from "next/server"
-import { requireAuth } from "@/lib/auth-server"
+import { requirePurchaser } from "@/lib/auth-server"
 import { topupEsim } from "@/src/services/esimService"
 
 export async function POST(req: NextRequest) {
-  const auth = await requireAuth(req)
+  const auth = await requirePurchaser(req)
   if (!auth.ok) return auth.error
 
   try {

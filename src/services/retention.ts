@@ -61,6 +61,8 @@ export type RetentionJobKey =
   | "signup_fraud_signals"
   | "gift_attempts"
   | "gifts_closed"
+  | "gifts_redeemed"
+  | "gift_redemptions"
   | "wallet_transfers_closed"
 
 export interface RetentionJobDef {
@@ -144,6 +146,12 @@ export const RETENTION_JOBS: RetentionJobDef[] = [
   // their empty batch shells. Redeemed gifts are a customer's history and
   // active/pending_payment/redeeming gifts are live money - never touched.
   { key: "gifts_closed", label: "Gift codes: cancelled/expired (already refunded)", settingKey: "retention_gifts_closed_days", defaultDays: 365, minDays: 90, action: "delete", keeps: "Only gifts whose status is 'cancelled' or 'expired' past the window are deleted - their creator was already refunded in full. Active, redeeming, redeemed and pending gifts are NEVER touched. A batch shell is deleted only when it has no remaining gift rows. All money math lives in the wallet ledger, so nothing here can move a balance." },
+  // Fully redeemed gift codes (single, bulk and shared). A shared code only
+  // reaches 'redeemed' once every slot is delivered, so this never touches a
+  // code that still has people who can redeem it.
+  { key: "gifts_redeemed", label: "Gift codes: fully redeemed", settingKey: "retention_gifts_redeemed_days", defaultDays: 90, minDays: 30, action: "delete", keeps: "Only gifts whose status is 'redeemed' (single codes, bulk codes, and shared codes with every slot delivered) past the window are deleted, together with their shared-code settings row. The delivery receipt lives in the redeemer's order history and is not touched. Active, redeeming and pending gifts are NEVER touched. Money math lives in the wallet ledger, so nothing here can move a balance." },
+  // Per-person redemption rows of shared codes, once the gift itself is over.
+  { key: "gift_redemptions", label: "Shared gift redemption records", settingKey: "retention_gift_redemptions_days", defaultDays: 60, minDays: 7, action: "delete", keeps: "Only rows whose gift is fully redeemed, expired, cancelled or already deleted are removed. Rows still 'claiming' and rows of an active shared code are never touched, because they are what stops one account redeeming twice." },
   // ── Wallet-to-wallet transfers (migrations/2026-13-wallet-transfers.sql) ──
   { key: "wallet_transfers_closed", label: "Wallet transfers: closed out", settingKey: "retention_wallet_transfers_days", defaultDays: 180, minDays: 90, action: "delete", keeps: "Completed or reversed transfer records past the window are deleted. They are audit copies only: both ledger legs live in wallet_transactions (and its retention rollups), and the reversal path re-reads this table before acting, so a deleted row can never be re-reversed or re-paid. A transfer younger than the window is never touched." },
 ]
@@ -382,7 +390,43 @@ async function jobGiftsClosed(ctx: RunContext, days: number): Promise<JobResult>
     "created_at < ? AND NOT EXISTS (SELECT 1 FROM gifts g WHERE g.batch_id = gift_batches.id)",
     [cutoffSql(days, ctx.now)],
   )
-  return result("gifts_closed", r.deleted + r2.deleted, r.finished && r2.finished, "Refunded/expired gift codes and empty batch shells deleted")
+  const r3 = await deleteInBatches(ctx, "gift_shared", "gift_id", "NOT EXISTS (SELECT 1 FROM gifts g WHERE g.id = gift_shared.gift_id)", [])
+  return result("gifts_closed", r.deleted + r2.deleted + r3.deleted, r.finished && r2.finished && r3.finished, "Refunded/expired gift codes and empty batch shells deleted")
+}
+
+// Fully redeemed gifts (single, bulk, shared) plus their shared-code rows and
+// any batch shell left empty. Redemption rows go with the gift_redemptions job.
+async function jobGiftsRedeemed(ctx: RunContext, days: number): Promise<JobResult> {
+  const r = await deleteInBatches(
+    ctx,
+    "gifts",
+    "id",
+    "status = 'redeemed' AND COALESCE(redeemed_at, updated_at, created_at) < ?",
+    [cutoffSql(days, ctx.now)],
+  )
+  const r2 = await deleteInBatches(ctx, "gift_shared", "gift_id", "NOT EXISTS (SELECT 1 FROM gifts g WHERE g.id = gift_shared.gift_id)", [])
+  const r3 = await deleteInBatches(
+    ctx,
+    "gift_batches",
+    "id",
+    "created_at < ? AND NOT EXISTS (SELECT 1 FROM gifts g WHERE g.batch_id = gift_batches.id)",
+    [cutoffSql(days, ctx.now)],
+  )
+  return result("gifts_redeemed", r.deleted + r2.deleted + r3.deleted, r.finished && r2.finished && r3.finished, "Fully redeemed gift codes deleted")
+}
+
+// Per-person rows of shared codes whose gift is over (or already gone).
+async function jobGiftRedemptions(ctx: RunContext, days: number): Promise<JobResult> {
+  const r = await deleteInBatches(
+    ctx,
+    "gift_redemptions",
+    "id",
+    `status = 'done' AND updated_at < ?
+       AND (NOT EXISTS (SELECT 1 FROM gifts g WHERE g.id = gift_redemptions.gift_id)
+            OR EXISTS (SELECT 1 FROM gifts g WHERE g.id = gift_redemptions.gift_id AND g.status IN ('redeemed', 'expired', 'cancelled')))`,
+    [cutoffSql(days, ctx.now)],
+  )
+  return result("gift_redemptions", r.deleted, r.finished, "Old shared gift redemption records deleted")
 }
 
 // Closed wallet transfers: audit copies only. Both ledger legs live in
@@ -1125,6 +1169,8 @@ async function dispatch(job: RetentionJobDef, ctx: RunContext, days: number): Pr
     case "signup_fraud_signals": return jobSignupFraudSignals(ctx, days)
     case "gift_attempts": return jobGiftAttempts(ctx, days)
     case "gifts_closed": return jobGiftsClosed(ctx, days)
+    case "gifts_redeemed": return jobGiftsRedeemed(ctx, days)
+    case "gift_redemptions": return jobGiftRedemptions(ctx, days)
     case "wallet_transfers_closed": return jobWalletTransfersClosed(ctx, days)
   }
 }
@@ -1245,6 +1291,11 @@ const PREVIEW_SQL: Record<RetentionJobKey, { sql: string; table: string }> = {
   },
   gift_attempts: { table: "gift_attempts", sql: "SELECT COUNT(*) AS n FROM gift_attempts WHERE created_at < ?" },
   gifts_closed: { table: "gifts", sql: "SELECT COUNT(*) AS n FROM gifts WHERE status IN ('cancelled', 'expired') AND COALESCE(refunded_at, cancelled_at, updated_at, created_at) < ?" },
+  gifts_redeemed: { table: "gifts", sql: "SELECT COUNT(*) AS n FROM gifts WHERE status = 'redeemed' AND COALESCE(redeemed_at, updated_at, created_at) < ?" },
+  gift_redemptions: {
+    table: "gift_redemptions",
+    sql: "SELECT COUNT(*) AS n FROM gift_redemptions WHERE status = 'done' AND updated_at < ? AND (NOT EXISTS (SELECT 1 FROM gifts g WHERE g.id = gift_redemptions.gift_id) OR EXISTS (SELECT 1 FROM gifts g WHERE g.id = gift_redemptions.gift_id AND g.status IN ('redeemed', 'expired', 'cancelled')))",
+  },
   wallet_transfers_closed: { table: "wallet_transfers", sql: "SELECT COUNT(*) AS n FROM wallet_transfers WHERE status IN ('completed', 'reversed') AND COALESCE(reversed_at, created_at) < ?" },
 }
 

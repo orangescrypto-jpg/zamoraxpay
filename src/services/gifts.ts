@@ -720,26 +720,25 @@ export async function claimGiftForRedemption(
 
   // THE atomic claim. One statement, guarded: whoever's UPDATE matches a
   // row owns the redemption; everyone else matches zero rows.
-  const claim = await d1Query(
+  await d1Query(
     `UPDATE gifts
         SET status = 'redeeming', redeemer_user_id = ?, updated_at = datetime('now')
       WHERE code_hash = ? AND status = 'active' AND expires_at > datetime('now')`,
     [redeemerUserId, codeHash],
     nativeDB,
   )
-  if ((claim.results?.length ?? 0) === 0) {
-    // The native D1 binding does not return meta for UPDATE; re-read to
-    // distinguish "lost the race / already claimed" from "expired between
-    // the preflight and now".
-    const after = (await d1Query("SELECT status FROM gifts WHERE code_hash = ?", [codeHash], nativeDB)).results?.[0]
-    if (!after) return { outcome: "not_found" }
-    if (after.status === "redeeming" || after.status === "redeemed") return { outcome: "already_redeemed" }
-    if (after.status === "expired") return { outcome: "expired" }
-    return { outcome: "not_active" }
-  }
-
+  // d1Query returns no row count for UPDATE, so never infer the outcome from
+  // claim.results. Re-read the row and check who holds the claim: the guarded
+  // UPDATE above can only have matched for one caller, and that caller's id
+  // is now stored in redeemer_user_id.
   const gift = (await d1Query("SELECT * FROM gifts WHERE code_hash = ?", [codeHash], nativeDB)).results?.[0]
-  return { outcome: "claimed", gift }
+  if (!gift) return { outcome: "not_found" }
+  if (gift.status === "redeeming" && String(gift.redeemer_user_id) === String(redeemerUserId)) {
+    return { outcome: "claimed", gift }
+  }
+  if (gift.status === "redeeming" || gift.status === "redeemed") return { outcome: "already_redeemed" }
+  if (gift.status === "expired") return { outcome: "expired" }
+  return { outcome: "not_active" }
 }
 
 /**

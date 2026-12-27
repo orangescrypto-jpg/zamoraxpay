@@ -28,7 +28,7 @@ import { createPendingOrder, finalizeOrder } from "@/src/services/vtuOrders"
 import { executeVtuPurchase } from "@/src/services/vtuRouter"
 import { d1Query } from "@/lib/d1"
 import { detectNetwork } from "@/lib/networkDetect"
-import { markGiftRedeemed, creditWalletFundGift, releaseGiftClaim, logGiftAttempt } from "@/src/services/gifts"
+import { finishGiftRedemption, creditWalletFundGift, releaseClaimForGift, linkGiftOrder, holdsGiftClaim, logGiftAttempt } from "@/src/services/gifts"
 import type { VtuServiceType } from "@/src/types"
 import type { VtuDeliveredData } from "@/src/services/providers/vtu/types"
 
@@ -61,7 +61,7 @@ export async function fulfillGift(params: FulfillGiftParams, nativeDB?: any): Pr
     )
   ).results?.[0]
   if (!gift) return { success: false, pending: false, message: "Gift not found." }
-  if (gift.status !== "redeeming" || gift.redeemer_user_id !== params.redeemerUserId) {
+  if (!(await holdsGiftClaim(gift, params.redeemerUserId, nativeDB))) {
     return { success: false, pending: false, message: "This gift is not claimed by you." }
   }
 
@@ -75,10 +75,10 @@ export async function fulfillGift(params: FulfillGiftParams, nativeDB?: any): Pr
     try {
       await creditWalletFundGift(params.redeemerUserId, params.giftId, amountKobo, nativeDB)
     } catch (err) {
-      await releaseGiftClaim(params.giftId, "wallet credit failed", nativeDB)
+      await releaseClaimForGift(params.giftId, params.redeemerUserId, "wallet credit failed", nativeDB)
       throw err
     }
-    await markGiftRedeemed(params.giftId, null, nativeDB)
+    await finishGiftRedemption(params.giftId, params.redeemerUserId, null, nativeDB)
     await logGiftAttempt(
       { giftId: params.giftId, userId: params.redeemerUserId, ip: params.ip, deviceHash: params.deviceHash, action: "redeem", success: true, detail: "wallet_fund" },
       nativeDB,
@@ -120,7 +120,7 @@ export async function fulfillGift(params: FulfillGiftParams, nativeDB?: any): Pr
   }
 
   if (!recipient && giftType !== "exam_pin") {
-    await releaseGiftClaim(params.giftId, "missing delivery details", nativeDB)
+    await releaseClaimForGift(params.giftId, params.redeemerUserId, "missing delivery details", nativeDB)
     return { success: false, pending: false, message: "Delivery details are missing. The gift is available to redeem again." }
   }
 
@@ -136,7 +136,7 @@ export async function fulfillGift(params: FulfillGiftParams, nativeDB?: any): Pr
     nativeDB,
   )
   if (!pricing.found) {
-    await releaseGiftClaim(params.giftId, "no provider price configured", nativeDB)
+    await releaseClaimForGift(params.giftId, params.redeemerUserId, "no provider price configured", nativeDB)
     return { success: false, pending: false, message: "This gift can not be delivered right now (no price configured). Please contact support. Nothing was charged to anyone." }
   }
 
@@ -157,17 +157,13 @@ export async function fulfillGift(params: FulfillGiftParams, nativeDB?: any): Pr
       giftMessage: `Gift redemption (creator paid upfront)${gift.plan_label ? `: ${gift.plan_label}` : ""}`,
     })
   } catch (err) {
-    await releaseGiftClaim(params.giftId, "order creation failed", nativeDB)
+    await releaseClaimForGift(params.giftId, params.redeemerUserId, "order creation failed", nativeDB)
     throw err
   }
 
   // Link the order to the gift BEFORE attempting fulfillment, so every
   // failure path (this catch, the cron, orphan recovery) can find the gift.
-  await d1Query(
-    `UPDATE gifts SET last_order_id = ?, updated_at = datetime('now') WHERE id = ? AND status = 'redeeming'`,
-    [orderId, params.giftId],
-    nativeDB,
-  )
+  await linkGiftOrder(params.giftId, params.redeemerUserId, orderId, nativeDB)
 
   const routerResult = await executeVtuPurchase({
     serviceType: serviceType as VtuServiceType,
@@ -202,7 +198,7 @@ export async function fulfillGift(params: FulfillGiftParams, nativeDB?: any): Pr
   if (finalStatus === "failed") {
     // Provider refused: release the claim. The creator's money stays in the
     // gift, nobody is refunded, and the code can be redeemed again.
-    await releaseGiftClaim(params.giftId, routerResult.message ?? "provider failed", nativeDB)
+    await releaseClaimForGift(params.giftId, params.redeemerUserId, routerResult.message ?? "provider failed", nativeDB)
     await logGiftAttempt(
       { giftId: params.giftId, userId: params.redeemerUserId, ip: params.ip, deviceHash: params.deviceHash, action: "redeem_fail", success: false, detail: routerResult.message },
       nativeDB,
@@ -219,7 +215,7 @@ export async function fulfillGift(params: FulfillGiftParams, nativeDB?: any): Pr
   // order failed, the reconciliation paths reopen the gift instead of
   // refunding the redeemer's wallet (the money is the creator's, and the
   // redeemer never paid anything).
-  await markGiftRedeemed(params.giftId, orderId, nativeDB)
+  await finishGiftRedemption(params.giftId, params.redeemerUserId, orderId, nativeDB)
   await logGiftAttempt(
     { giftId: params.giftId, userId: params.redeemerUserId, ip: params.ip, deviceHash: params.deviceHash, action: "redeem", success: true, detail: `${giftType}:${orderId}` },
     nativeDB,

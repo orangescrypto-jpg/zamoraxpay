@@ -40,9 +40,15 @@ export async function POST(req: NextRequest) {
         { status: 200 },
       )
     }
+    if (result.isShared && result.isCreator) {
+      return NextResponse.json({ found: true, status: "cancelled", message: "You created this gift, so you cannot redeem it yourself." })
+    }
+    if (result.isShared && result.alreadyRedeemedByYou) {
+      return NextResponse.json({ found: true, status: "redeemed", message: "You have already redeemed this gift." })
+    }
     if (result.status !== "active") {
       const messages: Record<string, string> = {
-        redeemed: "This gift has already been redeemed.",
+        redeemed: result.isShared ? "This gift has been fully redeemed." : "This gift has already been redeemed.",
         expired: "This gift has expired. Ask the sender for a new one.",
         cancelled: "This gift was cancelled by the sender.",
         redeeming: "This gift is being redeemed right now. Please try again in a few minutes.",
@@ -65,6 +71,9 @@ export async function POST(req: NextRequest) {
       quantity: result.quantity,
       sharedMessage: result.sharedMessage,
       expiresAt: result.expiresAt,
+      isShared: result.isShared ?? false,
+      slotsLeft: result.slotsLeft ?? null,
+      maxRedemptions: result.maxRedemptions ?? null,
     })
   } catch (err) {
     return NextResponse.json({ error: err instanceof Error ? err.message : "Could not check the code" }, { status: 500 })

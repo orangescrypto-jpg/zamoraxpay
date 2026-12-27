@@ -402,7 +402,7 @@ export default function CreateGiftPage() {
       {/* Two ways to give: one shared code (this page) or many separate codes (bulk). */}
       <div className="mb-4 grid grid-cols-2 gap-1 rounded-lg bg-muted p-1 text-sm font-medium">
         <span className="rounded-md bg-white py-2 text-center text-secondary-text shadow-sm dark:bg-card">Shared code</span>
-        <Link href="/gifts/bulk" className="rounded-md py-2 text-center text-muted-foreground">Bulk codes</Link>
+        <Link href="/gifts/bulk?tab=bulk" className="rounded-md py-2 text-center text-muted-foreground">Bulk codes</Link>
       </div>
 
       {/* Progress: "Step 2 of 4" with a bar */}

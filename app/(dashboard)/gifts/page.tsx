@@ -138,14 +138,14 @@ export default function GiftsPage() {
 
       <div className="mb-6 grid grid-cols-2 gap-3">
         <Link
-          href="/gifts/create"
+          href="/gifts/bulk"
           className="rounded-2xl bg-gradient-to-br from-pink-500 to-rose-600 p-4 text-white shadow-sm active:scale-[0.98] transition"
         >
           <p className="text-lg font-heading font-semibold">Shared code</p>
           <p className="mt-1 text-xs text-white/80">One code that several people can redeem.</p>
         </Link>
         <Link
-          href="/gifts/bulk"
+          href="/gifts/bulk?tab=bulk"
           className="rounded-2xl bg-gradient-to-br from-amber-500 to-orange-600 p-4 text-white shadow-sm active:scale-[0.98] transition"
         >
           <p className="text-lg font-heading font-semibold">Bulk codes</p>

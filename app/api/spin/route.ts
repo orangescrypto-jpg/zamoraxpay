@@ -1,6 +1,6 @@
 // app/api/spin/route.ts
 import { NextRequest, NextResponse } from "next/server"
-import { requireAuth } from "@/lib/auth-server"
+import { requireAuth, requirePurchaser } from "@/lib/auth-server"
 import { getSpinStatus, hashForAbuse, performSpin } from "@/src/services/spinEngine"
 
 // GET — the user's spin status: available tickets (with expiry), the wheel layout for
@@ -23,7 +23,7 @@ export async function GET(req: NextRequest) {
 // POST — spin. Body: { ticketId?: string }. The prize is decided and saved on the server
 // before this responds; the browser only animates the result.
 export async function POST(req: NextRequest) {
-  const auth = await requireAuth(req)
+  const auth = await requirePurchaser(req)
   if (!auth.ok) return auth.error
 
   const body = await req.json().catch(() => ({}))

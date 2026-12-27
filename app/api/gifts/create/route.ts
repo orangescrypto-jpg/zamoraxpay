@@ -38,6 +38,7 @@ export async function POST(req: NextRequest) {
         quantity: body?.quantity !== undefined ? Number(body.quantity) : undefined,
         recipientPhone: body?.recipientPhone ? String(body.recipientPhone).slice(0, 20) : null,
         sharedMessage: body?.sharedMessage ? String(body.sharedMessage) : null,
+        recipients: body?.recipients !== undefined ? Math.floor(Number(body.recipients)) : undefined,
         expectedPriceKobo: body?.expectedPriceKobo !== undefined ? Math.round(Number(body.expectedPriceKobo)) : undefined,
         ip: ipOf(req),
         deviceHash: req.headers.get("x-zp-device"),

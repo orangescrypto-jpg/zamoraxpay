@@ -1,6 +1,6 @@
 // app/api/spin/vouchers/route.ts
 import { NextRequest, NextResponse } from "next/server"
-import { requireAuth } from "@/lib/auth-server"
+import { requireAuth, requirePurchaser } from "@/lib/auth-server"
 import { claimVoucher, listUserVouchers } from "@/src/services/spinVouchers"
 
 // GET — the user's prizes: free airtime / data vouchers and discount coupons.
@@ -17,7 +17,7 @@ export async function GET(req: NextRequest) {
 // POST — claim a free airtime / data voucher. Body: { voucherId, recipient, network? }.
 // Discount coupons are not claimed here — they apply automatically at checkout.
 export async function POST(req: NextRequest) {
-  const auth = await requireAuth(req)
+  const auth = await requirePurchaser(req)
   if (!auth.ok) return auth.error
 
   const body = await req.json().catch(() => ({}))

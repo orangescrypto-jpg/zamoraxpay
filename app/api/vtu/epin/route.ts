@@ -13,14 +13,14 @@
 // It never references VTU.ng directly, so if/when another provider adds
 // epin support, it's picked up automatically with zero changes here.
 import { NextRequest, NextResponse } from "next/server"
-import { requireAuth } from "@/lib/auth-server"
+import { requirePurchaser } from "@/lib/auth-server"
 import { runPurchaseFlow } from "@/src/services/purchaseFlow"
 
 const VALID_DENOMINATIONS = new Set(["100", "200", "500"])
 const VALID_NETWORKS = new Set(["mtn", "airtel", "glo", "9mobile"])
 
 export async function POST(req: NextRequest) {
-  const auth = await requireAuth(req)
+  const auth = await requirePurchaser(req)
   if (!auth.ok) return auth.error
 
   try {

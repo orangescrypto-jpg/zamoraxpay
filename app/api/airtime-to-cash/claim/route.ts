@@ -4,13 +4,13 @@
 // sms_text. The image is forwarded to mySubwallet verbatim; it is never
 // stored on our side.
 import { NextRequest, NextResponse } from "next/server"
-import { requireAuth } from "@/lib/auth-server"
+import { requirePurchaser } from "@/lib/auth-server"
 import { submitA2cClaim } from "@/src/services/airtimeToCashService"
 
 const ALLOWED_IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/heic"])
 
 export async function POST(req: NextRequest) {
-  const auth = await requireAuth(req)
+  const auth = await requirePurchaser(req)
   if (!auth.ok) return auth.error
 
   try {

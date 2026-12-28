@@ -1,6 +1,6 @@
 // app/api/daily-streak/route.ts
 import { NextRequest, NextResponse } from "next/server"
-import { requireAuth } from "@/lib/auth-server"
+import { requireAuth, requirePurchaser } from "@/lib/auth-server"
 import { d1Query } from "@/lib/d1"
 import { getStreakStatus, checkIn } from "@/src/services/dailyStreak"
 
@@ -30,7 +30,7 @@ export async function GET(req: NextRequest) {
 
 // POST — perform today's check-in.
 export async function POST(req: NextRequest) {
-  const auth = await requireAuth(req)
+  const auth = await requirePurchaser(req)
   if (!auth.ok) return auth.error
 
   const result = await checkIn(auth.uid)

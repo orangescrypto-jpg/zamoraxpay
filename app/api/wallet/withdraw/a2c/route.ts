@@ -7,7 +7,7 @@
 // check is the guardrail, the /api/withdrawal-status read only controls
 // what the UI shows).
 import { NextRequest, NextResponse } from "next/server"
-import { requireAuth } from "@/lib/auth-server"
+import { requireAuth, requirePurchaser } from "@/lib/auth-server"
 import { requestA2cWithdrawal, getA2cWithdrawableBalance, listWithdrawalsBySource, getWithdrawalLimits } from "@/src/services/withdrawals"
 import { isFeatureEnabled } from "@/src/services/config"
 
@@ -30,7 +30,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const auth = await requireAuth(req)
+  const auth = await requirePurchaser(req)
   if (!auth.ok) return auth.error
 
   if (!(await isFeatureEnabled("withdrawal"))) {

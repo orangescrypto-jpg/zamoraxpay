@@ -11,7 +11,7 @@
 // GET ?limit=N -> the user's own transfer history.
 // Debit-SMS claims are a multipart upload, so they live in ../claim/route.ts.
 import { NextRequest, NextResponse } from "next/server"
-import { requireAuth } from "@/lib/auth-server"
+import { requireAuth, requirePurchaser } from "@/lib/auth-server"
 import {
   requestA2cOtp,
   confirmA2cOtp,
@@ -32,7 +32,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const auth = await requireAuth(req)
+  const auth = await requirePurchaser(req)
   if (!auth.ok) return auth.error
 
   try {

@@ -7,11 +7,11 @@
 // follows normal funded-deposit withdrawal rules from then on. See
 // transferA2cToWallet in src/services/withdrawals.ts.
 import { NextRequest, NextResponse } from "next/server"
-import { requireAuth } from "@/lib/auth-server"
+import { requirePurchaser } from "@/lib/auth-server"
 import { transferA2cToWallet } from "@/src/services/withdrawals"
 
 export async function POST(req: NextRequest) {
-  const auth = await requireAuth(req)
+  const auth = await requirePurchaser(req)
   if (!auth.ok) return auth.error
 
   try {

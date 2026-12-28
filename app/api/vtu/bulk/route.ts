@@ -1,10 +1,10 @@
 // app/api/vtu/bulk/route.ts
 import { NextRequest, NextResponse } from "next/server"
-import { requireAuth } from "@/lib/auth-server"
+import { requirePurchaser } from "@/lib/auth-server"
 import { runBulkPurchase, type BulkPurchaseParams } from "@/src/services/bulkPurchaseFlow"
 
 export async function POST(req: NextRequest) {
-  const auth = await requireAuth(req)
+  const auth = await requirePurchaser(req)
   if (!auth.ok) return auth.error
 
   try {

@@ -6,7 +6,7 @@
 // rewards withdrawal history; POST submits a request (same server-side
 // feature-flag guardrail as the funded refund and A2C withdrawal).
 import { NextRequest, NextResponse } from "next/server"
-import { requireAuth } from "@/lib/auth-server"
+import { requireAuth, requirePurchaser } from "@/lib/auth-server"
 import { requestRewardsWithdrawal, getRewardsWithdrawableBalance, listWithdrawalsBySource, getWithdrawalLimits } from "@/src/services/withdrawals"
 import { isFeatureEnabled } from "@/src/services/config"
 
@@ -29,7 +29,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const auth = await requireAuth(req)
+  const auth = await requirePurchaser(req)
   if (!auth.ok) return auth.error
 
   if (!(await isFeatureEnabled("withdrawal"))) {

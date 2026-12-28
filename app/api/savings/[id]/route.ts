@@ -3,12 +3,12 @@
 // and delete an empty vault. Both movements are atomic guarded updates
 // with rollback; see src/services/savingsVault.ts for the money rules.
 import { NextRequest, NextResponse } from "next/server"
-import { requireAuth } from "@/lib/auth-server"
+import { requirePurchaser } from "@/lib/auth-server"
 import { deleteVault, lockFunds, unlockFunds } from "@/src/services/savingsVault"
 import { isFeatureEnabled } from "@/src/services/config"
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  const auth = await requireAuth(req)
+  const auth = await requirePurchaser(req)
   if (!auth.ok) return auth.error
 
   const enabled = await isFeatureEnabled("savings_vault")
@@ -41,7 +41,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 }
 
 export async function DELETE(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  const auth = await requireAuth(req)
+  const auth = await requirePurchaser(req)
   if (!auth.ok) return auth.error
 
   const enabled = await isFeatureEnabled("savings_vault")

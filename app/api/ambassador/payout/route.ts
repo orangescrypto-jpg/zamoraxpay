@@ -8,12 +8,12 @@
 // need no new screen.
 
 import { NextRequest, NextResponse } from "next/server"
-import { requireAuth } from "@/lib/auth-server"
+import { requirePurchaser } from "@/lib/auth-server"
 import { requestAmbassadorWithdrawal } from "@/src/services/withdrawals"
 import { isFeatureEnabled } from "@/src/services/config"
 
 export async function POST(req: NextRequest) {
-  const auth = await requireAuth(req)
+  const auth = await requirePurchaser(req)
   if (!auth.ok) return auth.error
 
   // Same server-side guardrail posture as POST /api/wallet/withdraw:

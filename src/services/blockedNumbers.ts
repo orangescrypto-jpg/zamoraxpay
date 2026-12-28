@@ -22,7 +22,10 @@ export async function isNumberBlocked(phone: unknown, nativeDB?: unknown): Promi
   try {
     const r = await d1Query("SELECT 1 AS hit FROM blocked_numbers WHERE phone_key = ? LIMIT 1", [key], nativeDB)
     return ((r as any)?.results ?? []).length > 0
-  } catch {
+  } catch (err) {
+    // Still fails open so a D1 hiccup doesn't stop every purchase, but it is
+    // no longer silent: a missing blocked_numbers table shows up in the logs.
+    console.error("[blockedNumbers] lookup failed - blocklist NOT enforced for this request:", err)
     return false
   }
 }

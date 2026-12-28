@@ -1,6 +1,6 @@
 // app/api/wallet/withdraw/route.ts
 import { NextRequest, NextResponse } from "next/server"
-import { requireAuth } from "@/lib/auth-server"
+import { requireAuth, requirePurchaser } from "@/lib/auth-server"
 import { requestWithdrawal, getWithdrawableBalance, getWithdrawalLimits } from "@/src/services/withdrawals"
 import { isFeatureEnabled } from "@/src/services/config"
 import { d1Query } from "@/lib/d1"
@@ -24,7 +24,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const auth = await requireAuth(req)
+  const auth = await requirePurchaser(req)
   if (!auth.ok) return auth.error
 
   // This is the actual guardrail — /api/withdrawal-status only controls

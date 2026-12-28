@@ -31,6 +31,7 @@ export async function POST(req: NextRequest) {
           { status: 429 },
         )
       }
+      console.error("[resend-confirmation] Email NOT sent:", error.status, error.message)
       return NextResponse.json({ success: true })
     }
 

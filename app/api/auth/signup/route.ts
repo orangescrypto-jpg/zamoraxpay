@@ -318,11 +318,21 @@ export async function POST(req: NextRequest) {
     // supposed to get on signup never goes out, and the account only
     // becomes reachable once they notice and click Resend.
     if (!authData.user.email_confirmed_at) {
-      await supabase.auth.resend({
-        type: "signup",
-        email,
-        options: { emailRedirectTo: `${process.env.NEXT_PUBLIC_APP_URL}/login` },
-      }).catch((err: unknown) => console.error("[signup] Confirmation email send failed:", err))
+      // supabase-js does NOT throw on failure - it returns { error } - so a
+      // .catch() alone never fires and failures (SMTP down, rate limit,
+      // bad redirect URL) used to vanish silently.
+      try {
+        const { error: resendError } = await supabase.auth.resend({
+          type: "signup",
+          email,
+          options: { emailRedirectTo: `${process.env.NEXT_PUBLIC_APP_URL}/login` },
+        })
+        if (resendError) {
+          console.error("[signup] Confirmation email NOT sent:", resendError.status, resendError.message)
+        }
+      } catch (err: unknown) {
+        console.error("[signup] Confirmation email send failed:", err)
+      }
     }
 
     return NextResponse.json({

@@ -47,7 +47,14 @@ import type {
 // (see syncInlomaxPlans in providerPlanSync.ts) into this provider's
 // credentials_json under airtimeServiceIds, so it's passed straight
 // through `credentials` to the adapter rather than hardcoded here.
-function resolveAirtimeServiceId(req: VtuPurchaseRequest, credentials: VtuProviderCredentials): string {
+// Returns null when no synced mapping exists for this network. Inlomax
+// confirmed live REJECTS the plain network slug ("mtn", "glo", ...) as
+// serviceID with "Service ID is incorrect" — every time — so calling
+// them without a mapping only burns a provider round trip and leaves a
+// cryptic provider error in the audit trail. The adapter therefore
+// fails fast with an actionable "run the sync" message instead (same
+// convention as mySubwallet's unmapped data/cable/electricity errors).
+function resolveAirtimeServiceId(req: VtuPurchaseRequest, credentials: VtuProviderCredentials): string | null {
   const raw = credentials.airtimeServiceIds
   if (raw) {
     try {
@@ -55,15 +62,11 @@ function resolveAirtimeServiceId(req: VtuPurchaseRequest, credentials: VtuProvid
       const mapped = map[req.networkOrBiller.toLowerCase()]
       if (mapped) return mapped
     } catch {
-      // Malformed credentials value — fall through to the raw
-      // network string below rather than failing the purchase.
+      // Malformed credentials value — treated the same as "not synced".
     }
   }
-  // No sync has run yet, or this network is missing from the synced
-  // map — fall back to the raw value (will likely fail with "Service
-  // ID is incorrect" again, same as before this fix, but at least
-  // doesn't throw).
-  return req.networkOrBiller
+  // No sync has run yet, or this network is missing from the synced map.
+  return null
 }
 
 // Inlomax identifies each disco by number (https://inlomax.com/pricing), while
@@ -87,7 +90,10 @@ function resolveServiceId(req: VtuPurchaseRequest, credentials: VtuProviderCrede
     return req.planCode || req.networkOrBiller
   }
   if (req.serviceType === "airtime") {
-    return resolveAirtimeServiceId(req, credentials)
+    // purchase() guards this with the actionable "run the sync" message
+    // before buildPurchaseBody is ever reached; the raw-slug fallback
+    // here is a defensive default that keeps the type a plain string.
+    return resolveAirtimeServiceId(req, credentials) ?? req.networkOrBiller
   }
   if (req.serviceType === "electricity") {
     return DISCO_SERVICE_ID[req.networkOrBiller.toUpperCase()] ?? req.networkOrBiller
@@ -229,6 +235,19 @@ export const inlomaxAdapter: IVtuProviderAdapter = {
     }
     if (!endpoint) {
       return { success: false, message: `Inlomax does not support service type: ${req.serviceType}` }
+    }
+
+    // Airtime needs Inlomax's own per-network serviceID (synced into
+    // credentials.airtimeServiceIds by syncInlomaxPlans — see the
+    // resolver above). Without the sync the plain network slug is a
+    // GUARANTEED "Service ID is incorrect" rejection, so fail fast with
+    // the actionable admin message instead of wasting the provider call.
+    if (req.serviceType === "airtime" && resolveAirtimeServiceId(req, credentials) == null) {
+      return {
+        success: false,
+        message:
+          "Inlomax airtime service IDs are not synced yet. An admin should run Sync from Inlomax in the Provider Plans admin, then retry.",
+      }
     }
 
     // Every endpoint sends our "request-id" (req.internalReference), and

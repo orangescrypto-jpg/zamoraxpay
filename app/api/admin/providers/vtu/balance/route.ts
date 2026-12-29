@@ -1,12 +1,16 @@
 // app/api/admin/providers/vtu/balance/route.ts
-// Admin provider balance card (Phase 9): reads the mySubwallet wallet via
-// GET /api/balance and returns the balance plus the provider's stored health
-// status, so the card reflects 401 (bad token) and insufficient-balance
-// errors through the same last_health_status field the health checks use.
+// Admin provider balance card: reads a provider's own wallet balance
+// (mySubwallet, ClubKonnect, Inlomax, Pairgate) and returns it with the
+// low-balance threshold and the provider's stored health status.
 import { NextRequest, NextResponse } from "next/server"
 import { requireAdmin } from "@/lib/auth-server"
-import { getVtuProviderCredentials, isFeatureEnabled } from "@/src/services/config"
-import { fetchProviderBalance } from "@/src/services/providers/vtu/mysubwallet"
+import { getVtuProviderCredentials } from "@/src/services/config"
+import {
+  fetchVtuProviderBalance,
+  isBalanceProvider,
+  lowBalanceThresholdKey,
+  defaultLowBalanceThresholdKobo,
+} from "@/src/services/providers/vtu/providerBalance"
 import { getSettingNumber } from "@/src/services/siteSettings"
 import { d1Query } from "@/lib/d1"
 
@@ -15,8 +19,8 @@ export async function GET(req: NextRequest) {
   if (!auth.ok) return auth.error
 
   const providerKey = req.nextUrl.searchParams.get("providerKey") ?? "mysubwallet"
-  if (providerKey !== "mysubwallet") {
-    return NextResponse.json({ error: "Balance is only available for mysubwallet today" }, { status: 400 })
+  if (!isBalanceProvider(providerKey)) {
+    return NextResponse.json({ error: `Balance is not available for ${providerKey}` }, { status: 400 })
   }
 
   const configResult = await d1Query(
@@ -27,15 +31,22 @@ export async function GET(req: NextRequest) {
 
   try {
     const credentials = await getVtuProviderCredentials(providerKey)
-    const balance = await fetchProviderBalance(credentials)
-    const thresholdKobo = await getSettingNumber("mysubwallet_low_balance_threshold_kobo", 5_000_000)
-    const balanceKobo = Math.round(balance.balance * 100)
+    const result = await fetchVtuProviderBalance(providerKey, credentials)
+    const thresholdKobo = await getSettingNumber(
+      lowBalanceThresholdKey(providerKey),
+      defaultLowBalanceThresholdKobo(providerKey),
+    )
     return NextResponse.json({
       providerKey,
-      balance,
-      balanceKobo,
+      balance: {
+        balance: result.balanceNaira,
+        bonusBalance: result.bonusBalance ?? 0,
+        airtimeToCashBalance: result.airtimeToCashBalance ?? 0,
+        currency: result.currency,
+      },
+      balanceKobo: result.balanceKobo,
       thresholdKobo,
-      lowBalance: thresholdKobo > 0 && balanceKobo < thresholdKobo,
+      lowBalance: thresholdKobo > 0 && result.balanceKobo < thresholdKobo,
       lastHealthStatus: configRow?.last_health_status ?? null,
       isEnabled: configRow?.is_enabled === 1,
     })

@@ -46,7 +46,7 @@ export default function AdminProvidersPage() {
   // Provider balance card (mySubwallet): balance + low-balance flag + the
   // stored health status, so a 401 (bad token) or insufficient-balance error
   // shows up here too.
-  const [providerBalance, setProviderBalance] = useState<ProviderBalance | null>(null)
+  const [providerBalances, setProviderBalances] = useState<Record<string, ProviderBalance>>({})
   const [balanceLoading, setBalanceLoading] = useState(false)
 
   async function getAuthHeader() {
@@ -55,15 +55,29 @@ export default function AdminProvidersPage() {
     return { Authorization: `Bearer ${session?.access_token}` }
   }
 
+  const BALANCE_PROVIDERS: { key: string; label: string }[] = [
+    { key: "clubkonnect", label: "ClubKonnect" },
+    { key: "mysubwallet", label: "mySubwallet" },
+    { key: "inlomax", label: "Inlomax" },
+    { key: "pairgate", label: "Pairgate" },
+  ]
+
   async function loadProviderBalance() {
     setBalanceLoading(true)
     try {
       const headers = await getAuthHeader()
-      const res = await fetch("/api/admin/providers/vtu/balance?providerKey=mysubwallet", { headers })
-      const data = await res.json()
-      setProviderBalance(res.ok ? { ...data, providerKey: "mysubwallet" } : { providerKey: "mysubwallet", error: data.error ?? "Could not read the balance" })
-    } catch {
-      setProviderBalance({ providerKey: "mysubwallet", error: "Could not read the balance" })
+      const entries = await Promise.all(
+        BALANCE_PROVIDERS.map(async ({ key }): Promise<[string, ProviderBalance]> => {
+          try {
+            const res = await fetch(`/api/admin/providers/vtu/balance?providerKey=${key}`, { headers })
+            const data = await res.json()
+            return [key, res.ok ? { ...data, providerKey: key } : { providerKey: key, error: data.error ?? "Could not read the balance" }]
+          } catch {
+            return [key, { providerKey: key, error: "Could not read the balance" }]
+          }
+        }),
+      )
+      setProviderBalances(Object.fromEntries(entries))
     } finally {
       setBalanceLoading(false)
     }
@@ -365,10 +379,10 @@ export default function AdminProvidersPage() {
           <div className="mb-6 max-w-3xl rounded-lg border border-border bg-white p-4">
             <div className="flex items-center justify-between gap-3">
               <div>
-                <h2 className="font-heading font-semibold text-secondary-text">mySubwallet balance</h2>
+                <h2 className="font-heading font-semibold text-secondary-text">Provider wallet balances</h2>
                 <p className="text-xs text-muted-foreground">
-                  Provider wallet balance (GET /api/balance). Alerts fire through the daily catalog cron when it drops
-                  below the threshold in Settings.
+                  Live prepaid wallet balance at each provider. Low-balance alerts fire from the provider balance cron when a
+                  balance drops below its threshold in Settings.
                 </p>
               </div>
               <button
@@ -379,33 +393,41 @@ export default function AdminProvidersPage() {
                 {balanceLoading ? "Checking..." : "Refresh"}
               </button>
             </div>
-            <div className="mt-3">
-              {balanceLoading && !providerBalance ? (
-                <p className="text-sm text-muted-foreground">Loading...</p>
-              ) : providerBalance?.error ? (
-                <p className="text-sm text-destructive">
-                  {providerBalance.error}
-                  {providerBalance.lastHealthStatus ? ` (health: ${providerBalance.lastHealthStatus})` : ""}
-                </p>
-              ) : providerBalance?.balance ? (
-                <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
-                  <p className={`text-2xl font-heading font-bold ${providerBalance.lowBalance ? "text-destructive" : "text-secondary-text"}`}>
-                    {providerBalance.balance.currency} {providerBalance.balance.balance.toLocaleString()}
-                  </p>
-                  <p className="text-xs text-muted-foreground">
-                    Bonus {providerBalance.balance.bonusBalance.toLocaleString()} · A2C wallet{" "}
-                    {providerBalance.balance.airtimeToCashBalance.toLocaleString()}
-                    {providerBalance.lastHealthStatus ? ` · health: ${providerBalance.lastHealthStatus}` : ""}
-                  </p>
-                  {providerBalance.lowBalance && (
-                    <p className="w-full text-xs font-medium text-amber-700">
-                      Below the low-balance threshold. Top up the provider wallet to avoid failed purchases.
+            <div className="mt-3 grid gap-3 sm:grid-cols-2">
+              {BALANCE_PROVIDERS.map(({ key, label }) => {
+                const b = providerBalances[key]
+                return (
+                  <div key={key} className="rounded-md border border-border p-3">
+                    <p className="text-sm font-medium text-secondary-text">
+                      {label}
+                      {b && b.isEnabled === false ? <span className="ml-2 text-xs font-normal text-muted-foreground">(disabled)</span> : null}
                     </p>
-                  )}
-                </div>
-              ) : (
-                <p className="text-sm text-muted-foreground">No balance loaded yet - press Refresh.</p>
-              )}
+                    {balanceLoading && !b ? (
+                      <p className="mt-1 text-sm text-muted-foreground">Loading...</p>
+                    ) : b?.error ? (
+                      <p className="mt-1 text-xs text-destructive">{b.error}</p>
+                    ) : b?.balance ? (
+                      <>
+                        <p className={`mt-1 text-xl font-heading font-bold ${b.lowBalance ? "text-destructive" : "text-secondary-text"}`}>
+                          {b.balance.currency} {b.balance.balance.toLocaleString()}
+                        </p>
+                        {key === "mysubwallet" && (
+                          <p className="text-xs text-muted-foreground">
+                            Bonus {b.balance.bonusBalance.toLocaleString()} · A2C wallet {b.balance.airtimeToCashBalance.toLocaleString()}
+                          </p>
+                        )}
+                        {b.lowBalance && (
+                          <p className="mt-1 text-xs font-medium text-amber-700">
+                            Below the low-balance threshold. Top up this wallet to avoid failed purchases.
+                          </p>
+                        )}
+                      </>
+                    ) : (
+                      <p className="mt-1 text-sm text-muted-foreground">Press Refresh.</p>
+                    )}
+                  </div>
+                )
+              })}
             </div>
           </div>
 

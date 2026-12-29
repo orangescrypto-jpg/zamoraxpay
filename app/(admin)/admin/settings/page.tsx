@@ -73,7 +73,15 @@ const GROUPS: { title: string; keys: string[] }[] = [
   },
   { title: "Bulk SMS", keys: ["bulk_sms_price_per_unit_kobo", "bulk_sms_max_recipients"] },
   { title: "eSIM", keys: ["esim_markup_pct"] },
-  { title: "mySubwallet", keys: ["mysubwallet_low_balance_threshold_kobo"] },
+  {
+    title: "Provider Low Balance Alerts",
+    keys: [
+      "clubkonnect_low_balance_threshold_kobo",
+      "mysubwallet_low_balance_threshold_kobo",
+      "inlomax_low_balance_threshold_kobo",
+      "pairgate_low_balance_threshold_kobo",
+    ],
+  },
   {
     title: "Daily Streak",
     keys: ["daily_streak_enabled", "daily_streak_grace_days_per_week"],

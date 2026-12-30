@@ -1,25 +1,24 @@
 // app/(public)/privacy-policy/page.tsx
 import { notFound } from "next/navigation"
 import type { Metadata } from "next"
-import { d1Query } from "@/lib/db"
+import { lookupSitePage, type SitePageLookup } from "@/lib/publicPageContent"
 import { MarkdownContent } from "@/components/shared/MarkdownContent"
 import { Breadcrumbs } from "@/components/shared/Breadcrumbs"
 
-async function getPage(slug: string) {
-  const result = await d1Query("SELECT * FROM site_pages WHERE slug = ?", [slug])
-  return result.results?.[0] ?? null
+async function getPage(slug: string): Promise<SitePageLookup> {
+  return lookupSitePage("site_pages", slug)
 }
 
 export async function generateMetadata(): Promise<Metadata> {
-  const page = await getPage("privacy-policy")
+  const { row: page } = await getPage("privacy-policy")
   return { title: `${page?.title ?? "Privacy Policy"} - ZamoraxPay`, description: page?.meta_description }
 }
 
 export const revalidate = 60
 
 export default async function PrivacyPolicyPage() {
-  const page = await getPage("privacy-policy")
-  if (!page) notFound()
+  const { row: page, d1Failed } = await getPage("privacy-policy")
+  if (!page && !d1Failed) notFound()
 
   return (
     <div className="bg-background">
@@ -43,7 +42,13 @@ export default async function PrivacyPolicyPage() {
       </section>
       <div className="container max-w-3xl py-10 sm:py-14">
         <div className="zpx-card p-6 sm:p-8">
-          <MarkdownContent markdown={page.content_markdown} />
+          {page ? (
+            <MarkdownContent markdown={page.content_markdown} />
+          ) : (
+            <p className="rounded-md border border-border bg-muted/40 p-4 text-sm text-muted-foreground">
+              This content is temporarily unavailable. Please refresh the page in a moment.
+            </p>
+          )}
         </div>
       </div>
     </div>

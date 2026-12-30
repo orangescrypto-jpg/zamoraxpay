@@ -289,8 +289,13 @@ export async function requirePurchaser(req: NextRequest, nativeDB?: unknown): Pr
         ),
       }
     }
-  } catch {
-    // transient D1 error — fail open
+  } catch (err) {
+    // D1 error while reading the account's phone: the blocklist is NOT
+    // enforced for this request. Failing open keeps purchases flowing during
+    // a D1 hiccup, but it must never be silent - a blocked number slipping
+    // through looks exactly like "the blocklist doesn't work" from the
+    // admin's side, so log it loudly every time it happens.
+    console.error("[requirePurchaser] blocked-number gate SKIPPED for user", auth.uid, "- D1 read failed:", err)
   }
 
   return auth

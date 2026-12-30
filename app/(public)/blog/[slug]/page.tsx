@@ -74,7 +74,14 @@ export default async function BlogPostPage({ params }: { params: Promise<{ slug:
   const post = await getPostBySlug(slug)
   if (!post) notFound()
 
-  const relatedCount = await getSettingNumber("related_post_count", 4)
+  // Settings/related reads are decoration on top of an already-loaded post:
+  // a D1 hiccup must not crash the article page that rendered fine.
+  let relatedCount = 4
+  try {
+    relatedCount = await getSettingNumber("related_post_count", 4)
+  } catch (err) {
+    console.error("[blog post] related_post_count setting failed - using default:", err)
+  }
   const relatedPosts = await getRelatedPosts(post, relatedCount)
   const headings = extractHeadings(post.contentMarkdown)
   const readingMinutes = estimateReadingTime(post.contentMarkdown)

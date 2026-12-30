@@ -84,11 +84,20 @@ export default async function BlogListPage({
   const page = Math.max(1, parseInt(pageParam ?? "1", 10) || 1)
 
   const pageSize = category ? CATEGORY_POSTS_PER_PAGE : POSTS_PER_PAGE
-  const [{ posts, totalPages, totalCount }, categoriesResult] = await Promise.all([
+  // A D1 hiccup must not take the whole blog index down: categories degrade
+  // to an empty list (the page renders the "no categories" path) and the
+  // paginated posts call is already resilient inside the service.
+  let categoriesResult: { results?: any[] }
+  try {
+    categoriesResult = await d1Query("SELECT * FROM blog_categories ORDER BY sort_order")
+  } catch (err) {
+    console.error("[blog page] blog_categories lookup failed - rendering without category chips:", err)
+    categoriesResult = { results: [] }
+  }
+  const [{ posts, totalPages, totalCount }, categories] = await Promise.all([
     listPublishedPostsPaginated(category, page, pageSize, undefined, searchQuery),
-    d1Query("SELECT * FROM blog_categories ORDER BY sort_order"),
+    Promise.resolve(categoriesResult.results ?? []),
   ])
-  const categories = categoriesResult.results ?? []
   const activeLabel = categories.find((c: any) => c.slug === category)?.label
 
   const buildPageHref = (p: number) => {

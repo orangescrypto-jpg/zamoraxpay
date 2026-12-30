@@ -41,9 +41,19 @@ export async function GET(req: NextRequest) {
       }
       if (search) {
         // Search by user phone or user id. Phone matching uses the same
-        // last-10-digit normalization everywhere else in the app.
-        where.push("(wt.user_id = ? OR EXISTS (SELECT 1 FROM users u WHERE u.id = wt.user_id AND (u.phone LIKE ? OR u.id = ?)))")
-        params.push(search, `%${search.replace(/\D/g, "")}%`, search)
+        // digits-only normalization everywhere else in the app — but ONLY
+        // when the search actually contains digits: with a text-only search
+        // the LIKE pattern would be '%%', which matches EVERY user's phone
+        // and silently returned the whole ledger as if the filter was
+        // ignored (this is why searching e.g. a name looked broken).
+        const digits = search.replace(/\D/g, "")
+        if (digits) {
+          where.push("(wt.user_id = ? OR EXISTS (SELECT 1 FROM users u WHERE u.id = wt.user_id AND u.phone LIKE ?))")
+          params.push(search, `%${digits}%`)
+        } else {
+          where.push("wt.user_id = ?")
+          params.push(search)
+        }
       }
       const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : ""
 
@@ -68,8 +78,16 @@ export async function GET(req: NextRequest) {
       params.push(status)
     }
     if (search) {
-      where.push("(o.id = ? OR o.recipient LIKE ? OR o.user_id = ? OR EXISTS (SELECT 1 FROM users u WHERE u.id = o.user_id AND u.phone LIKE ?))")
-      params.push(search, `%${search}%`, search, `%${search.replace(/\D/g, "")}%`)
+      // Same digits-only rule as the wallet branch: a text-only search must
+      // not turn the phone match into LIKE '%%' (matches every user).
+      const digits = search.replace(/\D/g, "")
+      if (digits) {
+        where.push("(o.id = ? OR o.recipient LIKE ? OR o.user_id = ? OR EXISTS (SELECT 1 FROM users u WHERE u.id = o.user_id AND u.phone LIKE ?))")
+        params.push(search, `%${search}%`, search, `%${digits}%`)
+      } else {
+        where.push("(o.id = ? OR o.recipient LIKE ? OR o.user_id = ?)")
+        params.push(search, `%${search}%`, search)
+      }
     }
     const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : ""
 

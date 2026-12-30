@@ -128,6 +128,20 @@ export async function runPurchaseFlow(params: PurchaseFlowParams): Promise<Purch
   if (await isNumberBlocked(user.phone)) {
     return { success: false, message: "Purchases are disabled on this account. Please contact support." }
   }
+  // The RECIPIENT is checked too, for the services whose recipient IS a
+  // phone number. The account-level check above only stops the blocked
+  // person's OWN account from buying — it did nothing to stop them (or
+  // anyone else) topping up the blocked number itself from a SECOND
+  // account, which is exactly how a banned number kept receiving purchases.
+  // Cable/IUC numbers, meter numbers and betting IDs are deliberately NOT
+  // checked: they aren't phone numbers, and a coincidental digit match
+  // against the blocklist would refuse a legitimate bill payment.
+  if (
+    (params.serviceType === "airtime" || params.serviceType === "data") &&
+    (await isNumberBlocked(params.recipient))
+  ) {
+    return { success: false, message: "This phone number cannot receive purchases on ZamoraxPay. Please contact support." }
+  }
   if (!user.transaction_pin_hash) {
     return { success: false, message: "Please set a transaction PIN before making purchases" }
   }

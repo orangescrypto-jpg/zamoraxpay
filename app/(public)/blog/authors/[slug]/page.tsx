@@ -33,7 +33,15 @@ export default async function AuthorProfilePage({ params }: { params: Promise<{ 
   const author = await getAuthorBySlug(slug)
   if (!author) notFound()
 
-  const posts = await listPublishedPostsByAuthor(author.id)
+  // Resilient: an author profile must not crash on a D1 hiccup — an empty
+  // list just renders the page with no post cards.
+  let posts: Awaited<ReturnType<typeof listPublishedPostsByAuthor>>
+  try {
+    posts = await listPublishedPostsByAuthor(author.id)
+  } catch (err) {
+    console.error(`[author page] posts for ${author.id} failed - rendering without post list:`, err)
+    posts = []
+  }
 
   // Person JSON-LD: tells Google who wrote these posts, which supports
   // author attribution (E-E-A-T) for the blog. Profile pages are

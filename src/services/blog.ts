@@ -61,12 +61,22 @@ function mapRowWithAuthor(r: any): BlogPost {
   }
 }
 
+// Public marketing/blog pages deliberately treat a D1 hiccup as "no content
+// right now" instead of letting the throw bubble up: an unhandled throw here
+// used to take the whole server component down and show the global
+// "Something went wrong" boundary for the homepage and /blog. Admin paths
+// keep using their own (throwing) service functions.
 export async function listPublishedPosts(category?: string, nativeDB?: any): Promise<BlogPost[]> {
   const sql = category
     ? "SELECT * FROM blog_posts WHERE status = 'published' AND category = ? ORDER BY published_at DESC"
     : "SELECT * FROM blog_posts WHERE status = 'published' ORDER BY published_at DESC"
-  const result = await d1Query(sql, category ? [category] : [], nativeDB)
-  return (result.results ?? []).map(mapRow)
+  try {
+    const result = await d1Query(sql, category ? [category] : [], nativeDB)
+    return (result.results ?? []).map(mapRow)
+  } catch (err) {
+    console.error("[blog] listPublishedPosts failed - returning empty list:", err)
+    return []
+  }
 }
 
 export interface PaginatedPosts {
@@ -106,9 +116,15 @@ export async function listPublishedPostsPaginated(
   }
   const whereClause = conditions.join(" AND ")
 
-  const countSql = `SELECT COUNT(*) as count FROM blog_posts WHERE ${whereClause}`
-  const countResult = await d1Query(countSql, countParams, nativeDB)
-  const totalCount = Number(countResult.results?.[0]?.count ?? 0)
+  let totalCount = 0
+  try {
+    const countSql = `SELECT COUNT(*) as count FROM blog_posts WHERE ${whereClause}`
+    const countResult = await d1Query(countSql, countParams, nativeDB)
+    totalCount = Number(countResult.results?.[0]?.count ?? 0)
+  } catch (err) {
+    console.error("[blog] listPublishedPostsPaginated count failed - returning empty page:", err)
+    return { posts: [], totalCount: 0, totalPages: 1, page: safePage, pageSize }
+  }
   const totalPages = Math.max(1, Math.ceil(totalCount / pageSize))
 
   // Public blog cards never need the full article body. Keep the BlogPost
@@ -121,7 +137,13 @@ export async function listPublishedPostsPaginated(
         WHERE ${whereClause}
         ORDER BY published_at DESC LIMIT ? OFFSET ?`
   const params = [...countParams, pageSize, offset]
-  const result = await d1Query(sql, params, nativeDB)
+  let result: Awaited<ReturnType<typeof d1Query>>
+  try {
+    result = await d1Query(sql, params, nativeDB)
+  } catch (err) {
+    console.error("[blog] listPublishedPostsPaginated page read failed - returning empty page:", err)
+    return { posts: [], totalCount: 0, totalPages: 1, page: safePage, pageSize }
+  }
 
   return {
     posts: (result.results ?? []).map(mapRow),
@@ -164,8 +186,12 @@ export async function listLatestPostsByCategories(
   if (categorySlugs.length === 0 || limitPerCategory <= 0) return {}
 
   const placeholders = categorySlugs.map(() => "?").join(",")
-  const result = await d1Query(
-    `SELECT id, slug, title, excerpt, cover_image_url, category, published_at
+  // The homepage renders this on every request — a D1 hiccup must degrade to
+  // "no blog rows on the homepage", never take the homepage down.
+  let result: Awaited<ReturnType<typeof d1Query>>
+  try {
+    result = await d1Query(
+      `SELECT id, slug, title, excerpt, cover_image_url, category, published_at
        FROM (
          SELECT id, slug, title, excerpt, cover_image_url, category, published_at,
                 ROW_NUMBER() OVER (PARTITION BY category ORDER BY published_at DESC) AS category_rank
@@ -175,9 +201,13 @@ export async function listLatestPostsByCategories(
        )
       WHERE category_rank <= ?
       ORDER BY category, published_at DESC`,
-    [...categorySlugs, limitPerCategory],
-    nativeDB,
-  )
+      [...categorySlugs, limitPerCategory],
+      nativeDB,
+    )
+  } catch (err) {
+    console.error("[blog] listLatestPostsByCategories failed - homepage renders without blog rows:", err)
+    return {}
+  }
 
   const byCategory: Record<string, BlogCardPost[]> = {}
   for (const row of result.results ?? []) {
@@ -198,16 +228,24 @@ export async function listLatestPostsByCategories(
 }
 
 async function getPostBySlugUncached(slug: string, nativeDB?: any): Promise<BlogPost | null> {
-  const result = await d1Query(
-    `SELECT p.*, a.slug as author_slug, a.photo_url as author_photo_url, a.bio as author_bio
-     FROM blog_posts p
-     LEFT JOIN blog_authors a ON a.id = p.author_id
-     WHERE p.slug = ? AND p.status = 'published'`,
-    [slug],
-    nativeDB,
-  )
-  const row = result.results?.[0]
-  return row ? mapRowWithAuthor(row) : null
+  // A D1 failure must read as "post not found" (the page's normal 404), not
+  // as an unhandled throw that swaps the article for the global
+  // "Something went wrong" screen.
+  try {
+    const result = await d1Query(
+      `SELECT p.*, a.slug as author_slug, a.photo_url as author_photo_url, a.bio as author_bio
+       FROM blog_posts p
+       LEFT JOIN blog_authors a ON a.id = p.author_id
+       WHERE p.slug = ? AND p.status = 'published'`,
+      [slug],
+      nativeDB,
+    )
+    const row = result.results?.[0]
+    return row ? mapRowWithAuthor(row) : null
+  } catch (err) {
+    console.error("[blog] getPostBySlug failed for", slug, ":", err)
+    return null
+  }
 }
 
 // PERF FIX (audit finding: no request-level memoization): the blog
@@ -221,38 +259,45 @@ async function getPostBySlugUncached(slug: string, nativeDB?: any): Promise<Blog
 export const getPostBySlug = cache((slug: string) => getPostBySlugUncached(slug))
 
 export async function getRelatedPosts(post: BlogPost, limit: number, nativeDB?: any): Promise<BlogPost[]> {
-  // Prefer same-category posts first, then fill any remaining slots
-  // with the most recent other published posts, so a post in a
-  // sparsely-populated category still gets related posts shown.
-  const sameCategory = post.category
-    ? await d1Query(
-        `SELECT * FROM blog_posts
-         WHERE status = 'published' AND category = ? AND id != ?
-         ORDER BY published_at DESC LIMIT ?`,
-        [post.category, post.id, limit],
-        nativeDB,
-      )
-    : { results: [] as any[] }
+  // Related posts are decoration — on a D1 hiccup return nothing rather than
+  // crashing a page that already has its article loaded.
+  try {
+    // Prefer same-category posts first, then fill any remaining slots
+    // with the most recent other published posts, so a post in a
+    // sparsely-populated category still gets related posts shown.
+    const sameCategory = post.category
+      ? await d1Query(
+          `SELECT * FROM blog_posts
+           WHERE status = 'published' AND category = ? AND id != ?
+           ORDER BY published_at DESC LIMIT ?`,
+          [post.category, post.id, limit],
+          nativeDB,
+        )
+      : { results: [] as any[] }
 
-  const sameCategoryPosts = (sameCategory.results ?? []).map(mapRow)
+    const sameCategoryPosts = (sameCategory.results ?? []).map(mapRow)
 
-  if (sameCategoryPosts.length >= limit) {
-    return sameCategoryPosts.slice(0, limit)
+    if (sameCategoryPosts.length >= limit) {
+      return sameCategoryPosts.slice(0, limit)
+    }
+
+    const remaining = limit - sameCategoryPosts.length
+    const excludeIds = [post.id, ...sameCategoryPosts.map((p: BlogPost) => p.id)]
+    const placeholders = excludeIds.map(() => "?").join(",")
+
+    const others = await d1Query(
+      `SELECT * FROM blog_posts
+       WHERE status = 'published' AND id NOT IN (${placeholders})
+       ORDER BY published_at DESC LIMIT ?`,
+      [...excludeIds, remaining],
+      nativeDB,
+    )
+
+    return [...sameCategoryPosts, ...(others.results ?? []).map(mapRow)]
+  } catch (err) {
+    console.error("[blog] getRelatedPosts failed - rendering article without related posts:", err)
+    return []
   }
-
-  const remaining = limit - sameCategoryPosts.length
-  const excludeIds = [post.id, ...sameCategoryPosts.map((p: BlogPost) => p.id)]
-  const placeholders = excludeIds.map(() => "?").join(",")
-
-  const others = await d1Query(
-    `SELECT * FROM blog_posts
-     WHERE status = 'published' AND id NOT IN (${placeholders})
-     ORDER BY published_at DESC LIMIT ?`,
-    [...excludeIds, remaining],
-    nativeDB,
-  )
-
-  return [...sameCategoryPosts, ...(others.results ?? []).map(mapRow)]
 }
 
 // Minimal id-based lookup used by the admin [id] routes to learn a

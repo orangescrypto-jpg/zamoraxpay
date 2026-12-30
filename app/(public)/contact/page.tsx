@@ -1,25 +1,26 @@
 // app/(public)/contact/page.tsx
 import { notFound } from "next/navigation"
 import type { Metadata } from "next"
-import { d1Query } from "@/lib/db"
+import { lookupSitePage, type SitePageLookup } from "@/lib/publicPageContent"
 import { MarkdownContent } from "@/components/shared/MarkdownContent"
 import { Breadcrumbs } from "@/components/shared/Breadcrumbs"
 
-async function getPage() {
-  const result = await d1Query("SELECT * FROM site_pages WHERE slug = ?", ["contact"])
-  return result.results?.[0] ?? null
+async function getPage(): Promise<SitePageLookup> {
+  return lookupSitePage("site_pages", "contact")
 }
 
 export async function generateMetadata(): Promise<Metadata> {
-  const page = await getPage()
+  const { row: page } = await getPage()
   return { title: `${page?.title ?? "Contact Us"} - ZamoraxPay`, description: page?.meta_description }
 }
 
 export const revalidate = 60
 
 export default async function ContactPage() {
-  const page = await getPage()
-  if (!page) notFound()
+  const { row: page, d1Failed } = await getPage()
+  // A missing row 404s as designed; a D1 failure renders fallback content
+  // instead of the global crash screen.
+  if (!page && !d1Failed) notFound()
 
   return (
     <div className="bg-background">
@@ -46,7 +47,13 @@ export default async function ContactPage() {
       </section>
       <div className="container max-w-3xl py-10 sm:py-14">
         <div className="zpx-card p-6 sm:p-8">
-          <MarkdownContent markdown={page.content_markdown} />
+          {page ? (
+            <MarkdownContent markdown={page.content_markdown} />
+          ) : (
+            <p className="rounded-md border border-border bg-muted/40 p-4 text-sm text-muted-foreground">
+              This content is temporarily unavailable. Please refresh the page in a moment.
+            </p>
+          )}
         </div>
       </div>
     </div>

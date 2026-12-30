@@ -29,8 +29,16 @@ function safeJsonArray(raw: unknown): any[] {
 // and the page body each ran this query for the same slug; React
 // cache() dedupes them into one D1 read per request.
 const getServicePage = cache(async (slug: string) => {
-  const result = await d1Query("SELECT * FROM service_pages WHERE slug = ?", [slug])
-  return result.results?.[0] ?? null
+  // A D1 hiccup must read as "page not found" (the normal 404 page), never as
+  // an unhandled throw that swaps this page for the global
+  // "Something went wrong" boundary.
+  try {
+    const result = await d1Query("SELECT * FROM service_pages WHERE slug = ?", [slug])
+    return result.results?.[0] ?? null
+  } catch (err) {
+    console.error(`[services page] service_pages/${slug} lookup failed:`, err)
+    return null
+  }
 })
 
 const BASE = process.env.NEXT_PUBLIC_APP_URL ?? "https://zamoraxpay.com.ng"

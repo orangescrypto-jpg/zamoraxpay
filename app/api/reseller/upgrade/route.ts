@@ -19,14 +19,17 @@
 //      reseller tier without paying.
 
 import { NextRequest, NextResponse } from "next/server"
-import { requireAuth } from "@/lib/auth-server"
+import { requirePurchaser } from "@/lib/auth-server"
 import { d1Query } from "@/lib/db"
 import { debitWallet } from "@/src/services/wallet"
 import { isFeatureEnabled } from "@/src/services/config"
 import { getSettingNumber } from "@/src/services/siteSettings"
 
 export async function POST(req: NextRequest) {
-  const auth = await requireAuth(req)
+  // requirePurchaser (not requireAuth): this route spends the upgrade fee, so
+  // an account whose phone is on the admin blocklist must not be able to
+  // upgrade while blocked.
+  const auth = await requirePurchaser(req)
   if (!auth.ok) return auth.error
 
   if (!(await isFeatureEnabled("reseller_upgrade"))) {
